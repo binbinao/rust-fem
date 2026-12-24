@@ -1,0 +1,168 @@
+use nalgebra::DMatrix;
+
+use super::{
+    ElementResponse, FiniteElement, GaussPointData, b_matrix_2d, ke_from_b_and_j,
+    validate_2d_compute_inputs,
+};
+use crate::error::FemError;
+use crate::material::ConstitutiveModel;
+
+/// 4-node bilinear quadrilateral (Q4) with 2x2 Gauss-Legendre quadrature.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Quad4;
+
+/// Corner signs `(xi_a, eta_a)` for nodes `(-1,-1), (1,-1), (1,1), (-1,1)`.
+const NODE_SIGNS: [(f64, f64); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+
+fn dshape_natural(xi: f64, eta: f64) -> [[f64; 2]; 4] {
+    let mut dshape = [[0.0; 2]; 4];
+    for (a, &(s_xi, s_eta)) in NODE_SIGNS.iter().enumerate() {
+        dshape[a][0] = 0.25 * s_xi * (1.0 + s_eta * eta);
+        dshape[a][1] = 0.25 * s_eta * (1.0 + s_xi * xi);
+    }
+    dshape
+}
+
+impl FiniteElement for Quad4 {
+    fn dim(&self) -> usize {
+        2
+    }
+
+    fn n_nodes(&self) -> usize {
+        4
+    }
+
+    fn compute(
+        &self,
+        coords: &[[f64; 3]],
+        material: &dyn ConstitutiveModel,
+    ) -> Result<ElementResponse, FemError> {
+        validate_2d_compute_inputs(4, coords, material)?;
+        let d_mat = material.tangent();
+        let mut ke = DMatrix::<f64>::zeros(8, 8);
+        let mut gauss = Vec::with_capacity(4);
+
+        let g = 1.0 / 3.0_f64.sqrt();
+        for xi in [-g, g] {
+            for eta in [-g, g] {
+                let (b, det_j) = b_matrix_2d(&dshape_natural(xi, eta), coords)?;
+                ke += ke_from_b_and_j(&b, &d_mat, det_j, 1.0);
+                gauss.push(GaussPointData {
+                    local_coords: vec![xi, eta],
+                    weight: 1.0,
+                    det_j,
+                    strain: vec![0.0; material.strain_dim()],
+                    stress: vec![0.0; material.strain_dim()],
+                });
+            }
+        }
+        Ok(ElementResponse { ke, gauss })
+    }
+
+    fn strain_disp_at(
+        &self,
+        natural: &[f64],
+        coords: &[[f64; 3]],
+    ) -> Result<DMatrix<f64>, FemError> {
+        if natural.len() != 2 {
+            return Err(FemError::Config(format!(
+                "Quad4 expects 2 natural coordinates, got {}",
+                natural.len()
+            )));
+        }
+        let (b, _) = b_matrix_2d(&dshape_natural(natural[0], natural[1]), coords)?;
+        Ok(b)
+    }
+
+    fn shape_at(&self, natural: &[f64]) -> Vec<f64> {
+        let xi = natural.first().copied().unwrap_or(0.0);
+        let eta = natural.get(1).copied().unwrap_or(0.0);
+        NODE_SIGNS
+            .iter()
+            .map(|&(s_xi, s_eta)| 0.25 * (1.0 + s_xi * xi) * (1.0 + s_eta * eta))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Quad4;
+    use crate::element::{FiniteElement, element_field_at};
+    use crate::error::FemError;
+    use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
+
+    #[test]
+    fn quad4_detj_positive_for_valid_quad_and_negative_for_bowtie() {
+        let elem = Quad4;
+        let mat = LinearElastic::new(200_000.0, 0.3, ElasticityKind::PlaneStress).unwrap();
+
+        let rect = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        let skewed = [[0.1, 0.2, 0.0], [2.5, -0.1, 0.0], [3.0, 2.2, 0.0], [0.4, 1.8, 0.0]];
+        for coords in [rect, skewed] {
+            let resp = elem.compute(&coords, &mat).unwrap();
+            assert_eq!(resp.gauss.len(), 4);
+            for gp in &resp.gauss {
+                assert!(gp.det_j > 0.0);
+                assert_abs_diff_eq!(gp.weight, 1.0, epsilon = 1e-15);
+            }
+            let sum_w: f64 = resp.gauss.iter().map(|g| g.weight).sum();
+            assert_abs_diff_eq!(sum_w, 4.0, epsilon = 1e-14);
+        }
+
+        // Bowtie quad must fail with NegativeJacobian.
+        let bowtie = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        assert!(matches!(
+            elem.compute(&bowtie, &mat),
+            Err(FemError::NegativeJacobian { .. })
+        ));
+        assert!(elem.strain_disp_at(&[0.0, 0.0], &bowtie).is_err());
+    }
+
+    #[test]
+    fn quad4_exact_integration_of_strain_energy() {
+        let elem = Quad4;
+        let mat = LinearElastic::new(200_000.0, 0.3, ElasticityKind::PlaneStress).unwrap();
+        // 2x2 square [0,2] x [0,2].
+        let coords = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        let resp = elem.compute(&coords, &mat).unwrap();
+
+        let area: f64 = resp.gauss.iter().map(|g| g.weight * g.det_j).sum();
+        assert_abs_diff_eq!(area, 4.0, epsilon = 1e-14);
+
+        // Integrate x^2 over [0,2]x[0,2] = 16/3 using N_a at Gauss local_coords.
+        let mut int_x2 = 0.0;
+        for gp in &resp.gauss {
+            let n = elem.shape_at(&gp.local_coords);
+            let x_gp: f64 = n.iter().zip(coords.iter()).map(|(na, c)| na * c[0]).sum();
+            int_x2 += gp.weight * gp.det_j * x_gp * x_gp;
+        }
+        assert_abs_diff_eq!(int_x2, 16.0 / 3.0, epsilon = 1e-14);
+
+        // Constant stretch field u_x = a*x, u_y = 0: exact strain and exact strain energy.
+        let a = 1e-3;
+        let mut u_e = Vec::new();
+        for c in &coords {
+            u_e.push(a * c[0]);
+            u_e.push(0.0);
+        }
+        let d00 = mat.tangent()[(0, 0)];
+        for gp in &resp.gauss {
+            let (strain, _stress) =
+                element_field_at(&elem, &coords, &u_e, &gp.local_coords, &mat).unwrap();
+            assert_abs_diff_eq!(strain[0], a, epsilon = 1e-15);
+            assert_abs_diff_eq!(strain[1], 0.0, epsilon = 1e-15);
+            assert_abs_diff_eq!(strain[2], 0.0, epsilon = 1e-15);
+        }
+        // U = 0.5 * D00 * a^2 * Area (plane stress with eps_yy=0, gamma=0).
+        let expected_energy = 0.5 * d00 * a * a * 4.0;
+        let ke_energy = 0.5
+            * nalgebra::DVector::from_column_slice(&u_e)
+                .dot(&(&resp.ke * nalgebra::DVector::from_column_slice(&u_e)));
+        assert_relative_eq!(ke_energy, expected_energy, max_relative = 1e-13);
+
+        super::super::tests::check_rigid_and_spd(&elem, &coords);
+        let skewed = [[0.1, 0.2, 0.0], [2.5, -0.1, 0.0], [3.0, 2.2, 0.0], [0.4, 1.8, 0.0]];
+        super::super::tests::check_rigid_and_spd(&elem, &skewed);
+    }
+}
