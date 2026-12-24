@@ -71,20 +71,18 @@ pub fn solve_spd_triplets(
     }
 
     // Compute residual r = b - A*x with symmetric expansion of lower triangle.
-    let mut r_norm_sq = 0.0_f64;
-    for (i, &b_i) in rhs.iter().enumerate() {
-        let mut ax_i = 0.0_f64;
-        for &(row, col, val) in lower_triplets {
-            if row == i {
-                ax_i += val * x[col];
-            }
-            if col == i && row != col {
-                ax_i += val * x[row];
-            }
+    let mut ax = vec![0.0_f64; n];
+    for &(row, col, val) in lower_triplets {
+        ax[row] += val * x[col];
+        if row != col {
+            ax[col] += val * x[row];
         }
-        let r_i = b_i - ax_i;
-        r_norm_sq += r_i * r_i;
     }
+    let r_norm_sq: f64 = rhs
+        .iter()
+        .zip(&ax)
+        .map(|(b_i, ax_i)| (b_i - ax_i) * (b_i - ax_i))
+        .sum();
     let b_norm_sq: f64 = rhs.iter().map(|b| b * b).sum();
     let rel_residual = r_norm_sq.sqrt() / b_norm_sq.sqrt().max(1e-30);
 
