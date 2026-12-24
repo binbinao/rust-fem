@@ -104,6 +104,7 @@ fn uniaxial_tension_matches_elastic_formula() {
         println!(
             "uniaxial split_to_tris={split}: max |σ_xx-σ0|/σ0 = {max_sxx_rel_err:.3e}, max |R_(0,0)x|/(σ0 H) = {r_origin_x_rel:.3e}"
         );
+        assert!(r_origin_x_rel < 1e-10, "r_origin_x_rel {r_origin_x_rel} >= 1e-10");
     }
 }
 
@@ -227,6 +228,7 @@ fn lame_thick_cylinder_matches_analytical_stress() {
 
     let factor = p * r_in * r_in / (r_out * r_out - r_in * r_in);
     let mut n_gp = 0usize;
+    let mut vol_total = 0.0;
     let mut sum_sq_rr = 0.0;
     let mut sum_sq_tt = 0.0;
     let mut max_abs_rr = 0.0_f64;
@@ -242,6 +244,7 @@ fn lame_thick_cylinder_matches_analytical_stress() {
             .collect();
         let resp = elem.compute(&coords, &mat).unwrap();
         for gp in &resp.gauss {
+            assert!(gp.det_j > 0.0, "non-positive det_j {} in Lamé mesh", gp.det_j);
             let shape = elem.shape_at(&gp.local_coords);
             let mut x = 0.0;
             let mut y = 0.0;
@@ -269,16 +272,19 @@ fn lame_thick_cylinder_matches_analytical_stress() {
             let rr_exact = factor * (1.0 - r_out * r_out / r2);
             let tt_exact = factor * (1.0 + r_out * r_out / r2);
 
-            sum_sq_rr += (s_rr - rr_exact).powi(2);
-            sum_sq_tt += (s_tt - tt_exact).powi(2);
+            let vol_w = gp.weight * gp.det_j;
+            vol_total += vol_w;
+            sum_sq_rr += vol_w * (s_rr - rr_exact).powi(2);
+            sum_sq_tt += vol_w * (s_tt - tt_exact).powi(2);
             max_abs_rr = max_abs_rr.max((s_rr - rr_exact).abs() / p);
             max_abs_tt = max_abs_tt.max((s_tt - tt_exact).abs() / p);
             n_gp += 1;
         }
     }
 
-    let rms_rr = (sum_sq_rr / n_gp as f64).sqrt() / p;
-    let rms_tt = (sum_sq_tt / n_gp as f64).sqrt() / p;
+    // Volume-weighted relative L2 RMS error: sqrt(Σ w detJ (σ - σ_exact)² / Σ w detJ) / p.
+    let rms_rr = (sum_sq_rr / vol_total).sqrt() / p;
+    let rms_tt = (sum_sq_tt / vol_total).sqrt() / p;
     println!(
         "Lamé cylinder (n_quads={}, n_gp={n_gp}): RMS rel σ_rr = {rms_rr:.5}, RMS rel σ_θθ = {rms_tt:.5}, max rel σ_rr = {max_abs_rr:.5}, max rel σ_θθ = {max_abs_tt:.5}, equilibrium_rel_err = {:.3e}",
         mesh.domain_cells().len(),

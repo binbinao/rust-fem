@@ -1,6 +1,6 @@
+// Regenerate with: gmsh -2 -format msh2 tests/fixtures/lame_cylinder.geo -o tests/fixtures/lame_cylinder.msh -v 0
 // Quarter-annulus thick-wall Lamé cylinder (r_in = 1.0, r_out = 2.0) in first quadrant.
-// Structured transfinite recombined Quad4 mesh (CCW orientation -> positive detJ),
-// gently graded radially toward the inner pressurized wall.
+// Structured transfinite recombined Quad4 mesh (CCW orientation -> positive detJ).
 // Physical groups (dimension 1 curves):
 //   "inner"  (tag 1): inner arc (radius r_in)
 //   "outer"  (tag 2): outer arc (radius r_out)
@@ -28,11 +28,10 @@ Line(4) = {4, 3};
 Curve Loop(1) = {-3, 2, -4, -1};
 Plane Surface(10) = {1};
 
-// 80 circumferential x 44 radial gently inner-graded clean quads (3520 quads total).
+// Uniform transfinite grid: 80 circumferential x 120 radial clean quads (9600 total).
 Transfinite Curve {1, 2} = 81 Using Progression 1;
-Transfinite Curve {3} = 45 Using Progression 0.96;
-Transfinite Curve {4} = 45 Using Progression 1.0416666666666667;
-Transfinite Surface {10} Left;
+Transfinite Curve {3, 4} = 121 Using Progression 1;
+Transfinite Surface {10};
 Recombine Surface {10};
 
 Physical Curve("inner", 1) = {1};
