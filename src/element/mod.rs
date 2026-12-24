@@ -1,13 +1,17 @@
-use nalgebra::{DMatrix, DVector, Matrix2, Vector2};
+use nalgebra::{DMatrix, DVector, Matrix2, Matrix3, Vector2, Vector3};
 
 use crate::error::FemError;
 use crate::material::ConstitutiveModel;
 use crate::mesh::CellType;
 
+pub mod hex8;
 pub mod quad4;
+pub mod tet4;
 pub mod tri3;
 
+pub use hex8::Hex8;
 pub use quad4::Quad4;
+pub use tet4::Tet4;
 pub use tri3::Tri3;
 
 /// Per-Gauss-point integration and field data.
@@ -40,7 +44,7 @@ pub struct ElementResponse {
 ///
 /// Displacement vectors `u_e` are node-interleaved: `[u_x0, u_y0, u_x1, u_y1, ...]`.
 pub trait FiniteElement: Sync {
-    /// Spatial / parametric dimension of the element (2 for 2D elements).
+    /// Spatial / parametric dimension of the element (2 for 2D elements, 3 for 3D).
     fn dim(&self) -> usize;
 
     /// Number of nodes of the element.
@@ -58,7 +62,7 @@ pub trait FiniteElement: Sync {
         material: &dyn ConstitutiveModel,
     ) -> Result<ElementResponse, FemError>;
 
-    /// Voigt strain-displacement matrix `B` (`3 x (2*n_nodes)` for 2D) at `natural`.
+    /// Voigt strain-displacement matrix `B` (`3 x (2*n_nodes)` for 2D, `6 x (3*n_nodes)` for 3D) at `natural`.
     fn strain_disp_at(
         &self,
         natural: &[f64],
@@ -121,11 +125,13 @@ pub fn element_field_at(
     Ok((strain, stress))
 }
 
-/// Construct a boxed `FiniteElement` for a 2D cell topology.
+/// Construct a boxed `FiniteElement` for a supported cell topology.
 pub fn element_for_cell(cell_type: CellType) -> Result<Box<dyn FiniteElement>, FemError> {
     match cell_type {
         CellType::Tri3 => Ok(Box::new(Tri3)),
         CellType::Quad4 => Ok(Box::new(Quad4)),
+        CellType::Tet4 => Ok(Box::new(Tet4)),
+        CellType::Hex8 => Ok(Box::new(Hex8)),
         _ => Err(FemError::Mesh(format!(
             "unsupported cell type {:?}",
             cell_type
@@ -139,10 +145,11 @@ pub(crate) fn validate_u_and_material(
     u_e: &[f64],
     material: &dyn ConstitutiveModel,
 ) -> Result<(), FemError> {
-    if material.strain_dim() != 3 {
-        return Err(FemError::Config(
-            "2D element requires 2D constitutive model".into(),
-        ));
+    let expected_strain_dim = if dim == 3 { 6 } else { 3 };
+    if material.strain_dim() != expected_strain_dim {
+        return Err(FemError::Config(format!(
+            "{dim}D element requires {dim}D constitutive model (strain_dim = {expected_strain_dim})"
+        )));
     }
     if u_e.len() != dim * n_nodes {
         return Err(FemError::Config(format!(
@@ -206,6 +213,87 @@ pub(crate) fn ke_from_b_and_j(
     weight: f64,
 ) -> DMatrix<f64> {
     b.transpose() * d_mat * b * (weight * det_j)
+}
+
+pub(crate) fn physical_gradients_3d(
+    dshape_nat: &[[f64; 3]],
+    coords: &[[f64; 3]],
+) -> Result<(Vec<[f64; 3]>, f64), FemError> {
+    if coords.len() != dshape_nat.len() {
+        return Err(FemError::Mesh(format!(
+            "expected {} node coordinates, got {}",
+            dshape_nat.len(),
+            coords.len()
+        )));
+    }
+    let mut j = Matrix3::<f64>::zeros();
+    for (a, dnat) in dshape_nat.iter().enumerate() {
+        for i in 0..3 {
+            for k in 0..3 {
+                j[(i, k)] += dnat[k] * coords[a][i];
+            }
+        }
+    }
+    let det_j = j.determinant();
+    if !det_j.is_finite() || det_j <= 1e-14 {
+        return Err(FemError::NegativeJacobian {
+            element_id: 0,
+            det_j,
+        });
+    }
+    let inv_j_t = j
+        .try_inverse()
+        .ok_or(FemError::NegativeJacobian {
+            element_id: 0,
+            det_j,
+        })?
+        .transpose();
+
+    let mut grads = Vec::with_capacity(dshape_nat.len());
+    for dnat in dshape_nat {
+        let g = inv_j_t * Vector3::new(dnat[0], dnat[1], dnat[2]);
+        grads.push([g[0], g[1], g[2]]);
+    }
+    Ok((grads, det_j))
+}
+
+pub(crate) fn b_matrix_3d(
+    dshape_nat: &[[f64; 3]],
+    coords: &[[f64; 3]],
+) -> Result<(DMatrix<f64>, f64), FemError> {
+    let (grads, det_j) = physical_gradients_3d(dshape_nat, coords)?;
+    let mut b = DMatrix::<f64>::zeros(6, 3 * dshape_nat.len());
+    for (a, g) in grads.iter().enumerate() {
+        b[(0, 3 * a)] = g[0];
+        b[(1, 3 * a + 1)] = g[1];
+        b[(2, 3 * a + 2)] = g[2];
+        b[(3, 3 * a)] = g[1];
+        b[(3, 3 * a + 1)] = g[0];
+        b[(4, 3 * a + 1)] = g[2];
+        b[(4, 3 * a + 2)] = g[1];
+        b[(5, 3 * a)] = g[2];
+        b[(5, 3 * a + 2)] = g[0];
+    }
+    Ok((b, det_j))
+}
+
+pub(crate) fn validate_3d_compute_inputs(
+    n_nodes: usize,
+    coords: &[[f64; 3]],
+    material: &dyn ConstitutiveModel,
+) -> Result<(), FemError> {
+    if coords.len() != n_nodes {
+        return Err(FemError::Mesh(format!(
+            "expected {n_nodes} node coordinates, got {}",
+            coords.len()
+        )));
+    }
+    if material.strain_dim() != 6 {
+        return Err(FemError::Config(
+            "3D element requires 3D constitutive model".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn b_matrix_2d(
@@ -341,12 +429,12 @@ pub(crate) mod tests {
         assert_eq!(e_quad.dim(), 2);
         assert_eq!(e_quad.n_nodes(), 4);
 
-        for ct in [CellType::Line2, CellType::Tet4, CellType::Hex8] {
-            assert!(matches!(
-                element_for_cell(ct),
-                Err(FemError::Mesh(_))
-            ));
-        }
+        assert!(matches!(
+            element_for_cell(CellType::Line2),
+            Err(FemError::Mesh(_))
+        ));
+        assert_eq!(element_for_cell(CellType::Tet4).unwrap().dim(), 3);
+        assert_eq!(element_for_cell(CellType::Hex8).unwrap().dim(), 3);
 
         let coords_tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         assert!(e_tri.compute(&coords_tri[..2], &mat).is_err());
