@@ -87,7 +87,11 @@ impl Mesh {
         }
         let b_dim = self.dim - 1;
         let has_boundary_groups = self.physical_groups.iter().any(|g| g.dimension == b_dim);
-        if has_boundary_groups && !self.physical_groups.iter().any(|g| g.dimension == b_dim && g.tag == tag)
+        if has_boundary_groups
+            && !self
+                .physical_groups
+                .iter()
+                .any(|g| g.dimension == b_dim && g.tag == tag)
         {
             return Err(FemError::Mesh(format!(
                 "physical tag {tag} is not declared for boundary dimension {b_dim}"

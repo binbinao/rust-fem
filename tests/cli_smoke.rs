@@ -38,10 +38,7 @@ fn make_temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "rust-fem-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rust-fem-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -57,7 +54,8 @@ fn write_fixture(dir: &Path) -> PathBuf {
             "dirichlet": [ { "group": "left", "components": [0, 1] } ],
             "surface_tractions": [ { "group": "right", "traction": [1.0e6, 0.0, 0.0] } ],
             "body_force": [0.0, 0.0, 0.0],
-            "output_vtu": "out.vtu"
+            "output_vtu": "out.vtu",
+            "output_json": "out/result.json"
         }"#,
     )
     .unwrap();
@@ -80,6 +78,33 @@ fn equilibrium_report_detects_balanced_loads() {
     assert_eq!(report.n_elements, 1);
     assert_relative_eq!(report.reaction_sum[0], -1.0e6, max_relative = 1e-10);
     assert!(cfg.output_vtu.as_ref().unwrap().exists());
+    let json_path = cfg.output_json.as_ref().unwrap();
+    assert!(json_path.exists());
+    let exported: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
+    let u_json: Vec<f64> = exported["u_full"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    assert_eq!(u_json.len(), res.u_full.len());
+    for (a, b) in u_json.iter().zip(res.u_full.iter()) {
+        assert_relative_eq!(a, b, max_relative = 1e-14, epsilon = 1e-30);
+    }
+    for (a, b) in exported["reaction_sum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .zip(report.reaction_sum.iter())
+    {
+        assert_relative_eq!(a, b, max_relative = 1e-14, epsilon = 1e-6);
+    }
+    assert_eq!(
+        exported["n_free_dof"].as_u64().unwrap() as usize,
+        report.n_free_dof
+    );
 
     let vtu_text = std::fs::read_to_string(cfg.output_vtu.as_ref().unwrap()).unwrap();
     assert!(vtu_text.contains("<VTKFile type=\"UnstructuredGrid\""));

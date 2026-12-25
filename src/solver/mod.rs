@@ -57,8 +57,11 @@ pub fn solve_spd_triplets(
     let symbolic = SymbolicLlt::try_new(mat.symbolic(), Side::Lower)
         .map_err(|e| FemError::SolverFailed(format!("symbolic Cholesky failed: {e}")))?;
 
-    let llt = Llt::try_new_with_symbolic(symbolic, mat.as_ref(), Side::Lower)
-        .map_err(|e| FemError::SolverFailed(format!("numeric Cholesky failed (non-SPD or singular): {e}")))?;
+    let llt = Llt::try_new_with_symbolic(symbolic, mat.as_ref(), Side::Lower).map_err(|e| {
+        FemError::SolverFailed(format!(
+            "numeric Cholesky failed (non-SPD or singular): {e}"
+        ))
+    })?;
 
     let mut x_mat = Mat::<f64>::from_fn(n, 1, |i, _| rhs[i]);
     llt.solve_in_place(x_mat.as_mut());

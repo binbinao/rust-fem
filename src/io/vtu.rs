@@ -52,7 +52,9 @@ pub fn write_vtu(
     let domain_cells = mesh.domain_cells();
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\"?>\n");
-    out.push_str("<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n");
+    out.push_str(
+        "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n",
+    );
     out.push_str("  <UnstructuredGrid>\n");
     out.push_str(&format!(
         "    <Piece NumberOfPoints=\"{n_nodes}\" NumberOfCells=\"{}\">\n",
@@ -68,8 +70,16 @@ pub fn write_vtu(
     out.push_str("        <DataArray type=\"Float64\" Name=\"Displacement\" NumberOfComponents=\"3\" format=\"ascii\">\n");
     for node in 0..n_nodes {
         let ux = u_full[node * dim];
-        let uy = if dim >= 2 { u_full[node * dim + 1] } else { 0.0 };
-        let uz = if dim >= 3 { u_full[node * dim + 2] } else { 0.0 };
+        let uy = if dim >= 2 {
+            u_full[node * dim + 1]
+        } else {
+            0.0
+        };
+        let uz = if dim >= 3 {
+            u_full[node * dim + 2]
+        } else {
+            0.0
+        };
         out.push_str(&format!("{ux:.15e} {uy:.15e} {uz:.15e}\n"));
     }
     out.push_str("        </DataArray>\n");
@@ -131,10 +141,8 @@ mod tests {
         let mesh = structured_quad(1, 1, 1.0, 1.0, false);
         let u = vec![0.0; mesh.nodes.len() * mesh.dim];
         let vm = vec![1.5; mesh.nodes.len()];
-        let path = std::env::temp_dir().join(format!(
-            "rust-fem-vtu-unit-{}.vtu",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("rust-fem-vtu-unit-{}.vtu", std::process::id()));
         write_vtu(&path, &mesh, &u, Some(&vm)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("<VTKFile type=\"UnstructuredGrid\""));

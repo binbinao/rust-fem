@@ -38,7 +38,12 @@ fn test_patch_tri3_q4() {
 
     let a = [[0.012, -0.005], [0.003, 0.007]];
     let c = [0.004, -0.002];
-    let u_exact = |x: f64, y: f64| [a[0][0] * x + a[0][1] * y + c[0], a[1][0] * x + a[1][1] * y + c[1]];
+    let u_exact = |x: f64, y: f64| {
+        [
+            a[0][0] * x + a[0][1] * y + c[0],
+            a[1][0] * x + a[1][1] * y + c[1],
+        ]
+    };
     let target_strain = [a[0][0], a[1][1], a[0][1] + a[1][0]];
     let target_stress = mat.stress(&target_strain);
 
@@ -71,7 +76,11 @@ fn test_patch_tri3_q4() {
 
         let res = assemble_and_solve(&mesh, &mat, &dirichlet, &[], &[], [0.0, 0.0, 0.0])
             .expect("patch test solve failed");
-        assert!(res.relative_residual < 1e-12, "relative_residual {}", res.relative_residual);
+        assert!(
+            res.relative_residual < 1e-12,
+            "relative_residual {}",
+            res.relative_residual
+        );
 
         let mut max_u_err = 0.0_f64;
         for (node, p) in mesh.nodes.iter().enumerate() {
@@ -96,14 +105,8 @@ fn test_patch_tri3_q4() {
             let resp = elem.compute(&coords, &mat).unwrap();
             for gp in &resp.gauss {
                 assert!(gp.det_j > 0.0);
-                let (strain, stress) = element_field_at(
-                    elem.as_ref(),
-                    &coords,
-                    &u_e,
-                    &gp.local_coords,
-                    &mat,
-                )
-                .unwrap();
+                let (strain, stress) =
+                    element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, &mat).unwrap();
                 for k in 0..3 {
                     assert_abs_diff_eq!(strain[k], target_strain[k], epsilon = 1e-13);
                     assert_relative_eq!(
@@ -112,7 +115,8 @@ fn test_patch_tri3_q4() {
                         max_relative = 1e-9,
                         epsilon = 1e-3
                     );
-                    max_stress_rel = max_stress_rel.max((stress[k] - target_stress[k]).abs() / target_stress[k].abs());
+                    max_stress_rel = max_stress_rel
+                        .max((stress[k] - target_stress[k]).abs() / target_stress[k].abs());
                 }
             }
         }
@@ -192,7 +196,11 @@ fn test_patch_tet4_hex8() {
 
         let res = assemble_and_solve(&mesh, &mat, &dirichlet, &[], &[], [0.0, 0.0, 0.0])
             .expect("3D patch test solve failed");
-        assert!(res.relative_residual < 1e-12, "relative_residual {}", res.relative_residual);
+        assert!(
+            res.relative_residual < 1e-12,
+            "relative_residual {}",
+            res.relative_residual
+        );
 
         let mut max_u_err = 0.0_f64;
         for (node, p) in mesh.nodes.iter().enumerate() {
@@ -223,14 +231,8 @@ fn test_patch_tet4_hex8() {
             let resp = elem.compute(&coords, &mat).unwrap();
             for gp in &resp.gauss {
                 assert!(gp.det_j > 0.0);
-                let (strain, stress) = element_field_at(
-                    elem.as_ref(),
-                    &coords,
-                    &u_e,
-                    &gp.local_coords,
-                    &mat,
-                )
-                .unwrap();
+                let (strain, stress) =
+                    element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, &mat).unwrap();
                 for k in 0..6 {
                     assert_abs_diff_eq!(strain[k], target_strain[k], epsilon = 1e-13);
                     assert_relative_eq!(
@@ -239,7 +241,8 @@ fn test_patch_tet4_hex8() {
                         max_relative = 1e-9,
                         epsilon = 1e-3
                     );
-                    max_stress_rel = max_stress_rel.max((stress[k] - target_stress[k]).abs() / target_stress[k].abs());
+                    max_stress_rel = max_stress_rel
+                        .max((stress[k] - target_stress[k]).abs() / target_stress[k].abs());
                 }
             }
         }

@@ -88,33 +88,13 @@ impl LinearElastic {
         match self.kind {
             ElasticityKind::PlaneStress => {
                 let c = e / (1.0 - nu * nu);
-                DMatrix::from_row_slice(
-                    3,
-                    3,
-                    &[
-                        c,
-                        c * nu,
-                        0.0,
-                        c * nu,
-                        c,
-                        0.0,
-                        0.0,
-                        0.0,
-                        g,
-                    ],
-                )
+                DMatrix::from_row_slice(3, 3, &[c, c * nu, 0.0, c * nu, c, 0.0, 0.0, 0.0, g])
             }
             ElasticityKind::PlaneStrain => {
                 let c = e / ((1.0 + nu) * (1.0 - 2.0 * nu));
                 let diag = c * (1.0 - nu);
                 let off = c * nu;
-                DMatrix::from_row_slice(
-                    3,
-                    3,
-                    &[
-                        diag, off, 0.0, off, diag, 0.0, 0.0, 0.0, g,
-                    ],
-                )
+                DMatrix::from_row_slice(3, 3, &[diag, off, 0.0, off, diag, 0.0, 0.0, 0.0, g])
             }
             ElasticityKind::ThreeDimensional => {
                 let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
@@ -172,14 +152,7 @@ impl ConstitutiveModel for LinearElastic {
 ///
 /// For plane stress pass `szz = tyz = tzx = 0.0`. For plane strain compute
 /// `szz = nu * (sxx + syy)` before calling.
-pub fn von_mises_stress(
-    sxx: f64,
-    syy: f64,
-    szz: f64,
-    txy: f64,
-    tyz: f64,
-    tzx: f64,
-) -> f64 {
+pub fn von_mises_stress(sxx: f64, syy: f64, szz: f64, txy: f64, tyz: f64, tzx: f64) -> f64 {
     let j2_term = 0.5 * ((sxx - syy).powi(2) + (syy - szz).powi(2) + (szz - sxx).powi(2))
         + 3.0 * (txy * txy + tyz * tyz + tzx * tzx);
     j2_term.sqrt()
@@ -337,7 +310,9 @@ mod tests {
             let mat = LinearElastic::new(120_000.0, 0.28, kind).unwrap();
             let d = mat.tangent();
             let n = mat.strain_dim();
-            let v: Vec<f64> = (0..n).map(|i| 0.001 * (i as f64 + 1.0) * (-1f64).powi(i as i32)).collect();
+            let v: Vec<f64> = (0..n)
+                .map(|i| 0.001 * (i as f64 + 1.0) * (-1f64).powi(i as i32))
+                .collect();
             let s = mat.stress(&v);
             let expected = &d * nalgebra::DVector::from_column_slice(&v);
             assert_eq!(s.len(), n);

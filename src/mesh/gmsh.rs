@@ -58,7 +58,9 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                 let fmt_line = next_nonempty(&mut lines)?;
                 let parts: Vec<&str> = fmt_line.split_whitespace().collect();
                 if parts.len() < 2 {
-                    return Err(parse_err(format!("malformed $MeshFormat line: '{fmt_line}'")));
+                    return Err(parse_err(format!(
+                        "malformed $MeshFormat line: '{fmt_line}'"
+                    )));
                 }
                 let version: f64 = parts[0]
                     .parse()
@@ -96,18 +98,16 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                         .next()
                         .ok_or_else(|| parse_err("missing physical name"))?
                         .trim();
-                    let dimension: usize = dim_str
-                        .parse()
-                        .map_err(|_| parse_err(format!("invalid physical dimension '{dim_str}'")))?;
+                    let dimension: usize = dim_str.parse().map_err(|_| {
+                        parse_err(format!("invalid physical dimension '{dim_str}'"))
+                    })?;
                     let tag: i32 = tag_str
                         .parse()
                         .map_err(|_| parse_err(format!("invalid physical tag '{tag_str}'")))?;
                     let name = if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
                         rest[1..rest.len() - 1].to_string()
                     } else {
-                        return Err(parse_err(format!(
-                            "physical name must be quoted: '{rest}'"
-                        )));
+                        return Err(parse_err(format!("physical name must be quoted: '{rest}'")));
                     };
                     physical_groups.push(PhysicalGroup {
                         dimension,
@@ -208,7 +208,9 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                     let mut cell_nodes = Vec::with_capacity(cell_type.node_count());
                     for tok in &parts[data_start..data_start + cell_type.node_count()] {
                         let ext_id: usize = tok.parse().map_err(|_| {
-                            parse_err(format!("invalid node reference '{tok}' in element {elm_id}"))
+                            parse_err(format!(
+                                "invalid node reference '{tok}' in element {elm_id}"
+                            ))
                         })?;
                         if ext_id == 0 {
                             return Err(parse_err(format!(
@@ -238,7 +240,9 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                 skip_block(section, &mut lines)?;
             }
             other => {
-                return Err(parse_err(format!("unexpected line outside section: '{other}'")));
+                return Err(parse_err(format!(
+                    "unexpected line outside section: '{other}'"
+                )));
             }
         }
     }
@@ -345,9 +349,7 @@ $EndNodeData
             c.cell_type == CellType::Line2 && c.nodes == vec![2, 3] && c.physical_tag.is_none()
         }));
         assert!(mesh.cells.iter().any(|c| {
-            c.cell_type == CellType::Tri3
-                && c.nodes == vec![0, 1, 3]
-                && c.physical_tag == Some(1)
+            c.cell_type == CellType::Tri3 && c.nodes == vec![0, 1, 3] && c.physical_tag == Some(1)
         }));
 
         let boundary = mesh.boundary_cells(10).expect("TopEdge boundary exists");

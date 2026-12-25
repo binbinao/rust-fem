@@ -57,7 +57,9 @@ fn uniaxial_tension_matches_elastic_formula() {
             .expect("uniaxial tension solve failed");
 
         assert!(res.relative_residual < 1e-12);
-        let rx_sum: f64 = (0..mesh.nodes.len()).map(|n| res.reaction_forces[2 * n]).sum();
+        let rx_sum: f64 = (0..mesh.nodes.len())
+            .map(|n| res.reaction_forces[2 * n])
+            .sum();
         assert!(rx_sum.abs() / (sigma0 * ly) < 1e-10, "rx_sum {rx_sum}");
         let r_origin_x_rel = res.reaction_forces[0].abs() / (sigma0 * ly);
 
@@ -73,14 +75,8 @@ fn uniaxial_tension_matches_elastic_formula() {
                 .collect();
             let resp = elem.compute(&coords, &mat).unwrap();
             for gp in &resp.gauss {
-                let (strain, stress) = element_field_at(
-                    elem.as_ref(),
-                    &coords,
-                    &u_e,
-                    &gp.local_coords,
-                    &mat,
-                )
-                .unwrap();
+                let (strain, stress) =
+                    element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, &mat).unwrap();
                 assert_relative_eq!(stress[0], sigma0, max_relative = 1e-9, epsilon = 1e-2);
                 assert!(
                     stress[1].abs() / sigma0 < 1e-9,
@@ -104,7 +100,10 @@ fn uniaxial_tension_matches_elastic_formula() {
         println!(
             "uniaxial split_to_tris={split}: max |σ_xx-σ0|/σ0 = {max_sxx_rel_err:.3e}, max |R_(0,0)x|/(σ0 H) = {r_origin_x_rel:.3e}"
         );
-        assert!(r_origin_x_rel < 1e-10, "r_origin_x_rel {r_origin_x_rel} >= 1e-10");
+        assert!(
+            r_origin_x_rel < 1e-10,
+            "r_origin_x_rel {r_origin_x_rel} >= 1e-10"
+        );
     }
 }
 
@@ -192,6 +191,7 @@ fn lame_thick_cylinder_matches_analytical_stress() {
         nodal_forces: Vec::new(),
         body_force: [0.0, 0.0, 0.0],
         output_vtu: None,
+        output_json: None,
     };
 
     // Run via LinearStaticAnalysis to exercise the built-in global equilibrium check.
@@ -209,7 +209,8 @@ fn lame_thick_cylinder_matches_analytical_stress() {
     let mut f_ext_y = 0.0;
     for cell in mesh.cells.iter().filter(|c| {
         c.cell_type == CellType::Line2
-            && c.physical_tag.is_some_and(|t| (1000..1000 + inner_indices.len() as i32).contains(&t))
+            && c.physical_tag
+                .is_some_and(|t| (1000..1000 + inner_indices.len() as i32).contains(&t))
     }) {
         let x0 = mesh.nodes[cell.nodes[0]];
         let x1 = mesh.nodes[cell.nodes[1]];
@@ -221,8 +222,12 @@ fn lame_thick_cylinder_matches_analytical_stress() {
         f_ext_x += st.traction[0] * l;
         f_ext_y += st.traction[1] * l;
     }
-    let r_x: f64 = (0..mesh.nodes.len()).map(|n| sys_res.reaction_forces[2 * n]).sum();
-    let r_y: f64 = (0..mesh.nodes.len()).map(|n| sys_res.reaction_forces[2 * n + 1]).sum();
+    let r_x: f64 = (0..mesh.nodes.len())
+        .map(|n| sys_res.reaction_forces[2 * n])
+        .sum();
+    let r_y: f64 = (0..mesh.nodes.len())
+        .map(|n| sys_res.reaction_forces[2 * n + 1])
+        .sum();
     assert!((r_x + f_ext_x).abs() < 1e-8 * f_ext_x);
     assert!((r_y + f_ext_y).abs() < 1e-8 * f_ext_y);
 
@@ -244,7 +249,11 @@ fn lame_thick_cylinder_matches_analytical_stress() {
             .collect();
         let resp = elem.compute(&coords, &mat).unwrap();
         for gp in &resp.gauss {
-            assert!(gp.det_j > 0.0, "non-positive det_j {} in Lamé mesh", gp.det_j);
+            assert!(
+                gp.det_j > 0.0,
+                "non-positive det_j {} in Lamé mesh",
+                gp.det_j
+            );
             let shape = elem.shape_at(&gp.local_coords);
             let mut x = 0.0;
             let mut y = 0.0;
@@ -257,14 +266,8 @@ fn lame_thick_cylinder_matches_analytical_stress() {
             let ex = x / r;
             let ey = y / r;
 
-            let (_, stress) = element_field_at(
-                elem.as_ref(),
-                &coords,
-                &u_e,
-                &gp.local_coords,
-                &mat,
-            )
-            .unwrap();
+            let (_, stress) =
+                element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, &mat).unwrap();
             let (sxx, syy, txy) = (stress[0], stress[1], stress[2]);
             let s_rr = sxx * ex * ex + syy * ey * ey + 2.0 * txy * ex * ey;
             let s_tt = sxx * (-ey) * (-ey) + syy * ex * ex + 2.0 * txy * (-ey) * ex;

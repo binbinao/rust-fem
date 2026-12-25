@@ -47,7 +47,11 @@ fn exact_grad_2d(x: f64, y: f64) -> [[f64; 2]; 2] {
 
 /// Voigt strain `[eps_xx, eps_yy, gamma_xy]`.
 fn exact_strain_2d(x: f64, y: f64) -> Vec<f64> {
-    vec![2.0 * C1 * x + C2 * y, C4 * x + 2.0 * C3 * y, C2 * x + C4 * y]
+    vec![
+        2.0 * C1 * x + C2 * y,
+        C4 * x + 2.0 * C3 * y,
+        C2 * x + C4 * y,
+    ]
 }
 
 fn exact_disp_3d(x: f64, y: f64, z: f64) -> [f64; 3] {
@@ -200,8 +204,8 @@ fn run_mms_case_2d(cell_tri: bool, nx: usize) -> (f64, f64) {
     }
 
     let bf = body_force_2d(&mat);
-    let res = assemble_and_solve(&mesh, &mat, &dirichlet, &[], &[], bf)
-        .expect("2D MMS solve failed");
+    let res =
+        assemble_and_solve(&mesh, &mat, &dirichlet, &[], &[], bf).expect("2D MMS solve failed");
     assert!(
         res.relative_residual < 1e-9,
         "2D relative residual {} >= 1e-9",
@@ -278,8 +282,8 @@ fn run_mms_case_3d(cell_tet: bool, n: usize) -> (f64, f64) {
     }
 
     let bf = body_force_3d(&mat);
-    let res = assemble_and_solve(&mesh, &mat, &dirichlet, &[], &[], bf)
-        .expect("3D MMS solve failed");
+    let res =
+        assemble_and_solve(&mesh, &mat, &dirichlet, &[], &[], bf).expect("3D MMS solve failed");
     assert!(
         res.relative_residual < 1e-9,
         "3D relative residual {} >= 1e-9",
@@ -382,11 +386,15 @@ fn test_mms_exact_field_and_body_force_equilibrium() {
         assert!(rel_err < 1e-3, "2D body force mismatch rel_err={rel_err}");
         assert!(
             (bf2[0] - b_fd[0]).abs() / bf2[0].abs().max(1.0) < 1e-7,
-            "bf2[0]={} b_fd[0]={}", bf2[0], b_fd[0]
+            "bf2[0]={} b_fd[0]={}",
+            bf2[0],
+            b_fd[0]
         );
         assert!(
             (bf2[1] - b_fd[1]).abs() / bf2[1].abs().max(1.0) < 1e-7,
-            "bf2[1]={} b_fd[1]={}", bf2[1], b_fd[1]
+            "bf2[1]={} b_fd[1]={}",
+            bf2[1],
+            b_fd[1]
         );
     }
 
@@ -412,16 +420,17 @@ fn test_mms_exact_field_and_body_force_equilibrium() {
     for p in [[0.23, 0.41, 0.67], [0.52, 0.19, 0.38], [0.78, 0.61, 0.29]] {
         let b_fd = fd_div_stress(&mat3, p, 3, 1e-5);
         let scale = (bf3[0].abs() + bf3[1].abs() + bf3[2].abs()).max(1.0);
-        let rel_err = ((bf3[0] - b_fd[0]).powi(2)
-            + (bf3[1] - b_fd[1]).powi(2)
-            + (bf3[2] - b_fd[2]).powi(2))
-            .sqrt()
-            / scale;
+        let rel_err =
+            ((bf3[0] - b_fd[0]).powi(2) + (bf3[1] - b_fd[1]).powi(2) + (bf3[2] - b_fd[2]).powi(2))
+                .sqrt()
+                / scale;
         assert!(rel_err < 1e-3, "3D body force mismatch rel_err={rel_err}");
         for k in 0..3 {
             assert!(
                 (bf3[k] - b_fd[k]).abs() / bf3[k].abs().max(1.0) < 1e-7,
-                "bf3[{k}]={} b_fd[{k}]={}", bf3[k], b_fd[k]
+                "bf3[{k}]={} b_fd[{k}]={}",
+                bf3[k],
+                b_fd[k]
             );
         }
     }

@@ -116,7 +116,12 @@ mod tests {
         assert_eq!(factory.dim(), 3);
         assert_eq!(factory.n_nodes(), 4);
 
-        let coords = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let coords = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
         let resp = elem.compute(&coords, &mat).unwrap();
         assert_eq!(resp.gauss.len(), 4);
         assert_eq!(resp.ke.nrows(), 12);
@@ -177,7 +182,12 @@ mod tests {
     fn tet4_inverted_orientation_returns_negative_jacobian() {
         let elem = Tet4;
         let mat = mat_3d();
-        let inverted = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let inverted = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
         assert!(matches!(
             elem.compute(&inverted, &mat),
             Err(FemError::NegativeJacobian { .. })
@@ -193,7 +203,12 @@ mod tests {
         let elem = Tet4;
         check_tet4_rigid_and_spd(
             &elem,
-            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
         );
         let skewed = [
             [0.1, -0.2, 0.05],
@@ -249,8 +264,9 @@ mod tests {
             assert!(ratio < 1e-12, "Tet4 rigid force ratio {ratio}");
         }
 
-        let m: Matrix3<f64> =
-            Matrix3::new(0.01, -0.004, 0.003, 0.002, -0.007, 0.005, -0.001, 0.006, 0.008);
+        let m: Matrix3<f64> = Matrix3::new(
+            0.01, -0.004, 0.003, 0.002, -0.007, 0.005, -0.001, 0.006, 0.008,
+        );
         let eps_full = 0.5 * (m + m.transpose());
         let expected_voigt = [
             eps_full[(0, 0)],
@@ -266,7 +282,9 @@ mod tests {
             u_lin.push(m[(1, 0)] * p[0] + m[(1, 1)] * p[1] + m[(1, 2)] * p[2]);
             u_lin.push(m[(2, 0)] * p[0] + m[(2, 1)] * p[1] + m[(2, 2)] * p[2]);
         }
-        let resp_lin = elem.compute_with_displacement(coords, &u_lin, &mat).unwrap();
+        let resp_lin = elem
+            .compute_with_displacement(coords, &u_lin, &mat)
+            .unwrap();
         for gp in &resp_lin.gauss {
             for (i, &exp) in expected_voigt.iter().enumerate() {
                 assert_abs_diff_eq!(gp.strain[i], exp, epsilon = 1e-13);
@@ -274,7 +292,8 @@ mod tests {
         }
 
         let u_nonrigid = [
-            0.011, -0.007, 0.013, -0.004, 0.019, -0.006, 0.008, 0.005, -0.017, -0.012, -0.009, 0.021,
+            0.011, -0.007, 0.013, -0.004, 0.019, -0.006, 0.008, 0.005, -0.017, -0.012, -0.009,
+            0.021,
         ];
         let u_vec = DVector::from_column_slice(&u_nonrigid);
         let ke_energy = 0.5 * u_vec.dot(&(ke * &u_vec));

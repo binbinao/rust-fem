@@ -97,8 +97,18 @@ mod tests {
         let elem = Quad4;
         let mat = LinearElastic::new(200_000.0, 0.3, ElasticityKind::PlaneStress).unwrap();
 
-        let rect = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
-        let skewed = [[0.1, 0.2, 0.0], [2.5, -0.1, 0.0], [3.0, 2.2, 0.0], [0.4, 1.8, 0.0]];
+        let rect = [
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        let skewed = [
+            [0.1, 0.2, 0.0],
+            [2.5, -0.1, 0.0],
+            [3.0, 2.2, 0.0],
+            [0.4, 1.8, 0.0],
+        ];
         for coords in [rect, skewed] {
             let resp = elem.compute(&coords, &mat).unwrap();
             assert_eq!(resp.gauss.len(), 4);
@@ -111,7 +121,12 @@ mod tests {
         }
 
         // Bowtie quad must fail with NegativeJacobian.
-        let bowtie = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let bowtie = [
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
         assert!(matches!(
             elem.compute(&bowtie, &mat),
             Err(FemError::NegativeJacobian { .. })
@@ -124,7 +139,12 @@ mod tests {
         let elem = Quad4;
         let mat = LinearElastic::new(200_000.0, 0.3, ElasticityKind::PlaneStress).unwrap();
         // 2x2 square [0,2] x [0,2].
-        let coords = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        let coords = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
         let resp = elem.compute(&coords, &mat).unwrap();
 
         let area: f64 = resp.gauss.iter().map(|g| g.weight * g.det_j).sum();
@@ -162,7 +182,12 @@ mod tests {
         assert_relative_eq!(ke_energy, expected_energy, max_relative = 1e-13);
 
         super::super::tests::check_rigid_and_spd(&elem, &coords);
-        let skewed = [[0.1, 0.2, 0.0], [2.5, -0.1, 0.0], [3.0, 2.2, 0.0], [0.4, 1.8, 0.0]];
+        let skewed = [
+            [0.1, 0.2, 0.0],
+            [2.5, -0.1, 0.0],
+            [3.0, 2.2, 0.0],
+            [0.4, 1.8, 0.0],
+        ];
         super::super::tests::check_rigid_and_spd(&elem, &skewed);
     }
 }

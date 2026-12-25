@@ -40,7 +40,9 @@ pub struct SurfaceTraction {
 
 fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), FemError> {
     if vec.iter().any(|v| !v.is_finite()) {
-        return Err(FemError::Config(format!("{label} components must be finite")));
+        return Err(FemError::Config(format!(
+            "{label} components must be finite"
+        )));
     }
     if dim == 2 && vec[2] != 0.0 {
         return Err(FemError::Config(format!(
@@ -52,11 +54,7 @@ fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), Fem
 }
 
 /// Shape functions and natural derivatives `[dN/dxi, dN/deta]` for 3D boundary faces.
-fn face_shape_and_derivs(
-    cell_type: CellType,
-    xi: f64,
-    eta: f64,
-) -> (Vec<f64>, Vec<[f64; 2]>) {
+fn face_shape_and_derivs(cell_type: CellType, xi: f64, eta: f64) -> (Vec<f64>, Vec<[f64; 2]>) {
     match cell_type {
         CellType::Tri3 => (
             vec![1.0 - xi - eta, xi, eta],
@@ -117,22 +115,21 @@ fn integrate_surface_traction(
                     let d_length = (l / 2.0) * 1.0;
                     for a in 0..2 {
                         for i in 0..2 {
-                            f_ext[cell.nodes[a] * dim + i] +=
-                                shape[a] * st.traction[i] * d_length;
+                            f_ext[cell.nodes[a] * dim + i] += shape[a] * st.traction[i] * d_length;
                         }
                     }
                 }
             }
             (3, CellType::Tri3) | (3, CellType::Quad4) => {
                 let expected = cell.cell_type.node_count();
-                if cell.nodes.len() != expected || cell.nodes.iter().any(|&n| n >= mesh.nodes.len()) {
+                if cell.nodes.len() != expected || cell.nodes.iter().any(|&n| n >= mesh.nodes.len())
+                {
                     return Err(FemError::Mesh(format!(
                         "invalid boundary face connectivity: {:?}",
                         cell.nodes
                     )));
                 }
-                let coords: Vec<[f64; 3]> =
-                    cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
+                let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
                 let sixth = 1.0 / 6.0;
                 let xi_g = 1.0 / 3.0_f64.sqrt();
                 let quadrature: Vec<(f64, f64, f64)> = match cell.cell_type {
@@ -266,7 +263,8 @@ pub fn assemble_and_solve(
     let mut elim_rhs = vec![0.0_f64; dof_map.n_free]; // -(K_fc * u_c) contributions
 
     // Cache element stiffnesses and global index maps for reaction recovery pass.
-    let mut elem_cache: Vec<(DMatrix<f64>, Vec<usize>)> = Vec::with_capacity(mesh.domain_cells().len());
+    let mut elem_cache: Vec<(DMatrix<f64>, Vec<usize>)> =
+        Vec::with_capacity(mesh.domain_cells().len());
 
     for cell in mesh.domain_cells() {
         if cell.nodes.iter().any(|&n| n >= mesh.nodes.len()) {
@@ -463,8 +461,9 @@ mod tests {
         }];
         let mut dir_full_x = dirichlet.clone();
         dir_full_x.push((1, 1, 0.0));
-        let res_y = assemble_and_solve(&mesh, &mat, &dir_full_x, &[], &tractions_y, [0.0, 0.0, 0.0])
-            .unwrap();
+        let res_y =
+            assemble_and_solve(&mesh, &mat, &dir_full_x, &[], &tractions_y, [0.0, 0.0, 0.0])
+                .unwrap();
         let mut ry_sum = 0.0;
         for node_idx in [0usize, 1usize] {
             ry_sum += res_y.reaction_forces[2 * node_idx + 1];
@@ -606,14 +605,7 @@ mod tests {
         ));
 
         assert!(matches!(
-            assemble_and_solve(
-                &mesh,
-                &mat2,
-                &[(99, 0, 0.0)],
-                &[],
-                &[],
-                [0.0, 0.0, 0.0]
-            ),
+            assemble_and_solve(&mesh, &mat2, &[(99, 0, 0.0)], &[], &[], [0.0, 0.0, 0.0]),
             Err(FemError::Mesh(_))
         ));
         assert!(matches!(

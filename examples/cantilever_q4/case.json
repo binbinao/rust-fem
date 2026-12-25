@@ -1,0 +1,22 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "youngs_modulus": 200000000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "PlaneStress"
+  },
+  "dirichlet": [
+    {
+      "group": "left",
+      "components": [0, 1]
+    }
+  ],
+  "surface_tractions": [
+    {
+      "group": "right",
+      "traction": [0.0, -1000000.0, 0.0]
+    }
+  ],
+  "body_force": [0.0, 0.0, 0.0],
+  "output_vtu": "cantilever_out.vtu"
+}

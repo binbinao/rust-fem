@@ -1,3 +1,8 @@
+//! `rust-fem`: 2D/3D linear-elastic finite element library.
+//!
+//! Supports Tri3, Quad4, Tet4, and Hex8 elements, plane stress/strain and 3D
+//! isotropic elasticity, Gmsh 2.2 ASCII meshes, Free-DOF elimination, and VTU/JSON output.
+
 pub mod analysis;
 pub mod assembly;
 pub mod dof;

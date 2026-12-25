@@ -48,21 +48,18 @@ fn check_rigid_modes(mesh: &Mesh, mat: &LinearElastic, label: &str) {
         }
         let u_trans_vec = DVector::from_column_slice(&u_trans);
         for gp in &resp.gauss {
-            let (strain, _stress) = element_field_at(
-                elem.as_ref(),
-                &coords,
-                &u_trans,
-                &gp.local_coords,
-                mat,
-            )
-            .unwrap();
+            let (strain, _stress) =
+                element_field_at(elem.as_ref(), &coords, &u_trans, &gp.local_coords, mat).unwrap();
             for &e in &strain {
                 assert!(e.abs() < 1e-12, "{label} translation strain {e} >= 1e-12");
             }
         }
         let f_trans = &resp.ke * &u_trans_vec;
         let ratio_trans = f_trans.norm() / (resp.ke.norm() * u_trans_vec.norm()).max(1e-30);
-        assert!(ratio_trans < 1e-12, "{label} translation ||Ke u|| ratio {ratio_trans}");
+        assert!(
+            ratio_trans < 1e-12,
+            "{label} translation ||Ke u|| ratio {ratio_trans}"
+        );
 
         // 2. Infinitesimal rotation u = omega x (x - x0), taking mesh.dim components.
         let mut u_rot = Vec::with_capacity(dim * cell.nodes.len());
@@ -75,21 +72,18 @@ fn check_rigid_modes(mesh: &Mesh, mat: &LinearElastic, label: &str) {
         }
         let u_rot_vec = DVector::from_column_slice(&u_rot);
         for gp in &resp.gauss {
-            let (strain, _stress) = element_field_at(
-                elem.as_ref(),
-                &coords,
-                &u_rot,
-                &gp.local_coords,
-                mat,
-            )
-            .unwrap();
+            let (strain, _stress) =
+                element_field_at(elem.as_ref(), &coords, &u_rot, &gp.local_coords, mat).unwrap();
             for &e in &strain {
                 assert!(e.abs() < 1e-12, "{label} rotation strain {e} >= 1e-12");
             }
         }
         let f_rot = &resp.ke * &u_rot_vec;
         let ratio_rot = f_rot.norm() / (resp.ke.norm() * u_rot_vec.norm()).max(1e-30);
-        assert!(ratio_rot < 1e-12, "{label} rotation ||Ke u|| ratio {ratio_rot}");
+        assert!(
+            ratio_rot < 1e-12,
+            "{label} rotation ||Ke u|| ratio {ratio_rot}"
+        );
     }
 }
 
@@ -107,7 +101,11 @@ fn test_rigid_translation_and_rotation_zero_strain() {
                 p[1] -= 0.035;
             }
         }
-        let kind = if split { "Tri3 (skewed 2x2)" } else { "Quad4 (skewed 2x2)" };
+        let kind = if split {
+            "Tri3 (skewed 2x2)"
+        } else {
+            "Quad4 (skewed 2x2)"
+        };
         check_rigid_modes(&mesh, &mat_2d, kind);
     }
 
@@ -127,7 +125,11 @@ fn test_rigid_translation_and_rotation_zero_strain() {
                 p[2] += 0.03;
             }
         }
-        let kind = if split { "Tet4 (skewed 2x2x2)" } else { "Hex8 (skewed 2x2x2)" };
+        let kind = if split {
+            "Tet4 (skewed 2x2x2)"
+        } else {
+            "Hex8 (skewed 2x2x2)"
+        };
         check_rigid_modes(&mesh, &mat_3d, kind);
     }
 }

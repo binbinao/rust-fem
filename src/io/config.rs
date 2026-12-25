@@ -53,12 +53,15 @@ pub struct CaseConfig {
     pub body_force: [f64; 3],
     #[serde(default)]
     pub output_vtu: Option<PathBuf>,
+    #[serde(default)]
+    pub output_json: Option<PathBuf>,
 }
 
 impl CaseConfig {
     pub fn from_file(path: &Path) -> Result<Self, FemError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| FemError::Config(format!("failed to read config '{}': {e}", path.display())))?;
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            FemError::Config(format!("failed to read config '{}': {e}", path.display()))
+        })?;
         let mut cfg: Self = serde_json::from_str(&text)
             .map_err(|e| FemError::Config(format!("invalid JSON in '{}': {e}", path.display())))?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
@@ -66,6 +69,11 @@ impl CaseConfig {
             cfg.mesh_path = base.join(&cfg.mesh_path);
         }
         if let Some(out) = &mut cfg.output_vtu
+            && out.is_relative()
+        {
+            *out = base.join(&*out);
+        }
+        if let Some(out) = &mut cfg.output_json
             && out.is_relative()
         {
             *out = base.join(&*out);
@@ -94,10 +102,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "rust-fem-cfg-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rust-fem-cfg-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -117,14 +123,22 @@ mod tests {
                 ],
                 "surface_tractions": [ { "group": "right", "traction": [1000000.0, 0.0, 0.0] } ],
                 "nodal_forces": [ { "node": 3, "force": [10.0, 0.0, 0.0] } ],
-                "output_vtu": "out/result.vtu"
+                "output_vtu": "out/result.vtu",
+                "output_json": "out/result.json"
             }"#,
         )
         .unwrap();
 
         let cfg = CaseConfig::from_file(&cfg_path).unwrap();
         assert_eq!(cfg.mesh_path, dir.join("mesh.msh"));
-        assert_eq!(cfg.output_vtu.as_deref(), Some(dir.join("out/result.vtu").as_path()));
+        assert_eq!(
+            cfg.output_vtu.as_deref(),
+            Some(dir.join("out/result.vtu").as_path())
+        );
+        assert_eq!(
+            cfg.output_json.as_deref(),
+            Some(dir.join("out/result.json").as_path())
+        );
         assert_eq!(cfg.body_force, [0.0, 0.0, 0.0]);
         assert_eq!(cfg.dirichlet.len(), 2);
         assert_eq!(cfg.dirichlet[0].group.as_deref(), Some("left"));
@@ -136,10 +150,23 @@ mod tests {
         let mesh = structured_quad(2, 2, 1.0, 1.0, false);
         // Node 0 component 0 is identical to the group default only if value matches; here it conflicts (0.002 vs 0.0).
         let conflict = build_dirichlet_dofs(&mesh, &cfg.dirichlet);
-        assert!(matches!(conflict, Err(FemError::ConflictingConstraint { .. })));
+        assert!(matches!(
+            conflict,
+            Err(FemError::ConflictingConstraint { .. })
+        ));
         let nonconflicting = [
-            DirichletSpec { group: Some("left".into()), node: None, components: vec![0], value: None },
-            DirichletSpec { group: None, node: Some(0), components: vec![0], value: Some(0.0) },
+            DirichletSpec {
+                group: Some("left".into()),
+                node: None,
+                components: vec![0],
+                value: None,
+            },
+            DirichletSpec {
+                group: None,
+                node: Some(0),
+                components: vec![0],
+                value: Some(0.0),
+            },
         ];
         let dir_full = build_dirichlet_dofs(&mesh, &nonconflicting).unwrap();
         assert!(dir_full.contains(&(0, 0, 0.0)));
@@ -148,7 +175,13 @@ mod tests {
             assert!(dir_full.contains(&(n, 0, 0.0)));
         }
         // Node 0 component 0 must be deduplicated (appear only once).
-        assert_eq!(dir_full.iter().filter(|&&(n, c, _)| n == 0 && c == 0).count(), 1);
+        assert_eq!(
+            dir_full
+                .iter()
+                .filter(|&&(n, c, _)| n == 0 && c == 0)
+                .count(),
+            1
+        );
 
         // Invalid component [3] on 2D mesh -> Err(Config).
         let bad_comp = [DirichletSpec {
@@ -228,8 +261,16 @@ mod tests {
                 },
             ],
             physical_groups: vec![
-                PhysicalGroup { dimension: 1, tag: 4, name: Some("left_a".into()) },
-                PhysicalGroup { dimension: 1, tag: 5, name: Some("left_b".into()) },
+                PhysicalGroup {
+                    dimension: 1,
+                    tag: 4,
+                    name: Some("left_a".into()),
+                },
+                PhysicalGroup {
+                    dimension: 1,
+                    tag: 5,
+                    name: Some("left_b".into()),
+                },
             ],
         };
         let specs = [

@@ -81,7 +81,8 @@ impl FiniteElement for Hex8 {
                 natural.len()
             )));
         }
-        let (b, _) = super::b_matrix_3d(&dshape_natural(natural[0], natural[1], natural[2]), coords)?;
+        let (b, _) =
+            super::b_matrix_3d(&dshape_natural(natural[0], natural[1], natural[2]), coords)?;
         Ok(b)
     }
 
@@ -148,8 +149,9 @@ mod tests {
         let vol: f64 = resp.gauss.iter().map(|g| g.weight * g.det_j).sum();
         assert_abs_diff_eq!(vol, 8.0, epsilon = 1e-14);
 
-        let m: Matrix3<f64> =
-            Matrix3::new(0.012, -0.004, 0.007, 0.003, -0.009, 0.005, -0.002, 0.006, 0.011);
+        let m: Matrix3<f64> = Matrix3::new(
+            0.012, -0.004, 0.007, 0.003, -0.009, 0.005, -0.002, 0.006, 0.011,
+        );
         let c = [-0.03, 0.02, 0.015];
         let eps = 0.5 * (m + m.transpose());
         let expected_voigt = [
@@ -304,8 +306,9 @@ mod tests {
         let ke = elem.compute(coords, &mat).unwrap().ke;
         assert!(ke_symmetry_rel(&ke) < 1e-13);
         let u_nonrigid = [
-            0.011, -0.007, 0.013, -0.004, 0.019, -0.006, 0.008, 0.005, -0.017, -0.012, -0.009, 0.021,
-            0.003, -0.014, 0.009, -0.016, 0.004, 0.018, 0.007, 0.012, -0.011, -0.005, 0.015, -0.003,
+            0.011, -0.007, 0.013, -0.004, 0.019, -0.006, 0.008, 0.005, -0.017, -0.012, -0.009,
+            0.021, 0.003, -0.014, 0.009, -0.016, 0.004, 0.018, 0.007, 0.012, -0.011, -0.005, 0.015,
+            -0.003,
         ];
         let u_vec = DVector::from_column_slice(&u_nonrigid);
         assert!(u_vec.dot(&(&ke * &u_vec)) > 0.0);

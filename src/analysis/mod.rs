@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{NodalForce, SurfaceTraction, SystemResult, assemble_and_solve};
-use crate::element::{element_for_cell, element_field_at};
+use crate::element::{element_field_at, element_for_cell};
 use crate::error::FemError;
-use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
-use crate::mesh::{CellType, Mesh};
 use crate::io::config::{CaseConfig, DirichletSpec};
 use crate::io::vtu::write_vtu;
+use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
+use crate::mesh::{CellType, Mesh};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisReport {
@@ -156,8 +156,7 @@ fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64
                     }
                 }
                 (3, CellType::Tri3) | (3, CellType::Quad4) => {
-                    let coords: Vec<[f64; 3]> =
-                        cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
+                    let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
                     let area = match cell.cell_type {
                         CellType::Tri3 => {
                             let u = [
@@ -178,12 +177,9 @@ fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64
                         CellType::Quad4 => {
                             let mut area = 0.0;
                             let xi_g = 1.0 / 3.0_f64.sqrt();
-                            for (xi, eta) in [
-                                (-xi_g, -xi_g),
-                                (xi_g, -xi_g),
-                                (xi_g, xi_g),
-                                (-xi_g, xi_g),
-                            ] {
+                            for (xi, eta) in
+                                [(-xi_g, -xi_g), (xi_g, -xi_g), (xi_g, xi_g), (-xi_g, xi_g)]
+                            {
                                 let dn = [
                                     [-0.25 * (1.0 - eta), -0.25 * (1.0 - xi)],
                                     [0.25 * (1.0 - eta), -0.25 * (1.0 + xi)],
@@ -260,13 +256,8 @@ fn compute_nodal_von_mises(
         }
         let resp = elem.compute(&coords, mat)?;
         for gp in &resp.gauss {
-            let (_, stress) = element_field_at(
-                elem.as_ref(),
-                &coords,
-                &u_e,
-                &gp.local_coords,
-                mat,
-            )?;
+            let (_, stress) =
+                element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, mat)?;
             // 2D stress Voigt order is [sigma_xx, sigma_yy, tau_xy];
             // PlaneStrain sigma_zz = nu * (sigma_xx + sigma_yy) since eps_zz = 0.
             let vm = match mat.kind {
@@ -385,6 +376,33 @@ impl LinearStaticAnalysis {
         if let Some(out_path) = &cfg.output_vtu {
             let nodal_vm = compute_nodal_von_mises(mesh, &mat, &res.u_full)?;
             write_vtu(out_path, mesh, &res.u_full, Some(&nodal_vm))?;
+        }
+
+        if let Some(out_path) = &cfg.output_json {
+            #[derive(Serialize)]
+            struct JsonResultExport<'a> {
+                u_full: &'a [f64],
+                reaction_sum: [f64; 3],
+                n_free_dof: usize,
+            }
+            let payload = JsonResultExport {
+                u_full: &res.u_full,
+                reaction_sum: report.reaction_sum,
+                n_free_dof: report.n_free_dof,
+            };
+            let text = serde_json::to_string_pretty(&payload)
+                .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;
+            if let Some(parent) = out_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(out_path, text).map_err(|e| {
+                FemError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("failed to write '{}': {e}", out_path.display()),
+                ))
+            })?;
         }
 
         Ok((res, report))

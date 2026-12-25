@@ -98,7 +98,9 @@ mod tests {
         assert_abs_diff_eq!(area, 1.5, epsilon = 1e-14);
 
         // B is constant across Gauss points and satisfies affine reproduction.
-        let b0 = elem.strain_disp_at(&resp.gauss[0].local_coords, &coords).unwrap();
+        let b0 = elem
+            .strain_disp_at(&resp.gauss[0].local_coords, &coords)
+            .unwrap();
         assert_eq!(b0.nrows(), 3);
         assert_eq!(b0.ncols(), 6);
         for gp in &resp.gauss {
@@ -160,8 +162,7 @@ mod tests {
         }
         let expected = [a, e, b + d];
         for gp_nat in [[0.2, 0.3], [0.1, 0.6], [0.3, 0.1]] {
-            let (strain, stress) =
-                element_field_at(&elem, &coords, &u_e, &gp_nat, &mat).unwrap();
+            let (strain, stress) = element_field_at(&elem, &coords, &u_e, &gp_nat, &mat).unwrap();
             for i in 0..3 {
                 assert_abs_diff_eq!(strain[i], expected[i], epsilon = 1e-13);
             }

@@ -418,8 +418,7 @@ pub(crate) mod tests {
     #[test]
     fn element_field_and_factory_validation() {
         let mat = plane_stress();
-        let mat_3d =
-            LinearElastic::new(200_000.0, 0.3, ElasticityKind::ThreeDimensional).unwrap();
+        let mat_3d = LinearElastic::new(200_000.0, 0.3, ElasticityKind::ThreeDimensional).unwrap();
 
         assert_eq!(CellType::Tri3.dim(), 2);
         let e_tri = element_for_cell(CellType::Tri3).unwrap();
@@ -469,29 +468,34 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(resp_u.gauss.len(), 3);
         for gp in &resp_u.gauss {
-            let (s, sig) = element_field_at(
-                e_tri.as_ref(),
-                &coords_tri,
-                &u_e,
-                &gp.local_coords,
-                &mat,
-            )
-            .unwrap();
+            let (s, sig) =
+                element_field_at(e_tri.as_ref(), &coords_tri, &u_e, &gp.local_coords, &mat)
+                    .unwrap();
             for i in 0..3 {
                 assert_abs_diff_eq!(gp.strain[i], s[i], epsilon = 1e-14);
                 assert_abs_diff_eq!(gp.stress[i], sig[i], epsilon = 1e-9);
             }
         }
-        assert!(e_tri.compute_with_displacement(&coords_tri, &u_e[..4], &mat).is_err());
+        assert!(
+            e_tri
+                .compute_with_displacement(&coords_tri, &u_e[..4], &mat)
+                .is_err()
+        );
 
         // Check constant stress energy equivalence: 0.5 u^T Ke u == sum_gp w detJ 0.5 eps^T sigma.
         let area = 0.5;
         assert_relative_eq!(
-            resp_u.gauss.iter().map(|gp| gp.weight * gp.det_j).sum::<f64>(),
+            resp_u
+                .gauss
+                .iter()
+                .map(|gp| gp.weight * gp.det_j)
+                .sum::<f64>(),
             area,
             epsilon = 1e-14
         );
-        let ke_energy = 0.5 * DVector::from_column_slice(&u_e).dot(&(&resp_u.ke * DVector::from_column_slice(&u_e)));
+        let ke_energy = 0.5
+            * DVector::from_column_slice(&u_e)
+                .dot(&(&resp_u.ke * DVector::from_column_slice(&u_e)));
         let gp_energy: f64 = resp_u
             .gauss
             .iter()

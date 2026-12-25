@@ -5,13 +5,7 @@ use super::{Cell, CellType, Mesh, PhysicalGroup};
 /// Physical groups:
 /// - dim 1: tag 1 `"bottom"` (`y=0`), tag 2 `"right"` (`x=lx`), tag 3 `"top"` (`y=ly`), tag 4 `"left"` (`x=0`)
 /// - dim 2: tag 10 `"domain"`
-pub fn structured_quad(
-    nx: usize,
-    ny: usize,
-    lx: f64,
-    ly: f64,
-    split_to_tris: bool,
-) -> Mesh {
+pub fn structured_quad(nx: usize, ny: usize, lx: f64, ly: f64, split_to_tris: bool) -> Mesh {
     assert!(nx > 0 && ny > 0, "nx and ny must be positive");
     assert!(lx > 0.0 && ly > 0.0, "lx and ly must be positive");
 
@@ -379,8 +373,7 @@ mod tests {
         let a = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
         let b = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
         let c = [p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]];
-        a[0] * (b[1] * c[2] - b[2] * c[1])
-            - a[1] * (b[0] * c[2] - b[2] * c[0])
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0])
     }
 
@@ -413,7 +406,12 @@ mod tests {
         let quads = structured_quad(3, 2, 3.0, 2.0, false);
         assert_eq!(quads.nodes.len(), 12);
         assert_eq!(quads.domain_cells().len(), 6);
-        assert!(quads.domain_cells().iter().all(|c| c.cell_type == CellType::Quad4));
+        assert!(
+            quads
+                .domain_cells()
+                .iter()
+                .all(|c| c.cell_type == CellType::Quad4)
+        );
         assert!(quads.domain_cells().iter().all(|c| c.nodes.len() == 4));
     }
 
@@ -429,7 +427,10 @@ mod tests {
         for cell in &domain {
             assert_eq!(cell.cell_type, CellType::Tet4);
             let six_v = tet_six_volume(&mesh, &cell.nodes);
-            assert!(six_v > 0.0, "expected positive tet determinant, got {six_v}");
+            assert!(
+                six_v > 0.0,
+                "expected positive tet determinant, got {six_v}"
+            );
             total_vol += six_v / 6.0;
         }
         assert_relative_eq!(total_vol, 2.0, epsilon = 1e-13);
@@ -445,7 +446,12 @@ mod tests {
         let hexes = structured_hex(2, 2, 2, 2.0, 4.0, 6.0, false);
         assert_eq!(hexes.nodes.len(), 27);
         assert_eq!(hexes.domain_cells().len(), 8);
-        assert!(hexes.domain_cells().iter().all(|c| c.cell_type == CellType::Hex8));
+        assert!(
+            hexes
+                .domain_cells()
+                .iter()
+                .all(|c| c.cell_type == CellType::Hex8)
+        );
         assert_eq!(hexes.boundary_cells(1).unwrap().len(), 4);
         assert_eq!(hexes.boundary_cells(6).unwrap().len(), 4);
 
