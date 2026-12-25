@@ -27,9 +27,11 @@ pub struct GaussPointData {
     pub weight: f64,
     /// Positive Jacobian determinant `det(J)` at this Gauss point.
     pub det_j: f64,
-    /// Voigt strain `[eps_xx, eps_yy, gamma_xy]` (zeros from `compute`).
+    /// Voigt strain: 2D `[eps_xx, eps_yy, gamma_xy]` or 3D
+    /// `[eps_xx, eps_yy, eps_zz, gamma_xy, gamma_yz, gamma_zx]` (zeros from `compute`).
     pub strain: Vec<f64>,
-    /// Cauchy stress `[sigma_xx, sigma_yy, tau_xy]` (zeros from `compute`).
+    /// Cauchy stress: 2D `[sigma_xx, sigma_yy, tau_xy]` or 3D
+    /// `[sigma_xx, sigma_yy, sigma_zz, tau_xy, tau_yz, tau_zx]` (zeros from `compute`).
     pub stress: Vec<f64>,
 }
 

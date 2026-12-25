@@ -23,6 +23,33 @@ fn dshape_natural(xi: f64, eta: f64) -> [[f64; 2]; 4] {
     dshape
 }
 
+/// Guard against concave/bowtie quads whose Jacobian becomes non-positive at a
+/// natural corner even when `det(J) > 0` at all four `±1/√3` Gauss points.
+fn validate_corners_positive_jacobian(coords: &[[f64; 3]]) -> Result<(), FemError> {
+    if coords.len() != 4 {
+        return Ok(());
+    }
+    for (xi, eta) in NODE_SIGNS {
+        let dnat = dshape_natural(xi, eta);
+        let mut j = [[0.0_f64; 2]; 2];
+        for (a, d) in dnat.iter().enumerate() {
+            for i in 0..2 {
+                for k in 0..2 {
+                    j[i][k] += d[k] * coords[a][i];
+                }
+            }
+        }
+        let det_j = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !det_j.is_finite() || det_j <= 1e-14 {
+            return Err(FemError::NegativeJacobian {
+                element_id: 0,
+                det_j,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl FiniteElement for Quad4 {
     fn dim(&self) -> usize {
         2
@@ -38,6 +65,7 @@ impl FiniteElement for Quad4 {
         material: &dyn ConstitutiveModel,
     ) -> Result<ElementResponse, FemError> {
         validate_2d_compute_inputs(4, coords, material)?;
+        validate_corners_positive_jacobian(coords)?;
         let d_mat = material.tangent();
         let mut ke = DMatrix::<f64>::zeros(8, 8);
         let mut gauss = Vec::with_capacity(4);
@@ -70,6 +98,7 @@ impl FiniteElement for Quad4 {
                 natural.len()
             )));
         }
+        validate_corners_positive_jacobian(coords)?;
         let (b, _) = b_matrix_2d(&dshape_natural(natural[0], natural[1]), coords)?;
         Ok(b)
     }
@@ -132,6 +161,29 @@ mod tests {
             Err(FemError::NegativeJacobian { .. })
         ));
         assert!(elem.strain_disp_at(&[0.0, 0.0], &bowtie).is_err());
+    }
+
+    #[test]
+    fn quad4_concave_quad_positive_gp_detj_but_negative_corner_rejected() {
+        let elem = Quad4;
+        let mat = LinearElastic::new(200_000.0, 0.3, ElasticityKind::PlaneStress).unwrap();
+        // Concave quad: node 2 = (0.9, 0.9) pulled inside triangle (node0, node1, node3).
+        // All four 2x2 Gauss points (±1/sqrt(3)) have detJ ≈ 0.13246, 0.475, 0.45, 1.0 > 0,
+        // while natural corner (-1, 1) has detJ = -0.10 < 0.
+        let concave = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.9, 0.9, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        assert!(matches!(
+            elem.compute(&concave, &mat),
+            Err(FemError::NegativeJacobian { .. })
+        ));
+        assert!(matches!(
+            elem.strain_disp_at(&[0.0, 0.0], &concave),
+            Err(FemError::NegativeJacobian { .. })
+        ));
     }
 
     #[test]

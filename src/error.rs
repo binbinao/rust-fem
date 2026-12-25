@@ -30,6 +30,17 @@ pub enum FemError {
 
 pub type FemResult<T> = Result<T, FemError>;
 
+impl FemError {
+    /// Attach a concrete mesh cell ID to an element-local `NegativeJacobian` error
+    /// (whose `element_id` field is initialized to `0` inside element kernels).
+    pub fn with_element_id(self, element_id: usize) -> Self {
+        match self {
+            Self::NegativeJacobian { det_j, .. } => Self::NegativeJacobian { element_id, det_j },
+            other => other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::FemError;

@@ -5,6 +5,7 @@ use crate::mesh::{CellType, Mesh};
 
 fn vtk_cell_type(ct: CellType) -> u8 {
     match ct {
+        CellType::Point => 1,
         CellType::Line2 => 3,
         CellType::Tri3 => 5,
         CellType::Quad4 => 9,

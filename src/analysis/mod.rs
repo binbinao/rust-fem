@@ -71,38 +71,42 @@ pub fn build_dirichlet_dofs(
             let group_name = spec.group.as_deref().unwrap();
             let mut node_set = BTreeSet::new();
 
-            // 1. Standard (dim - 1) physical group lookup by name or numeric tag.
-            if let Ok(tag) = mesh.find_physical_tag(mesh.dim - 1, group_name) {
-                for cell in &mesh.cells {
-                    if cell.cell_type.dim() == mesh.dim - 1 && cell.physical_tag == Some(tag) {
-                        node_set.extend(cell.nodes.iter().copied());
-                    }
-                }
-            }
-
-            // 2. Named physical groups across non-domain dimensions (e.g. 0D point sets).
-            let matching_tags: BTreeSet<(usize, i32)> = mesh
+            // 1. Resolve $PhysicalNames name to ONE specific (group_dim, tag) pair.
+            // Prefer dim - 1 (boundary) if a name is shared, else dimension descending.
+            let mut named: Vec<(usize, i32)> = mesh
                 .physical_groups
                 .iter()
                 .filter(|g| g.name.as_deref() == Some(group_name))
                 .map(|g| (g.dimension, g.tag))
                 .collect();
-            for cell in &mesh.cells {
-                if cell.cell_type.dim() >= mesh.dim {
-                    continue;
+            if !named.is_empty() {
+                named.sort_by_key(|&(g_dim, tag)| {
+                    (g_dim != mesh.dim - 1, std::cmp::Reverse(g_dim), tag)
+                });
+                let (group_dim, tag) = named[0];
+                if group_dim >= mesh.dim {
+                    return Err(FemError::Config(
+                        "cannot apply Dirichlet to interior domain group; specify a boundary or point group"
+                            .into(),
+                    ));
                 }
-                if let Some(tag) = cell.physical_tag
-                    && matching_tags.contains(&(cell.cell_type.dim(), tag))
-                {
-                    node_set.extend(cell.nodes.iter().copied());
-                }
-            }
-
-            // 3. Numeric tag string fallback on non-domain cells.
-            if let Ok(parsed_tag) = group_name.trim().parse::<i32>() {
                 for cell in &mesh.cells {
-                    if cell.cell_type.dim() < mesh.dim && cell.physical_tag == Some(parsed_tag) {
+                    if cell.cell_type.dim() == group_dim && cell.physical_tag == Some(tag) {
                         node_set.extend(cell.nodes.iter().copied());
+                    }
+                }
+            } else if let Ok(tag) = group_name.trim().parse::<i32>() {
+                // 2. Numeric tag: try ONLY dim - 1 boundary cells first, then ONLY dim-0 Point cells.
+                for cell in &mesh.cells {
+                    if cell.cell_type.dim() == mesh.dim - 1 && cell.physical_tag == Some(tag) {
+                        node_set.extend(cell.nodes.iter().copied());
+                    }
+                }
+                if node_set.is_empty() {
+                    for cell in &mesh.cells {
+                        if cell.cell_type == CellType::Point && cell.physical_tag == Some(tag) {
+                            node_set.extend(cell.nodes.iter().copied());
+                        }
                     }
                 }
             }
@@ -226,7 +230,9 @@ fn compute_domain_volume(mesh: &Mesh, mat: &LinearElastic) -> Result<f64, FemErr
     for cell in mesh.domain_cells() {
         let elem = element_for_cell(cell.cell_type)?;
         let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let resp = elem.compute(&coords, mat)?;
+        let resp = elem
+            .compute(&coords, mat)
+            .map_err(|e| e.with_element_id(cell.id))?;
         for gp in &resp.gauss {
             vol += gp.weight * gp.det_j;
         }
@@ -234,15 +240,16 @@ fn compute_domain_volume(mesh: &Mesh, mat: &LinearElastic) -> Result<f64, FemErr
     Ok(vol)
 }
 
-/// Volume-weighted nodal von Mises stress extrapolated from Gauss points
-/// (explicitly for visualization only).
+/// Volume-weighted nodal average of stress tensor components (visualization only,
+/// not for convergence-order verification). Components are averaged per node
+/// before evaluating von Mises so opposing stress states cancel properly.
 fn compute_nodal_von_mises(
     mesh: &Mesh,
     mat: &LinearElastic,
     u_full: &[f64],
 ) -> Result<Vec<f64>, FemError> {
     let dim = mesh.dim;
-    let mut vm_sum = vec![0.0_f64; mesh.nodes.len()];
+    let mut s_sum = vec![[0.0_f64; 6]; mesh.nodes.len()];
     let mut w_sum = vec![0.0_f64; mesh.nodes.len()];
 
     for cell in mesh.domain_cells() {
@@ -254,36 +261,45 @@ fn compute_nodal_von_mises(
                 u_e.push(u_full[n * dim + c]);
             }
         }
-        let resp = elem.compute(&coords, mat)?;
+        let resp = elem
+            .compute(&coords, mat)
+            .map_err(|e| e.with_element_id(cell.id))?;
         for gp in &resp.gauss {
-            let (_, stress) =
-                element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, mat)?;
-            // 2D stress Voigt order is [sigma_xx, sigma_yy, tau_xy];
-            // PlaneStrain sigma_zz = nu * (sigma_xx + sigma_yy) since eps_zz = 0.
-            let vm = match mat.kind {
-                ElasticityKind::PlaneStress => {
-                    von_mises_stress(stress[0], stress[1], 0.0, stress[2], 0.0, 0.0)
-                }
+            let (_, stress) = element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, mat)
+                .map_err(|e| e.with_element_id(cell.id))?;
+            // Voigt order: [sxx, syy, szz, txy, tyz, tzx].
+            // 2D stress is [sxx, syy, txy]; PlaneStrain szz = nu*(sxx + syy).
+            let stress6 = match mat.kind {
+                ElasticityKind::PlaneStress => [stress[0], stress[1], 0.0, stress[2], 0.0, 0.0],
                 ElasticityKind::PlaneStrain => {
                     let szz = mat.poisson_ratio * (stress[0] + stress[1]);
-                    von_mises_stress(stress[0], stress[1], szz, stress[2], 0.0, 0.0)
+                    [stress[0], stress[1], szz, stress[2], 0.0, 0.0]
                 }
-                ElasticityKind::ThreeDimensional => von_mises_stress(
+                ElasticityKind::ThreeDimensional => [
                     stress[0], stress[1], stress[2], stress[3], stress[4], stress[5],
-                ),
+                ],
             };
-            let fac = gp.weight * gp.det_j;
+            let vol_w = gp.weight * gp.det_j;
             for &node in &cell.nodes {
-                vm_sum[node] += fac * vm;
-                w_sum[node] += fac;
+                for k in 0..6 {
+                    s_sum[node][k] += vol_w * stress6[k];
+                }
+                w_sum[node] += vol_w;
             }
         }
     }
 
-    Ok(vm_sum
+    Ok(s_sum
         .into_iter()
         .zip(w_sum)
-        .map(|(s, w)| if w > 0.0 { s / w } else { 0.0 })
+        .map(|(s, w)| {
+            if w > 0.0 {
+                let avg = [s[0] / w, s[1] / w, s[2] / w, s[3] / w, s[4] / w, s[5] / w];
+                von_mises_stress(avg[0], avg[1], avg[2], avg[3], avg[4], avg[5])
+            } else {
+                0.0
+            }
+        })
         .collect())
 }
 
@@ -318,6 +334,12 @@ impl LinearStaticAnalysis {
             &tractions,
             cfg.body_force,
         )?;
+        if !res.relative_residual.is_finite() || res.relative_residual >= 1e-10 {
+            return Err(FemError::SolverFailed(format!(
+                "relative linear residual {} exceeds 1e-10",
+                res.relative_residual
+            )));
+        }
 
         let dim = mesh.dim;
         let n_nodes = mesh.nodes.len();
@@ -343,10 +365,10 @@ impl LinearStaticAnalysis {
             + (reaction_sum[1] + f_total[1]).powi(2)
             + (reaction_sum[2] + f_total[2]).powi(2))
         .sqrt();
-        let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2))
-            .sqrt()
-            .max(1.0);
-        let equilibrium_rel_error = diff_norm / f_norm;
+        let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2)).sqrt();
+        let reaction_l1_norm: f64 = reaction_sum.iter().map(|r| r.abs()).sum();
+        let denom = f_norm.max(0.5 * reaction_l1_norm).max(1e-30);
+        let equilibrium_rel_error = diff_norm / denom;
         if !equilibrium_rel_error.is_finite() || equilibrium_rel_error >= 1e-10 {
             return Err(FemError::SolverFailed(
                 "global force equilibrium check failed".into(),
@@ -406,5 +428,394 @@ impl LinearStaticAnalysis {
         }
 
         Ok((res, report))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LinearStaticAnalysis, build_dirichlet_dofs, compute_nodal_von_mises};
+    use crate::error::FemError;
+    use crate::io::config::{CaseConfig, DirichletSpec, MaterialSpec, SurfaceTractionSpec};
+    use crate::material::{ElasticityKind, LinearElastic};
+    use crate::mesh::{Cell, CellType, Mesh, PhysicalGroup, structured_hex};
+
+    fn dir_spec(group: &str) -> DirichletSpec {
+        DirichletSpec {
+            group: Some(group.to_string()),
+            node: None,
+            components: vec![0],
+            value: None,
+        }
+    }
+
+    #[test]
+    fn dirichlet_numeric_tag_never_unions_across_dimensions() {
+        // 3D mesh: top face nodes 4,5,6,7 on Quad4 tag 5; Line2 tag 5 touches nodes 0,1,2 (and 5).
+        let nodes = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let cells = vec![
+            Cell {
+                id: 1,
+                cell_type: CellType::Quad4,
+                nodes: vec![4, 5, 6, 7],
+                physical_tag: Some(5),
+            },
+            Cell {
+                id: 2,
+                cell_type: CellType::Line2,
+                nodes: vec![0, 1],
+                physical_tag: Some(5),
+            },
+            Cell {
+                id: 3,
+                cell_type: CellType::Line2,
+                nodes: vec![1, 2],
+                physical_tag: Some(5),
+            },
+        ];
+        for physical_groups in [
+            Vec::new(),
+            vec![
+                PhysicalGroup {
+                    dimension: 2,
+                    tag: 5,
+                    name: Some("top_face".into()),
+                },
+                PhysicalGroup {
+                    dimension: 1,
+                    tag: 5,
+                    name: Some("side_curve".into()),
+                },
+            ],
+        ] {
+            let mesh = Mesh {
+                dim: 3,
+                nodes: nodes.clone(),
+                cells: cells.clone(),
+                physical_groups,
+            };
+            let by_num = build_dirichlet_dofs(&mesh, &[dir_spec("5")]).unwrap();
+            let expected: Vec<(usize, usize, f64)> = (4..8).map(|n| (n, 0, 0.0)).collect();
+            assert_eq!(
+                by_num, expected,
+                "numeric group '5' must constrain only dim-1 face nodes, not Line2 nodes"
+            );
+
+            if !mesh.physical_groups.is_empty() {
+                let by_name = build_dirichlet_dofs(&mesh, &[dir_spec("top_face")]).unwrap();
+                assert_eq!(by_num, by_name);
+            }
+        }
+
+        // Numeric tag falls back to dim-0 Point cells ONLY when no dim-1 cells match.
+        let mut point_mesh = Mesh {
+            dim: 3,
+            nodes: nodes.clone(),
+            cells: vec![Cell {
+                id: 10,
+                cell_type: CellType::Line2,
+                nodes: vec![0, 1],
+                physical_tag: Some(9),
+            }],
+            physical_groups: vec![PhysicalGroup {
+                dimension: 0,
+                tag: 7,
+                name: Some("fixed_pt".into()),
+            }],
+        };
+        point_mesh.cells.push(Cell {
+            id: 11,
+            cell_type: CellType::Line2,
+            nodes: vec![3, 4],
+            physical_tag: Some(7),
+        });
+        // Tag 7 exists on a Line2 (dim 1 == mesh.dim - 1) and a point entry named differently:
+        // numeric "7" picks Line2 in dim-1 first, whereas name "fixed_pt" targets dim 0 only.
+        // Here there are no Point cells yet; add one with tag 8 and verify numeric fallback.
+        point_mesh.cells.push(Cell {
+            id: 12,
+            cell_type: CellType::Point,
+            nodes: vec![6],
+            physical_tag: Some(8),
+        });
+        point_mesh.physical_groups.push(PhysicalGroup {
+            dimension: 0,
+            tag: 8,
+            name: Some("corner_pt".into()),
+        });
+        assert_eq!(
+            build_dirichlet_dofs(&point_mesh, &[dir_spec("8")]).unwrap(),
+            vec![(6, 0, 0.0)]
+        );
+        assert_eq!(
+            build_dirichlet_dofs(&point_mesh, &[dir_spec("corner_pt")]).unwrap(),
+            vec![(6, 0, 0.0)]
+        );
+        // Name "fixed_pt" has tag 7 at dim 0, but cell 11 is Line2 so no Point cell matches tag 7.
+        assert!(matches!(
+            build_dirichlet_dofs(&point_mesh, &[dir_spec("fixed_pt")]),
+            Err(FemError::Config(_))
+        ));
+
+        // Domain (interior volume) named group rejected to prevent whole-volume pinning.
+        let domain_group_mesh = Mesh {
+            dim: 3,
+            nodes: nodes.clone(),
+            cells: vec![Cell {
+                id: 20,
+                cell_type: CellType::Tet4,
+                nodes: vec![0, 1, 2, 4],
+                physical_tag: Some(10),
+            }],
+            physical_groups: vec![PhysicalGroup {
+                dimension: 3,
+                tag: 10,
+                name: Some("volume".into()),
+            }],
+        };
+        assert!(matches!(
+            build_dirichlet_dofs(&domain_group_mesh, &[dir_spec("volume")]),
+            Err(FemError::Config(_))
+        ));
+        assert!(matches!(
+            build_dirichlet_dofs(&domain_group_mesh, &[dir_spec("999")]),
+            Err(FemError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn dirichlet_dimension_zero_physical_point_by_name_and_tag() {
+        // Point group on a 2D mesh and on a Gmsh-parsed 3D mesh.
+        let msh = r#"$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+3
+0 21 "PinnedPoint"
+2 5 "5"
+3 1 "Domain"
+$EndPhysicalNames
+$Nodes
+5
+1 0 0 0
+2 1 0 0
+3 0 1 0
+4 0 0 1
+5 1 1 1
+$EndNodes
+$Elements
+5
+1 15 2 21 1 2
+2 15 0 1
+3 2 2 5 5 1 2 3
+4 4 2 1 1 1 2 3 4
+5 4 2 1 1 2 3 4 5
+$EndElements
+"#;
+        let mesh = crate::mesh::read_gmsh_22_str(msh).unwrap();
+        assert_eq!(
+            build_dirichlet_dofs(&mesh, &[dir_spec("PinnedPoint")]).unwrap(),
+            vec![(1, 0, 0.0)]
+        );
+        assert_eq!(
+            build_dirichlet_dofs(&mesh, &[dir_spec("21")]).unwrap(),
+            vec![(1, 0, 0.0)]
+        );
+        // Group literally named "5" resolves via physical_groups name lookup to (dim 2, tag 5).
+        assert_eq!(
+            build_dirichlet_dofs(&mesh, &[dir_spec("5")]).unwrap(),
+            vec![(0, 0, 0.0), (1, 0, 0.0), (2, 0, 0.0)]
+        );
+    }
+
+    #[test]
+    fn nodal_von_mises_cancels_opposing_stress_tensors() {
+        // Two equal-area Tri3 elements sharing ONLY node 0 at the origin.
+        // Element A sees uniaxial tension +sigma_xx, element B sees -sigma_xx.
+        let mat = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
+        let mesh = Mesh {
+            dim: 2,
+            nodes: vec![
+                [0.0, 0.0, 0.0],  // 0: shared origin
+                [1.0, 0.0, 0.0],  // 1
+                [0.0, 1.0, 0.0],  // 2
+                [-1.0, 0.0, 0.0], // 3
+                [0.0, -1.0, 0.0], // 4
+            ],
+            cells: vec![
+                Cell {
+                    id: 1,
+                    cell_type: CellType::Tri3,
+                    nodes: vec![0, 1, 2],
+                    physical_tag: Some(1),
+                },
+                Cell {
+                    id: 2,
+                    cell_type: CellType::Tri3,
+                    nodes: vec![0, 3, 4],
+                    physical_tag: Some(1),
+                },
+            ],
+            physical_groups: Vec::new(),
+        };
+        // u = [eps*x, -nu*eps*y] on A; u = [-eps*x, nu*eps*y] on B -> u(node0) = (0,0).
+        let eps = 1e-3;
+        let nu = 0.3;
+        let mut u_full = vec![0.0_f64; mesh.nodes.len() * 2];
+        for (i, p) in mesh.nodes.iter().enumerate() {
+            let sgn = if i <= 2 { 1.0 } else { -1.0 };
+            u_full[2 * i] = sgn * eps * p[0];
+            u_full[2 * i + 1] = -sgn * nu * eps * p[1];
+        }
+        let vm = compute_nodal_von_mises(&mesh, &mat, &u_full).unwrap();
+        assert!(
+            vm[0] < 1e-3,
+            "opposing stress tensors must cancel at shared node 0, got vm[0] = {}",
+            vm[0]
+        );
+        // Non-shared nodes retain non-zero von Mises magnitude (~E*eps).
+        assert!(vm[1] > 1e8 && vm[3] > 1e8, "expected nonzero vm at {vm:?}");
+    }
+
+    #[test]
+    fn tiny_loads_residual_and_equilibrium_are_scale_consistent() {
+        let mut mesh = structured_hex(2, 1, 1, 2.0, 1.0, 1.0, true);
+        // Convert Quad4 top boundary faces into pairs of Tri3 to exercise Tri3 traction path too.
+        let top_quads: Vec<Cell> = mesh
+            .cells
+            .iter()
+            .filter(|c| c.physical_tag == Some(6))
+            .cloned()
+            .collect();
+        assert!(!top_quads.is_empty());
+        mesh.cells.retain(|c| c.physical_tag != Some(6));
+        let mut next_id = 1000;
+        for q in &top_quads {
+            for tri in [
+                [q.nodes[0], q.nodes[1], q.nodes[2]],
+                [q.nodes[0], q.nodes[2], q.nodes[3]],
+            ] {
+                mesh.cells.push(Cell {
+                    id: next_id,
+                    cell_type: CellType::Tri3,
+                    nodes: tri.to_vec(),
+                    physical_tag: Some(6),
+                });
+                next_id += 1;
+            }
+        }
+        assert!(
+            mesh.domain_cells()
+                .iter()
+                .all(|c| c.cell_type == CellType::Tet4)
+        );
+
+        // Pin u_z on bottom z=0, and minimal lateral constraints avoiding rigid modes.
+        let mut dirichlet = Vec::new();
+        for (i, p) in mesh.nodes.iter().enumerate() {
+            if p[2].abs() < 1e-14 {
+                dirichlet.push(DirichletSpec {
+                    group: None,
+                    node: Some(i),
+                    components: vec![2],
+                    value: Some(0.0),
+                });
+            }
+            if p[2].abs() < 1e-14 && p[0].abs() < 1e-14 && p[1].abs() < 1e-14 {
+                dirichlet.push(DirichletSpec {
+                    group: None,
+                    node: Some(i),
+                    components: vec![0, 1],
+                    value: Some(0.0),
+                });
+            } else if p[2].abs() < 1e-14 && (p[0] - 2.0).abs() < 1e-14 && p[1].abs() < 1e-14 {
+                dirichlet.push(DirichletSpec {
+                    group: None,
+                    node: Some(i),
+                    components: vec![1],
+                    value: Some(0.0),
+                });
+            }
+        }
+
+        // Tri3 boundary traction case on Tet4 domain: top area = 2.0 -> F_z = area * t_z.
+        let t_z = 1e-3; // tiny load ~1e-3 N per unit area
+        let cfg = CaseConfig {
+            mesh_path: "unused.msh".into(),
+            material: MaterialSpec {
+                youngs_modulus: 200e9,
+                poisson_ratio: 0.3,
+                kind: ElasticityKind::ThreeDimensional,
+            },
+            dirichlet,
+            surface_tractions: vec![SurfaceTractionSpec {
+                group: "top".into(),
+                traction: [0.0, 0.0, t_z],
+            }],
+            nodal_forces: Vec::new(),
+            body_force: [0.0, 0.0, 0.0],
+            output_vtu: None,
+            output_json: None,
+        };
+        let (res, report) = LinearStaticAnalysis::run(&mesh, &cfg).unwrap();
+        assert!(
+            res.relative_residual < 1e-10,
+            "rel_res = {}",
+            res.relative_residual
+        );
+        assert!(
+            report.equilibrium_rel_error < 1e-10,
+            "eq_err = {}",
+            report.equilibrium_rel_error
+        );
+        let expected_fz = 2.0 * t_z;
+        assert!(
+            ((report.reaction_sum[2] + expected_fz) / expected_fz).abs() < 1e-10,
+            "reaction_sum = {:?}, expected F_z = {expected_fz}",
+            report.reaction_sum
+        );
+    }
+
+    #[test]
+    fn domain_volume_propagates_real_element_id_on_negative_jacobian() {
+        let mesh = Mesh {
+            dim: 2,
+            nodes: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [3.0, 0.0, 0.0],
+            ],
+            cells: vec![
+                Cell {
+                    id: 7,
+                    cell_type: CellType::Tri3,
+                    nodes: vec![0, 1, 2],
+                    physical_tag: Some(1),
+                },
+                Cell {
+                    id: 42,
+                    cell_type: CellType::Tri3,
+                    nodes: vec![1, 3, 4], // clockwise -> inverted
+                    physical_tag: Some(1),
+                },
+            ],
+            physical_groups: Vec::new(),
+        };
+        // Check orientation of [1,3,4]: (0,0)->(0,1)->(2,0): cross = (0)*(0)-(1)*(2) = -2 < 0. Inverted.
+        let mat = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
+        assert!(matches!(
+            super::compute_domain_volume(&mesh, &mat),
+            Err(FemError::NegativeJacobian { element_id: 42, .. })
+        ));
     }
 }

@@ -18,7 +18,10 @@ pub struct SystemResult {
     pub u_full: Vec<f64>,
     /// Constraint reaction forces `K u_full - F_ext_full` at fixed DOFs and `0.0` at free DOFs.
     pub reaction_forces: Vec<f64>,
-    /// Relative L2 residual of the reduced free-DOF equilibrium equations.
+    /// Relative L2 residual of the reduced free-DOF equilibrium equations:
+    /// `||K_ff u_f - b_free||_2 / max(||b_free||_2, ||(K_full u_full)_free||_2, 1e-30)`,
+    /// scaled by the effective free load/internal force magnitude rather than `1.0`
+    /// so tiny or huge physical load scales are treated uniformly.
     pub relative_residual: f64,
     /// Number of free degrees of freedom.
     pub n_free: usize,
@@ -275,7 +278,9 @@ pub fn assemble_and_solve(
         }
         let elem = element_for_cell(cell.cell_type)?;
         let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let resp = elem.compute(&coords, material)?;
+        let resp = elem
+            .compute(&coords, material)
+            .map_err(|e| e.with_element_id(cell.id))?;
         let ke = resp.ke;
         let n_edof = elem.n_nodes() * dim;
         if ke.nrows() != n_edof || ke.ncols() != n_edof {
@@ -376,14 +381,21 @@ pub fn assemble_and_solve(
 
     let mut r_norm_sq = 0.0;
     let mut b_norm_sq = 0.0;
+    let mut ku_free_norm_sq = 0.0;
     for dof in 0..n_total {
         if let Some(fi) = dof_map.free_index[dof] {
             let r = ku_global[dof] - f_ext_full[dof];
             r_norm_sq += r * r;
             b_norm_sq += b_free[fi] * b_free[fi];
+            ku_free_norm_sq += ku_global[dof] * ku_global[dof];
         }
     }
-    let relative_residual = r_norm_sq.sqrt() / b_norm_sq.sqrt().max(1.0);
+    let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
+    let relative_residual = if r_norm_sq == 0.0 {
+        0.0
+    } else {
+        r_norm_sq.sqrt() / scale
+    };
 
     Ok(SystemResult {
         u_full,
@@ -675,5 +687,83 @@ mod tests {
             ),
             Err(FemError::Config(_))
         ));
+    }
+
+    #[test]
+    fn negative_jacobian_reports_offending_cell_id() {
+        let mesh = crate::mesh::Mesh {
+            dim: 2,
+            nodes: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0],
+            ],
+            cells: vec![
+                crate::mesh::Cell {
+                    id: 1,
+                    cell_type: crate::mesh::CellType::Tri3,
+                    nodes: vec![0, 1, 2],
+                    physical_tag: Some(1),
+                },
+                crate::mesh::Cell {
+                    id: 42,
+                    cell_type: crate::mesh::CellType::Tri3,
+                    // (1,0) -> (1,1) -> (2,0): cross = -1 < 0 (inverted)
+                    nodes: vec![1, 2, 4],
+                    physical_tag: Some(1),
+                },
+            ],
+            physical_groups: Vec::new(),
+        };
+        let mat = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
+        let err = assemble_and_solve(
+            &mesh,
+            &mat,
+            &[(0, 0, 0.0), (0, 1, 0.0), (1, 1, 0.0)],
+            &[],
+            &[],
+            [0.0, 0.0, 0.0],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, FemError::NegativeJacobian { element_id: 42, .. }),
+            "expected NegativeJacobian with element_id=42, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn structured_hex_tet4_with_quad4_top_traction_equilibrium() {
+        let mesh = structured_hex(2, 1, 1, 2.0, 1.0, 1.0, true);
+        let mat = LinearElastic::new(200e9, 0.3, ElasticityKind::ThreeDimensional).unwrap();
+        let mut dir = Vec::new();
+        for (i, p) in mesh.nodes.iter().enumerate() {
+            if p[2].abs() < 1e-14 {
+                dir.push((i, 2, 0.0));
+                if p[0].abs() < 1e-14 && p[1].abs() < 1e-14 {
+                    dir.push((i, 0, 0.0));
+                    dir.push((i, 1, 0.0));
+                } else if (p[0] - 2.0).abs() < 1e-14 && p[1].abs() < 1e-14 {
+                    dir.push((i, 1, 0.0));
+                }
+            }
+        }
+        let tr = [SurfaceTraction {
+            physical_name_or_tag: "top".into(),
+            traction: [0.0, 0.0, 1e5],
+        }];
+        let res = assemble_and_solve(&mesh, &mat, &dir, &[], &tr, [0.0, 0.0, 0.0]).unwrap();
+        assert!(res.relative_residual < 1e-10);
+        let mut reaction_sum = [0.0_f64; 3];
+        for node in 0..mesh.nodes.len() {
+            for (c, r) in reaction_sum.iter_mut().enumerate() {
+                *r += res.reaction_forces[3 * node + c];
+            }
+        }
+        // Top face area = 2.0 * 1.0 = 2.0, F_z = 2e5 N.
+        assert_relative_eq!(reaction_sum[2], -2e5, max_relative = 1e-10);
+        assert!(reaction_sum[0].abs() < 1e-4 && reaction_sum[1].abs() < 1e-4);
     }
 }

@@ -36,11 +36,28 @@ pub trait ConstitutiveModel: Send + Sync {
 }
 
 /// Isotropic linear elastic material.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+///
+/// Deserialization goes through [`LinearElastic::new`] so invalid Young's modulus
+/// or Poisson ratio values are rejected at parse time.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct LinearElastic {
     pub youngs_modulus: f64,
     pub poisson_ratio: f64,
     pub kind: ElasticityKind,
+}
+
+#[derive(Deserialize)]
+struct LinearElasticRaw {
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    kind: ElasticityKind,
+}
+
+impl<'de> Deserialize<'de> for LinearElastic {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = LinearElasticRaw::deserialize(deserializer)?;
+        Self::new(raw.youngs_modulus, raw.poisson_ratio, raw.kind).map_err(serde::de::Error::custom)
+    }
 }
 
 impl LinearElastic {
@@ -343,6 +360,29 @@ mod tests {
             3.0_f64.sqrt() * tau,
             epsilon = 1e-12
         );
+    }
+
+    #[test]
+    fn linear_elastic_deserialize_validates_parameters() {
+        let ok: LinearElastic = serde_json::from_str(
+            r#"{"youngs_modulus": 200000.0, "poisson_ratio": 0.3, "kind": "PlaneStrain"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            LinearElastic::new(200000.0, 0.3, ElasticityKind::PlaneStrain).unwrap()
+        );
+        let bad_nu = serde_json::from_str::<LinearElastic>(
+            r#"{"youngs_modulus": 200000.0, "poisson_ratio": 0.6, "kind": "PlaneStrain"}"#,
+        );
+        assert!(
+            bad_nu.is_err(),
+            "nu=0.6 PlaneStrain must fail on deserialize"
+        );
+        let bad_e = serde_json::from_str::<LinearElastic>(
+            r#"{"youngs_modulus": -5.0, "poisson_ratio": 0.3, "kind": "PlaneStress"}"#,
+        );
+        assert!(bad_e.is_err());
     }
 
     #[test]

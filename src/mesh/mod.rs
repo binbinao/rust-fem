@@ -9,6 +9,7 @@ use crate::error::FemError;
 /// Finite element cell topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellType {
+    Point,
     Line2,
     Tri3,
     Quad4,
@@ -19,6 +20,7 @@ pub enum CellType {
 impl CellType {
     pub fn node_count(self) -> usize {
         match self {
+            Self::Point => 1,
             Self::Line2 => 2,
             Self::Tri3 => 3,
             Self::Quad4 => 4,
@@ -29,6 +31,7 @@ impl CellType {
 
     pub fn dim(self) -> usize {
         match self {
+            Self::Point => 0,
             Self::Line2 => 1,
             Self::Tri3 | Self::Quad4 => 2,
             Self::Tet4 | Self::Hex8 => 3,

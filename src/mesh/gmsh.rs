@@ -145,6 +145,11 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                     let z: f64 = parts[3]
                         .parse()
                         .map_err(|_| parse_err(format!("invalid z coordinate '{}'", parts[3])))?;
+                    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                        return Err(parse_err(format!(
+                            "node {ext_id} coordinates must be finite, got ({x}, {y}, {z})"
+                        )));
+                    }
                     let dense = nodes.len();
                     node_map.insert(ext_id, dense);
                     nodes.push([x, y, z]);
@@ -169,11 +174,8 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                         .parse()
                         .map_err(|_| parse_err(format!("invalid element type '{}'", parts[1])))?;
 
-                    // Gmsh point elements (type 15) are metadata-only; skip gracefully.
-                    if type_code == 15 {
-                        continue;
-                    }
                     let cell_type = match type_code {
+                        15 => CellType::Point,
                         1 => CellType::Line2,
                         2 => CellType::Tri3,
                         3 => CellType::Quad4,
@@ -338,11 +340,19 @@ $EndNodeData
         assert_eq!(mesh.physical_groups[1].tag, 1);
         assert_eq!(mesh.physical_groups[1].name.as_deref(), Some("Domain"));
 
-        // 3 Tri3 domain cells (types 1,2,3 have tags; point type 15 is skipped).
+        // 3 Tri3 domain cells (types 1,2,3 have tags; point type 15 is dimension 0, not domain).
         let domain = mesh.domain_cells();
         assert_eq!(domain.len(), 3);
         assert!(domain.iter().all(|c| c.cell_type == CellType::Tri3));
         assert_eq!(domain[0].nodes, vec![0, 1, 2]);
+
+        // Gmsh type 15 point elements are parsed as CellType::Point with physical tag.
+        assert!(mesh.cells.iter().any(|c| {
+            c.id == 7
+                && c.cell_type == CellType::Point
+                && c.nodes == vec![0]
+                && c.physical_tag == Some(20)
+        }));
 
         // num_tags = 0 gives physical_tag = None; num_tags = 3 takes first tag.
         assert!(mesh.cells.iter().any(|c| {
@@ -411,5 +421,156 @@ $EndElements
             read_gmsh_22_str(hex20),
             Err(FemError::GmshParse(_))
         ));
+    }
+
+    #[test]
+    fn point_elements_and_non_finite_node_coords() {
+        // Type 15 point elements must be parsed (not skipped) with physical tag and dense node index.
+        let mesh = read_gmsh_22_str(FIXTURE).expect("valid mesh with type 15 point element");
+        let pt = mesh
+            .cells
+            .iter()
+            .find(|c| c.id == 7)
+            .expect("element 7 (Gmsh type 15) must be parsed into a cell");
+        assert_eq!(pt.cell_type.dim(), 0);
+        assert_eq!(pt.nodes, vec![0]); // external node 10 -> dense 0
+        assert_eq!(pt.physical_tag, Some(20));
+
+        // Non-finite coordinates NaN, inf, -inf must be rejected with GmshParse.
+        for bad in ["NaN", "inf", "-inf"] {
+            let bad_mesh = FIXTURE.replace("10 0.0 0.0 0.0", &format!("10 {bad} 0.0 0.0"));
+            assert!(
+                matches!(read_gmsh_22_str(&bad_mesh), Err(FemError::GmshParse(_))),
+                "expected GmshParse error for coordinate '{bad}'"
+            );
+        }
+        // Non-finite coordinate inside a Point element's node must also be rejected.
+        let bad_pt = FIXTURE.replace("40 1.0 1.0 0.0", "40 1.0 NaN 0.0");
+        assert!(matches!(
+            read_gmsh_22_str(&bad_pt),
+            Err(FemError::GmshParse(_))
+        ));
+    }
+
+    #[test]
+    fn parses_tet4_and_hex8_gmsh_types_and_solves_tet4_traction() {
+        // 1 Hex8 cube [1,2]x[0,1]x[0,1] and 1 Tet4 [0,0,0]-[1,0,0]-[0,1,0]-[0,0,1]
+        // with positive orientation det([x1-x0, x2-x0, x3-x0]) > 0.
+        let msh = r#"$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+2
+2 6 "TopFace"
+3 10 "Domain"
+$EndPhysicalNames
+$Nodes
+12
+1 0.0 0.0 0.0
+2 1.0 0.0 0.0
+3 0.0 1.0 0.0
+4 0.0 0.0 1.0
+5 1.0 1.0 0.0
+6 1.0 1.0 1.0
+7 2.0 0.0 0.0
+8 2.0 1.0 0.0
+9 2.0 0.0 1.0
+10 1.0 0.0 1.0
+11 2.0 1.0 1.0
+12 1.5 0.5 0.5
+$EndNodes
+$Elements
+8
+1 4 2 10 10 1 2 3 4
+2 5 2 10 10 2 7 8 5 10 9 11 6
+3 2 2 6 6 4 6 3
+4 3 2 6 6 6 11 9 10
+5 2 2 6 6 4 10 6
+6 2 2 6 6 6 10 9
+7 4 2 10 10 2 5 8 7
+8 15 2 99 1 12
+$EndElements
+"#;
+        let mesh = read_gmsh_22_str(msh).unwrap();
+        assert_eq!(mesh.dim, 3);
+        let domain = mesh.domain_cells();
+        assert_eq!(domain.len(), 3);
+        assert_eq!(
+            domain
+                .iter()
+                .filter(|c| c.cell_type == CellType::Tet4)
+                .count(),
+            2
+        );
+        assert_eq!(
+            domain
+                .iter()
+                .filter(|c| c.cell_type == CellType::Hex8)
+                .count(),
+            1
+        );
+        let pts: Vec<_> = mesh
+            .cells
+            .iter()
+            .filter(|c| c.cell_type.dim() == 0)
+            .collect();
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0].physical_tag, Some(99));
+
+        // End-to-end solve on a Tet4 mesh parsed from Gmsh (type 4 cells + Tri3 face traction).
+        let tet_mesh = read_gmsh_22_str(
+            r#"$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+2
+2 6 "Face234"
+2 5 "Bottom"
+3 10 "Domain"
+$EndPhysicalNames
+$Nodes
+4
+1 0.0 0.0 0.0
+2 1.0 0.0 0.0
+3 0.0 1.0 0.0
+4 0.0 0.0 1.0
+$EndNodes
+$Elements
+5
+1 4 2 10 10 1 2 3 4
+2 2 2 6 6 2 3 4
+3 2 2 5 5 1 3 2
+4 2 2 5 5 1 4 3
+5 2 2 5 5 1 2 4
+$EndElements
+"#,
+        )
+        .unwrap();
+        let mat = crate::material::LinearElastic::new(
+            200e9,
+            0.3,
+            crate::material::ElasticityKind::ThreeDimensional,
+        )
+        .unwrap();
+        // Non-redundant 3-2-1 minimal rigid-body constraints (no over-constraint of vertical traction).
+        let dir = vec![
+            (0, 0, 0.0),
+            (0, 1, 0.0),
+            (0, 2, 0.0),
+            (1, 1, 0.0),
+            (1, 2, 0.0),
+            (2, 2, 0.0),
+        ];
+        let tr = [crate::assembly::SurfaceTraction {
+            physical_name_or_tag: "Face234".into(),
+            traction: [0.0, 0.0, 1000.0],
+        }];
+        let res =
+            crate::assembly::assemble_and_solve(&tet_mesh, &mat, &dir, &[], &tr, [0.0, 0.0, 0.0])
+                .unwrap();
+        assert!(res.relative_residual < 1e-10);
+        let fz_reac: f64 = res.reaction_forces.iter().skip(2).step_by(3).sum();
+        // Face (2,3,4) has area sqrt(3)/2, traction z = 1000 -> F_z = 500*sqrt(3).
+        approx::assert_relative_eq!(fz_reac, -500.0 * 3.0_f64.sqrt(), max_relative = 1e-10);
     }
 }
