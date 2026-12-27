@@ -265,10 +265,21 @@ impl Camera {
     /// top-left, Y down). Returns `None` when the point is at/behind the near
     /// plane or the viewport is degenerate.
     pub fn project(&self, point: [f64; 3], viewport_size: [f64; 2]) -> Option<[f64; 2]> {
+        let basis = self.basis();
+        self.project_with_basis(&basis, point, viewport_size)
+    }
+
+    /// Project using a camera basis computed once by the caller (used by
+    /// screen-space node picking to avoid per-node trig work).
+    pub fn project_with_basis(
+        &self,
+        basis: &CameraBasis,
+        point: [f64; 3],
+        viewport_size: [f64; 2],
+    ) -> Option<[f64; 2]> {
         if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 {
             return None;
         }
-        let basis = self.basis();
         let rel = sub(point, basis.eye);
         let depth = dot(rel, basis.forward);
         if !depth.is_finite() || depth <= self.near * 0.5 {

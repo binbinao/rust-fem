@@ -556,7 +556,7 @@ fn viewport_node_pick_updates_selection_and_shows_zero_based_index() {
     let dir = temp_dir("viewport-node");
     let mut state = new_state();
     open_example(&mut state, &dir);
-    state.prepare_viewport_layout([800.0, 600.0]);
+    state.viewport_mut().fit_view([800.0, 600.0]);
     let node_screen = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
 
     let event = state.pick_viewport(node_screen, [800.0, 600.0]);
@@ -586,7 +586,7 @@ fn viewport_boundary_pick_maps_to_physical_group_and_highlights() {
     let dir = temp_dir("viewport-group");
     let mut state = new_state();
     open_example(&mut state, &dir);
-    state.prepare_viewport_layout([800.0, 600.0]);
+    state.viewport_mut().fit_view([800.0, 600.0]);
     let a = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
     let b = state.viewport().project_node(1, [800.0, 600.0]).unwrap();
     let midpoint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
@@ -627,7 +627,7 @@ fn viewport_enters_three_d_case_without_gpu_and_picks_node() {
     assert_eq!(state.mesh_dim(), Some(3));
     assert!(state.viewport().has_scene());
 
-    state.prepare_viewport_layout([800.0, 600.0]);
+    state.viewport_mut().fit_view([800.0, 600.0]);
     let node_screen = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
     let event = state.pick_viewport(node_screen, [800.0, 600.0]);
     assert_eq!(event, Some(ViewportEvent::SelectNode(0)));

@@ -155,6 +155,7 @@ impl ViewportGpu {
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
         depth_format: Option<wgpu::TextureFormat>,
+        sample_count: u32,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewport_shader"),
@@ -226,7 +227,10 @@ impl ViewportGpu {
                     conservative: false,
                 },
                 depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..wgpu::MultisampleState::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fragment_entry),
@@ -298,7 +302,24 @@ impl ViewportGpu {
             }),
         );
 
+        let limits = device.limits();
         if self.loaded_revision != Some(frame.revision) {
+            let positions_bytes =
+                (frame.scene.positions.len() * std::mem::size_of::<GpuVertex>()) as u64;
+            let indices_bytes =
+                (frame.scene.triangle_indices.len() * std::mem::size_of::<u32>()) as u64;
+            if positions_bytes > limits.max_buffer_size || indices_bytes > limits.max_buffer_size {
+                self.vertex_buffer = None;
+                self.triangle_index_buffer = None;
+                self.triangle_index_count = 0;
+                self.highlight_triangle_buffer = None;
+                self.highlight_triangle_count = 0;
+                self.highlight_line_buffer = None;
+                self.highlight_line_count = 0;
+                self.loaded_revision = Some(frame.revision);
+                self.highlight_key = Some((frame.revision, frame.highlight));
+                return;
+            }
             self.vertex_buffer = if frame.scene.positions.is_empty() {
                 None
             } else {
@@ -401,12 +422,18 @@ fn create_index_buffer(
 
 /// Install GPU resources into the eframe render state. Called once from the
 /// native application creation context; keeps wgpu details out of `main`.
-pub(crate) fn install_gpu(render_state: &RenderState) {
-    let depth_format = egui_wgpu::depth_format_from_bits(24, 0);
+pub(crate) fn install_gpu(render_state: &RenderState, depth_buffer_bits: u8, multisampling: u16) {
+    let depth_format = egui_wgpu::depth_format_from_bits(depth_buffer_bits, 0);
+    let sample_count = if multisampling == 0 {
+        1
+    } else {
+        u32::from(multisampling)
+    };
     let gpu = ViewportGpu::new(
         &render_state.device,
         render_state.target_format,
         depth_format,
+        sample_count,
     );
     render_state
         .renderer
@@ -438,7 +465,7 @@ mod tests {
 
         let target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let depth_format = wgpu::TextureFormat::Depth24Plus;
-        let mut gpu = ViewportGpu::new(&device, target_format, Some(depth_format));
+        let mut gpu = ViewportGpu::new(&device, target_format, Some(depth_format), 1);
 
         let mesh = structured_quad(1, 1, 1.0, 1.0, true);
         let scene = Scene::from_mesh(&mesh);

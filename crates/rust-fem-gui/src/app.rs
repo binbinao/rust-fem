@@ -285,6 +285,10 @@ impl AppState {
         &self.viewport
     }
 
+    pub fn viewport_mut(&mut self) -> &mut Viewport {
+        &mut self.viewport
+    }
+
     pub fn viewport_highlight(&self) -> Highlight {
         match self.selection {
             TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
@@ -293,29 +297,6 @@ impl AppState {
                 Highlight::None
             }
         }
-    }
-
-    /// Fit the pending Mesh replacement once the viewport rect size is known.
-    pub fn prepare_viewport_layout(&mut self, viewport_size: [f64; 2]) {
-        if self.viewport.take_fit_request() {
-            self.viewport.fit_view(viewport_size);
-        }
-    }
-
-    pub fn fit_view(&mut self, viewport_size: [f64; 2]) {
-        self.viewport.fit_view(viewport_size);
-    }
-
-    pub fn orbit_view(&mut self, dx_px: f64, dy_px: f64) {
-        self.viewport.orbit(dx_px, dy_px);
-    }
-
-    pub fn pan_view(&mut self, dx_px: f64, dy_px: f64, viewport_size: [f64; 2]) {
-        self.viewport.pan(dx_px, dy_px, viewport_size);
-    }
-
-    pub fn zoom_view(&mut self, scroll_delta: f64) {
-        self.viewport.zoom(scroll_delta);
     }
 
     /// Pick in the viewport and apply the resulting selection to AppState.

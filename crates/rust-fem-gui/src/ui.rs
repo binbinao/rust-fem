@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use egui::{Align, Button, Color32, ComboBox, DragValue, Layout, RichText, TextEdit};
+use rust_fem::mesh::PhysicalGroup;
 
 use crate::app::{
     AppState, DiagnosticSeverity, DirtyDecision, MaterialEditor, MaterialErrors, PendingAction,
@@ -194,10 +195,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                         .unwrap_or_default();
                     ui.indent("physical_group_list", |ui| {
                         for (index, group) in physical_groups.iter().enumerate() {
-                            let name = group
-                                .name
-                                .clone()
-                                .unwrap_or_else(|| format!("tag {}", group.tag));
+                            let name = group_display_name(group);
                             let label =
                                 format!("{name} (dim {}, tag {})", group.dimension, group.tag);
                             let selected = app.selection == TreeSelection::PhysicalGroup(index);
@@ -326,12 +324,16 @@ fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
         ui.label("Physical Group not available");
         return;
     };
-    ui.label(format!(
-        "Name: {}",
-        group.name.as_deref().unwrap_or("(unnamed)")
-    ));
+    ui.label(format!("Name: {}", group_display_name(group)));
     ui.label(format!("Dimension: {}", group.dimension));
     ui.label(format!("Tag: {}", group.tag));
+}
+
+fn group_display_name(group: &PhysicalGroup) -> String {
+    group
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("tag {}", group.tag))
 }
 
 fn node_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
@@ -501,14 +503,7 @@ fn selection_summary(app: &AppState) -> String {
             .project()
             .and_then(|project| project.mesh())
             .and_then(|mesh| mesh.physical_groups.get(index))
-            .map(|group| {
-                let name = group
-                    .name
-                    .as_deref()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("tag {}", group.tag));
-                format!("Physical Group: {name}")
-            })
+            .map(|group| format!("Physical Group: {}", group_display_name(group)))
             .unwrap_or_else(|| "Physical Group".to_string()),
         TreeSelection::Mesh => "Mesh".to_string(),
         TreeSelection::Material => "Material".to_string(),
@@ -543,28 +538,29 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let viewport_size = [rect.width() as f64, rect.height() as f64];
-        if fit_clicked {
-            app.fit_view(viewport_size);
-        }
-        app.prepare_viewport_layout(viewport_size);
-
-        if response.hovered() && ui.input(|input| input.key_pressed(egui::Key::F)) {
-            app.fit_view(viewport_size);
-        }
-        if response.dragged_by(egui::PointerButton::Primary) {
-            let delta = response.drag_delta();
-            app.orbit_view(delta.x as f64, delta.y as f64);
-        }
-        if response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle)
         {
-            let delta = response.drag_delta();
-            app.pan_view(delta.x as f64, delta.y as f64, viewport_size);
-        }
-        if response.hovered() {
-            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-            if scroll.abs() > f32::EPSILON {
-                app.zoom_view(scroll as f64);
+            let viewport = app.viewport_mut();
+            if fit_clicked || viewport.take_fit_request() {
+                viewport.fit_view(viewport_size);
+            }
+            if response.hovered() && ui.input(|input| input.key_pressed(egui::Key::F)) {
+                viewport.fit_view(viewport_size);
+            }
+            if response.dragged_by(egui::PointerButton::Primary) {
+                let delta = response.drag_delta();
+                viewport.orbit(delta.x as f64, delta.y as f64);
+            }
+            if response.dragged_by(egui::PointerButton::Secondary)
+                || response.dragged_by(egui::PointerButton::Middle)
+            {
+                let delta = response.drag_delta();
+                viewport.pan(delta.x as f64, delta.y as f64, viewport_size);
+            }
+            if response.hovered() {
+                let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+                if scroll.abs() > f32::EPSILON {
+                    viewport.zoom(scroll as f64);
+                }
             }
         }
         if response.clicked()

@@ -32,12 +32,19 @@ pub enum ViewportEvent {
     SelectNode(usize),
 }
 
+/// Depth buffer bits configured on both eframe's `NativeOptions` and the
+/// viewport depth pipeline.
+pub const DEPTH_BUFFER_BITS: u8 = 24;
+/// Multisampling count configured on both eframe's `NativeOptions` and the
+/// viewport pipelines (`0` means single-sampled).
+pub const MULTISAMPLING: u16 = 0;
+
 /// Install viewport GPU resources into the eframe render state.
 ///
 /// Must be called once from the native app creation context. Headless tests
 /// never call this and never require a GPU.
 pub fn install_gpu(render_state: &eframe::egui_wgpu::RenderState) {
-    render::install_gpu(render_state);
+    render::install_gpu(render_state, DEPTH_BUFFER_BITS, MULTISAMPLING);
 }
 
 pub struct Viewport {

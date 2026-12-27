@@ -45,13 +45,14 @@ pub(crate) struct Scene {
     pub vertices: Vec<[f64; 3]>,
     pub triangles: Vec<SurfaceTriangle>,
     pub boundary_edges: Vec<BoundaryEdge>,
+    pickable_nodes: Vec<usize>,
     trimesh: Option<TriMesh>,
     pub render: Arc<RenderScene>,
 }
 
 struct FaceRecord {
     count: usize,
-    face: Vec<usize>,
+    face: [usize; 3],
     physical_tag: Option<i32>,
 }
 
@@ -117,6 +118,8 @@ impl Scene {
             }
         }
 
+        let pickable_nodes = collect_pickable_nodes(vertex_count, &triangles, &boundary_edges);
+
         let positions: Vec<[f32; 3]> = vertices
             .iter()
             .map(|point| [point[0] as f32, point[1] as f32, point[2] as f32])
@@ -165,6 +168,7 @@ impl Scene {
             vertices,
             triangles,
             boundary_edges,
+            pickable_nodes,
             trimesh,
             render: Arc::new(RenderScene {
                 positions,
@@ -186,9 +190,13 @@ impl Scene {
             return None;
         }
         let tolerance_sq = tolerance_px * tolerance_px;
+        let basis = camera.basis();
         let mut best: Option<(f64, usize)> = None;
-        for (index, &point) in self.vertices.iter().enumerate() {
-            let Some(projected) = camera.project(point, viewport_size) else {
+        for &index in &self.pickable_nodes {
+            let Some(&point) = self.vertices.get(index) else {
+                continue;
+            };
+            let Some(projected) = camera.project_with_basis(&basis, point, viewport_size) else {
                 continue;
             };
             let dx = projected[0] - screen[0];
@@ -287,6 +295,37 @@ impl Scene {
     }
 }
 
+fn collect_pickable_nodes(
+    vertex_count: usize,
+    triangles: &[SurfaceTriangle],
+    boundary_edges: &[BoundaryEdge],
+) -> Vec<usize> {
+    let mut used = vec![false; vertex_count];
+    for triangle in triangles {
+        for &node in &triangle.nodes {
+            if let Some(flag) = used.get_mut(node) {
+                *flag = true;
+            }
+        }
+    }
+    for edge in boundary_edges {
+        for &node in &edge.nodes {
+            if let Some(flag) = used.get_mut(node) {
+                *flag = true;
+            }
+        }
+    }
+    let mut nodes: Vec<usize> = used
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &is_surface)| is_surface.then_some(index))
+        .collect();
+    if nodes.is_empty() {
+        nodes = (0..vertex_count).collect();
+    }
+    nodes
+}
+
 fn triangulate_2d_cell(cell: &Cell) -> Vec<[usize; 3]> {
     match cell.cell_type {
         CellType::Tri3 if cell.nodes.len() == 3 => {
@@ -354,7 +393,9 @@ fn derive_exterior_triangles(
     boundary_tags: &BTreeMap<Vec<usize>, Option<i32>>,
     triangles: &mut Vec<SurfaceTriangle>,
 ) {
-    let mut faces: BTreeMap<Vec<usize>, FaceRecord> = BTreeMap::new();
+    // Deduplicate on the triangulated unit so a Tet4 face and a Hex8 face
+    // sharing the same triangle cancel each other in mixed meshes.
+    let mut faces: BTreeMap<[usize; 3], FaceRecord> = BTreeMap::new();
     for cell in &mesh.cells {
         if cell.cell_type.dim() != mesh.dim {
             continue;
@@ -386,24 +427,26 @@ fn derive_exterior_triangles(
             if face.iter().any(|&node| node >= vertex_count) {
                 continue;
             }
-            let mut key = face.clone();
-            key.sort_unstable();
-            match faces.get_mut(&key) {
-                Some(record) => record.count += 1,
-                None => {
-                    let physical_tag = boundary_tags
-                        .get(&key)
-                        .copied()
-                        .flatten()
-                        .or(cell.physical_tag);
-                    faces.insert(
-                        key,
-                        FaceRecord {
-                            count: 1,
-                            face,
-                            physical_tag,
-                        },
-                    );
+            let mut face_key = face.clone();
+            face_key.sort_unstable();
+            let physical_tag = boundary_tags
+                .get(&face_key)
+                .copied()
+                .flatten()
+                .or(cell.physical_tag);
+            for triangle in triangulate_sorted_face(&face_key) {
+                match faces.get_mut(&triangle) {
+                    Some(record) => record.count += 1,
+                    None => {
+                        faces.insert(
+                            triangle,
+                            FaceRecord {
+                                count: 1,
+                                face: triangle,
+                                physical_tag,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -414,14 +457,17 @@ fn derive_exterior_triangles(
             continue;
         }
         let group = group_for_tag(mesh, mesh.dim - 1, record.physical_tag);
-        match record.face.as_slice() {
-            [a, b, c] => push_triangle(triangles, [*a, *b, *c], group, vertex_count),
-            [a, b, c, d] => {
-                push_triangle(triangles, [*a, *b, *c], group, vertex_count);
-                push_triangle(triangles, [*a, *c, *d], group, vertex_count);
-            }
-            _ => {}
-        }
+        push_triangle(triangles, record.face, group, vertex_count);
+    }
+}
+
+/// Triangulate a face whose node indices are already sorted ascending so
+/// shared quad faces use the same diagonal regardless of cell-local ordering.
+fn triangulate_sorted_face(face: &[usize]) -> Vec<[usize; 3]> {
+    match face {
+        [a, b, c] => vec![[*a, *b, *c]],
+        [a, b, c, d] => vec![[*a, *b, *c], [*a, *c, *d]],
+        _ => Vec::new(),
     }
 }
 
@@ -575,6 +621,75 @@ mod tests {
             scene.pick_group(&camera, center, size, EDGE_PICK_TOLERANCE_PX),
             Some(5),
             "top face should map to the top boundary group"
+        );
+    }
+
+    #[test]
+    fn mixed_tet_and_hex_shared_face_is_not_exported() {
+        let nodes = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.5, 0.25, 2.0],
+            [0.25, 0.5, 2.0],
+        ];
+        let mesh = rust_fem::mesh::Mesh {
+            dim: 3,
+            nodes,
+            cells: vec![
+                rust_fem::mesh::Cell {
+                    id: 1,
+                    cell_type: rust_fem::mesh::CellType::Hex8,
+                    nodes: (0..8usize).collect(),
+                    physical_tag: Some(10),
+                },
+                rust_fem::mesh::Cell {
+                    id: 2,
+                    cell_type: rust_fem::mesh::CellType::Tet4,
+                    nodes: vec![4, 5, 6, 8],
+                    physical_tag: Some(10),
+                },
+                rust_fem::mesh::Cell {
+                    id: 3,
+                    cell_type: rust_fem::mesh::CellType::Tet4,
+                    nodes: vec![4, 6, 7, 9],
+                    physical_tag: Some(10),
+                },
+            ],
+            physical_groups: vec![rust_fem::mesh::PhysicalGroup {
+                dimension: 3,
+                tag: 10,
+                name: Some("domain".into()),
+            }],
+        };
+        let scene = Scene::from_mesh(&mesh);
+        assert_eq!(
+            scene.triangle_count(),
+            16,
+            "hex 6 faces minus 2 shared triangles + two tets with 3 exterior faces each"
+        );
+    }
+
+    #[test]
+    fn three_d_node_pick_excludes_interior_nodes() {
+        let mesh = structured_hex(3, 3, 3, 3.0, 3.0, 3.0, false);
+        let scene = Scene::from_mesh(&mesh);
+        // idx(1, 1, 1) in the 4x4x4 node grid.
+        let center_index = 21;
+        assert!(!scene.pickable_nodes.contains(&center_index));
+        assert_eq!(scene.pickable_nodes.len(), 56);
+
+        let camera = Camera::initial(scene.bounds, 3, 1.0);
+        let size = [800.0, 600.0];
+        let screen = camera.project(scene.vertices[center_index], size).unwrap();
+        assert_ne!(
+            scene.pick_node(&camera, screen, size, NODE_PICK_TOLERANCE_PX),
+            Some(center_index)
         );
     }
 }
