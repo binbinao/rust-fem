@@ -4,7 +4,7 @@
 
 **Blocked by:** 19 — 通过 Gmsh 导入 `.msh` 并持久化到项目
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
