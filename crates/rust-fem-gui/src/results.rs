@@ -250,8 +250,23 @@ pub fn compute_field_values_f64(
 #[derive(Debug, Clone)]
 pub struct CachedField {
     pub values: Arc<Vec<f32>>,
+    pub values_f64: Arc<Vec<f64>>,
     pub min: f64,
     pub max: f64,
+    pub min_node: usize,
+    pub max_node: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultProbe {
+    pub node: usize,
+    pub coordinates: [f64; 3],
+    pub displacement: [f64; 3],
+    pub displacement_magnitude: f64,
+    pub nodal_von_mises: f64,
+    pub reaction: [f64; 3],
+    pub current_field: ResultField,
+    pub current_value: f64,
 }
 
 pub struct ResultCache {
@@ -297,21 +312,94 @@ impl ResultCache {
             return cached.clone();
         }
         let values_f64 = compute_field_values_f64(mesh_dim, result, field);
-        let min = values_f64.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = values_f64.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let (min, max) = if values_f64.is_empty() {
-            (0.0, 0.0)
+        let (min, max, min_node, max_node) = if values_f64.is_empty() {
+            (0.0, 0.0, 0, 0)
         } else {
-            (min, max)
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            let mut min_node = 0;
+            let mut max_node = 0;
+            for (node, &value) in values_f64.iter().enumerate() {
+                if value < min {
+                    min = value;
+                    min_node = node;
+                }
+                if value > max {
+                    max = value;
+                    max_node = node;
+                }
+            }
+            (min, max, min_node, max_node)
         };
-        let values: Vec<f32> = values_f64.into_iter().map(|value| value as f32).collect();
+        let values_f64 = Arc::new(values_f64);
+        let values: Vec<f32> = values_f64.iter().map(|&value| value as f32).collect();
         let cached = CachedField {
             values: Arc::new(values),
+            values_f64,
             min,
             max,
+            min_node,
+            max_node,
         };
         self.fields.insert(field, cached.clone());
         cached
+    }
+
+    pub fn extrema(&self, field: ResultField) -> Option<(usize, usize)> {
+        self.fields
+            .get(&field)
+            .map(|cached| (cached.min_node, cached.max_node))
+    }
+
+    pub fn probe(
+        &self,
+        mesh: &Mesh,
+        result: &AnalysisResult,
+        field: ResultField,
+        node: usize,
+    ) -> Option<ResultProbe> {
+        if self.mesh_dim != mesh.dim || node >= mesh.nodes.len() {
+            return None;
+        }
+        let coordinates = *mesh.nodes.get(node)?;
+        let dim = mesh.dim;
+        let base = node * dim;
+        if base + dim > result.u_full.len() || base + dim > result.reaction_forces.len() {
+            return None;
+        }
+        let displacement = [
+            result.u_full[base],
+            result.u_full[base + 1],
+            if dim == 3 {
+                result.u_full[base + 2]
+            } else {
+                0.0
+            },
+        ];
+        let displacement_magnitude =
+            (displacement[0].powi(2) + displacement[1].powi(2) + displacement[2].powi(2)).sqrt();
+        let reaction = [
+            result.reaction_forces[base],
+            result.reaction_forces[base + 1],
+            if dim == 3 {
+                result.reaction_forces[base + 2]
+            } else {
+                0.0
+            },
+        ];
+        let nodal_von_mises = *result.nodal_von_mises.get(node)?;
+        let cached = self.fields.get(&field)?;
+        let current_value = *cached.values_f64.get(node)?;
+        Some(ResultProbe {
+            node,
+            coordinates,
+            displacement,
+            displacement_magnitude,
+            nodal_von_mises,
+            reaction,
+            current_field: field,
+            current_value,
+        })
     }
 }
 
@@ -518,6 +606,55 @@ mod tests {
         assert!((contour_color(0.5)[1] - 1.0).abs() < 1e-6);
         assert_eq!(contour_color(1.0), [1.0, 0.0, 0.0]);
         assert_eq!(format_result_value(0.0), "0");
+    }
+
+    #[test]
+    fn probe_and_extrema_reuse_cached_field_and_handle_free_and_constrained_reactions() {
+        let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+        let mut result = sample_result(&mesh);
+        result.reaction_forces[0] = 12.0;
+        result.reaction_forces[1] = -34.0;
+        let mut cache = ResultCache::new(2, &result);
+        let _ = cache.field_or_compute(2, &result, ResultField::NodalVonMises);
+        let (min_node, max_node) = cache.extrema(ResultField::NodalVonMises).unwrap();
+        assert_eq!((min_node, max_node), (0, 3));
+
+        let probe = cache
+            .probe(&mesh, &result, ResultField::NodalVonMises, 0)
+            .unwrap();
+        assert_eq!(probe.node, 0);
+        assert_eq!(probe.coordinates, [0.0, 0.0, 0.0]);
+        assert_abs_diff_eq!(probe.displacement[0], 0.001, epsilon = 1e-15);
+        assert_abs_diff_eq!(probe.displacement[1], 0.002, epsilon = 1e-15);
+        assert_abs_diff_eq!(probe.displacement[2], 0.0, epsilon = 0.0);
+        assert_abs_diff_eq!(
+            probe.displacement_magnitude,
+            (0.001_f64.powi(2) + 0.002_f64.powi(2)).sqrt(),
+            epsilon = 1e-15
+        );
+        assert_abs_diff_eq!(probe.reaction[0], 12.0, epsilon = 1e-15);
+        assert_abs_diff_eq!(probe.reaction[1], -34.0, epsilon = 1e-15);
+        assert_abs_diff_eq!(probe.reaction[2], 0.0, epsilon = 0.0);
+        assert_abs_diff_eq!(probe.nodal_von_mises, 0.0, epsilon = 0.0);
+        assert_eq!(probe.current_field, ResultField::NodalVonMises);
+        assert_abs_diff_eq!(probe.current_value, 0.0, epsilon = 0.0);
+
+        let free = cache
+            .probe(&mesh, &result, ResultField::NodalVonMises, 1)
+            .unwrap();
+        assert_abs_diff_eq!(free.reaction[0], 0.0, epsilon = 0.0);
+        assert_abs_diff_eq!(free.reaction[1], 0.0, epsilon = 0.0);
+        assert_abs_diff_eq!(free.current_value, 10.0, epsilon = 0.0);
+
+        let mesh3 = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+        let mut result3 = sample_result(&mesh3);
+        result3.reaction_forces[2] = 99.0;
+        let mut cache3 = ResultCache::new(3, &result3);
+        let _ = cache3.field_or_compute(3, &result3, ResultField::Uz);
+        let probe3 = cache3.probe(&mesh3, &result3, ResultField::Uz, 0).unwrap();
+        assert_abs_diff_eq!(probe3.displacement[2], 0.003, epsilon = 1e-15);
+        assert_abs_diff_eq!(probe3.reaction[2], 99.0, epsilon = 1e-15);
+        assert_abs_diff_eq!(probe3.current_value, 0.003, epsilon = 1e-15);
     }
 
     #[test]

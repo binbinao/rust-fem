@@ -315,6 +315,10 @@ impl Scene {
             .and_then(|triangle| triangle.group_index)
     }
 
+    pub(crate) fn pickable_nodes(&self) -> &[usize] {
+        &self.pickable_nodes
+    }
+
     #[cfg(test)]
     pub fn triangle_count(&self) -> usize {
         self.triangles.len()

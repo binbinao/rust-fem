@@ -485,6 +485,7 @@ impl AppState {
                 _ => None,
             },
             TreeSelection::NodalForce(index) => self.nodal_force_highlight(index),
+            TreeSelection::Results => self.probed_result_node,
             _ => None,
         }
     }

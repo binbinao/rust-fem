@@ -4,7 +4,7 @@
 
 **Blocked by:** 23 — Results 云图与变形显示（字段、缩放、色标、报告、完整性守卫）
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

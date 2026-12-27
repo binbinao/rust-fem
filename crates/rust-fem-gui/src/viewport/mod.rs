@@ -187,6 +187,68 @@ impl Viewport {
         self.camera.project(point, viewport_size)
     }
 
+    fn result_display_position(&self, node_index: usize) -> Option<[f64; 3]> {
+        let scene = self.scene.as_ref()?;
+        let base = *scene.vertices.get(node_index)?;
+        let Some(result) = &self.result else {
+            return Some(base);
+        };
+        let displacement = result.displacement.get(node_index)?;
+        let factor = result.deform_factor as f64;
+        Some([
+            base[0] + factor * displacement[0] as f64,
+            base[1] + factor * displacement[1] as f64,
+            base[2] + factor * displacement[2] as f64,
+        ])
+    }
+
+    /// Project a node using its current displayed (deformed) position when a
+    /// result frame is active.
+    pub fn project_result_node(
+        &self,
+        node_index: usize,
+        viewport_size: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        let point = self.result_display_position(node_index)?;
+        self.camera.project(point, viewport_size)
+    }
+
+    /// Pick the nearest visible node using current displayed positions.
+    ///
+    /// This is an O(N_surface) screen-space scan with no BVH rebuild and no
+    /// GPU ID-buffer; ties prefer the lowest 0-based node index.
+    pub fn pick_result_node(&self, screen: [f64; 2], viewport_size: [f64; 2]) -> Option<usize> {
+        if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 || self.result.is_none() {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        let tolerance_sq = scene::NODE_PICK_TOLERANCE_PX * scene::NODE_PICK_TOLERANCE_PX;
+        let mut best: Option<(f64, usize)> = None;
+        for &index in scene.pickable_nodes() {
+            let Some(point) = self.result_display_position(index) else {
+                continue;
+            };
+            let Some(projected) = self.camera.project(point, viewport_size) else {
+                continue;
+            };
+            let dx = projected[0] - screen[0];
+            let dy = projected[1] - screen[1];
+            let distance_sq = dx * dx + dy * dy;
+            if distance_sq <= tolerance_sq
+                && match best {
+                    None => true,
+                    Some((best_distance, best_index)) => {
+                        distance_sq < best_distance
+                            || (distance_sq == best_distance && index < best_index)
+                    }
+                }
+            {
+                best = Some((distance_sq, index));
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
     /// Add the wgpu paint callback to `ui` for `rect`.
     pub fn paint(&self, ui: &mut egui::Ui, rect: egui::Rect, highlight: Highlight) {
         let Some(scene) = &self.scene else {
@@ -211,7 +273,7 @@ impl Viewport {
 
 #[cfg(test)]
 mod tests {
-    use approx::assert_relative_eq;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
     use rust_fem::mesh::{structured_hex, structured_quad};
 
     use super::*;
@@ -232,6 +294,97 @@ mod tests {
         assert!(max[1] > 0.0 && max[1] < min[1] && min[1] < 600.0);
         assert_relative_eq!((min[0] + max[0]) * 0.5, 400.0, epsilon = 1e-6);
         assert_relative_eq!((min[1] + max[1]) * 0.5, 300.0, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn result_node_pick_uses_deformed_display_position_and_tolerance() {
+        let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        viewport.fit_view([800.0, 600.0]);
+        let node_count = mesh.nodes.len();
+        let base_screen = viewport.project_node(0, [800.0, 600.0]).unwrap();
+        assert!(
+            viewport
+                .pick_result_node(base_screen, [800.0, 600.0])
+                .is_none()
+        );
+
+        let mut displacement = vec![[0.0_f32, 0.0, 0.0]; node_count];
+        displacement[0] = [0.25, 0.0, 0.0];
+        let scalars = std::sync::Arc::new(vec![0.0_f32; node_count]);
+        viewport.set_result_frame(
+            1,
+            1,
+            std::sync::Arc::new(displacement.clone()),
+            scalars.clone(),
+            1.0,
+            [0.0, 1.0],
+        );
+        let deformed_screen = viewport.project_result_node(0, [800.0, 600.0]).unwrap();
+        assert!((deformed_screen[0] - base_screen[0]).abs() > 20.0);
+        assert_eq!(
+            viewport.pick_result_node(deformed_screen, [800.0, 600.0]),
+            Some(0)
+        );
+        assert_eq!(
+            viewport.pick_result_node(
+                [deformed_screen[0] + 11.0, deformed_screen[1]],
+                [800.0, 600.0]
+            ),
+            None,
+        );
+        assert_eq!(
+            viewport.pick_result_node(
+                [deformed_screen[0] + 4.0, deformed_screen[1]],
+                [800.0, 600.0]
+            ),
+            Some(0)
+        );
+
+        // Undeformed (deform_factor = 0) picks at the base position.
+        viewport.set_result_frame(
+            1,
+            1,
+            std::sync::Arc::new(displacement),
+            scalars,
+            0.0,
+            [0.0, 1.0],
+        );
+        let undeformed_screen = viewport.project_result_node(0, [800.0, 600.0]).unwrap();
+        assert_abs_diff_eq!(undeformed_screen[0], base_screen[0], epsilon = 1e-6);
+        assert_eq!(
+            viewport.pick_result_node(base_screen, [800.0, 600.0]),
+            Some(0)
+        );
+        let event = viewport.pick(base_screen, [800.0, 600.0]);
+        assert_eq!(event, Some(ViewportEvent::SelectNode(0)));
+    }
+
+    #[test]
+    fn result_node_pick_works_in_three_d_with_deformed_positions() {
+        let mesh = rust_fem::mesh::structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        viewport.fit_view([800.0, 600.0]);
+        let node_count = mesh.nodes.len();
+        let mut displacement = vec![[0.0_f32, 0.0, 0.0]; node_count];
+        displacement[0] = [0.0, 0.0, 0.5];
+        viewport.set_result_frame(
+            1,
+            1,
+            std::sync::Arc::new(displacement),
+            std::sync::Arc::new(vec![0.0_f32; node_count]),
+            1.0,
+            [0.0, 1.0],
+        );
+        let base = viewport.project_node(0, [800.0, 600.0]).unwrap();
+        let displayed = viewport.project_result_node(0, [800.0, 600.0]).unwrap();
+        assert!((displayed[0] - base[0]).abs() + (displayed[1] - base[1]).abs() > 1.0);
+        assert_eq!(
+            viewport.pick_result_node(displayed, [800.0, 600.0]),
+            Some(0)
+        );
     }
 
     #[test]

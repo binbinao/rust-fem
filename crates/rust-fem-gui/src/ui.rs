@@ -1158,6 +1158,65 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         ));
     }
 
+    if let Some(probe) = app.result_probe_info() {
+        ui.separator();
+        ui.label(RichText::new("Node Probe").strong());
+        ui.label(format!("Node {} (0-based)", probe.node));
+        if mesh_dim == 2 {
+            ui.label(format!(
+                "Coordinates: X = {}, Y = {}",
+                format_result_value(probe.coordinates[0]),
+                format_result_value(probe.coordinates[1])
+            ));
+            ui.label(format!(
+                "Displacement: X = {}, Y = {}",
+                format_result_value(probe.displacement[0]),
+                format_result_value(probe.displacement[1])
+            ));
+        } else {
+            ui.label(format!(
+                "Coordinates: X = {}, Y = {}, Z = {}",
+                format_result_value(probe.coordinates[0]),
+                format_result_value(probe.coordinates[1]),
+                format_result_value(probe.coordinates[2])
+            ));
+            ui.label(format!(
+                "Displacement: X = {}, Y = {}, Z = {}",
+                format_result_value(probe.displacement[0]),
+                format_result_value(probe.displacement[1]),
+                format_result_value(probe.displacement[2])
+            ));
+        }
+        ui.label(format!(
+            "Displacement magnitude: {} m",
+            format_result_value(probe.displacement_magnitude)
+        ));
+        ui.label(format!(
+            "Nodal von Mises: {} Pa",
+            format_result_value(probe.nodal_von_mises)
+        ));
+        if mesh_dim == 2 {
+            ui.label(format!(
+                "Reaction: X = {}, Y = {}",
+                format_result_value(probe.reaction[0]),
+                format_result_value(probe.reaction[1])
+            ));
+        } else {
+            ui.label(format!(
+                "Reaction: X = {}, Y = {}, Z = {}",
+                format_result_value(probe.reaction[0]),
+                format_result_value(probe.reaction[1]),
+                format_result_value(probe.reaction[2])
+            ));
+        }
+        ui.label(format!(
+            "Current field ({}): {} {}",
+            probe.current_field.label(),
+            format_result_value(probe.current_value),
+            probe.current_field.unit()
+        ));
+    }
+
     ui.separator();
     if let Some(result) = app.project().and_then(|project| project.analysis_result()) {
         let report = &result.report;
@@ -1189,7 +1248,7 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
-fn draw_result_legend(app: &AppState, ui: &mut egui::Ui, rect: egui::Rect) {
+fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
     if !app.has_displayable_result() {
         return;
     }
@@ -1197,61 +1256,84 @@ fn draw_result_legend(app: &AppState, ui: &mut egui::Ui, rect: egui::Rect) {
         return;
     };
     let field = app.result_display().field;
-    let painter = ui.painter_at(rect);
-    let origin = egui::pos2(rect.min.x + 12.0, rect.max.y - 86.0);
-    let box_rect = egui::Rect::from_min_size(origin, egui::vec2(240.0, 76.0));
-    painter.rect_filled(
-        box_rect,
-        4.0,
-        Color32::from_rgba_unmultiplied(16, 20, 26, 220),
-    );
-    painter.text(
-        origin + egui::vec2(10.0, 6.0),
-        egui::Align2::LEFT_TOP,
-        format!("{} [{}]", field.label(), field.unit()),
-        egui::FontId::proportional(13.0),
-        Color32::WHITE,
-    );
-    let bar = egui::Rect::from_min_size(origin + egui::vec2(10.0, 28.0), egui::vec2(220.0, 12.0));
-    let segments = 40usize;
-    for index in 0..segments {
-        let t = (index as f64 + 0.5) / segments as f64;
-        let color = contour_color(t);
-        let color = Color32::from_rgb(
-            (color[0] * 255.0).round() as u8,
-            (color[1] * 255.0).round() as u8,
-            (color[2] * 255.0).round() as u8,
-        );
-        let x0 = bar.min.x + bar.width() * index as f32 / segments as f32;
-        let x1 = bar.min.x + bar.width() * (index + 1) as f32 / segments as f32;
-        painter.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(x0, bar.min.y), egui::pos2(x1, bar.max.y)),
-            0.0,
-            color,
-        );
-    }
-    painter.text(
-        origin + egui::vec2(10.0, 46.0),
-        egui::Align2::LEFT_TOP,
-        format!("{} {}", format_result_value(range[0]), field.unit()),
-        egui::FontId::monospace(11.0),
-        Color32::from_gray(220),
-    );
-    painter.text(
-        origin + egui::vec2(230.0, 46.0),
-        egui::Align2::RIGHT_TOP,
-        format!("{} {}", format_result_value(range[1]), field.unit()),
-        egui::FontId::monospace(11.0),
-        Color32::from_gray(220),
-    );
-    if let Some(scale) = app.effective_deformation_scale() {
-        painter.text(
-            origin + egui::vec2(10.0, 60.0),
-            egui::Align2::LEFT_TOP,
-            format!("Deformation scale: {}", format_result_value(scale)),
-            egui::FontId::monospace(10.0),
-            Color32::from_gray(180),
-        );
+    let extrema = app.result_extrema();
+    let probe_node = app.result_probe_node();
+    let scale = app.effective_deformation_scale();
+    let mut clicked_node = None;
+    egui::Area::new(egui::Id::unique("results_legend_overlay"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(rect.min.x + 12.0, rect.max.y - 112.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(16, 20, 26, 220))
+                .inner_margin(8.0)
+                .corner_radius(4.0)
+                .show(ui, |ui| {
+                    ui.label(format!("{} [{}]", field.label(), field.unit()));
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::vec2(220.0, 12.0), egui::Sense::hover());
+                    let painter = ui.painter();
+                    let segments = 40usize;
+                    for index in 0..segments {
+                        let t = (index as f64 + 0.5) / segments as f64;
+                        let color = contour_color(t);
+                        let color = Color32::from_rgb(
+                            (color[0] * 255.0).round() as u8,
+                            (color[1] * 255.0).round() as u8,
+                            (color[2] * 255.0).round() as u8,
+                        );
+                        let x0 = bar.min.x + bar.width() * index as f32 / segments as f32;
+                        let x1 = bar.min.x + bar.width() * (index + 1) as f32 / segments as f32;
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(x0, bar.min.y),
+                                egui::pos2(x1, bar.max.y),
+                            ),
+                            0.0,
+                            color,
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "{} {}",
+                            format_result_value(range[0]),
+                            field.unit()
+                        ));
+                        ui.label(format!(
+                            "{} {}",
+                            format_result_value(range[1]),
+                            field.unit()
+                        ));
+                    });
+                    if let Some(scale) = scale {
+                        ui.label(format!("Deformation scale: {}", format_result_value(scale)));
+                    }
+                    if let Some((min_node, max_node)) = extrema {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(
+                                    probe_node == Some(min_node),
+                                    format!("Min node: {min_node} (0-based)"),
+                                )
+                                .clicked()
+                            {
+                                clicked_node = Some(min_node);
+                            }
+                            if ui
+                                .selectable_label(
+                                    probe_node == Some(max_node),
+                                    format!("Max node: {max_node} (0-based)"),
+                                )
+                                .clicked()
+                            {
+                                clicked_node = Some(max_node);
+                            }
+                        });
+                    }
+                });
+        });
+    if let Some(node) = clicked_node {
+        app.select_result_node(node);
     }
 }
 
@@ -1388,7 +1470,11 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
                 (pointer.x - rect.min.x) as f64,
                 (pointer.y - rect.min.y) as f64,
             ];
-            app.pick_viewport(local, viewport_size);
+            if app.selection() == TreeSelection::Results {
+                app.pick_results_viewport(local, viewport_size);
+            } else {
+                app.pick_viewport(local, viewport_size);
+            }
         }
 
         let background = Color32::from_rgb(22, 26, 32);
@@ -1397,23 +1483,28 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         app.viewport().paint(ui, rect, highlight);
         draw_result_legend(app, ui, rect);
 
-        if let Some(index) = app.highlighted_node()
-            && let Some(screen) = app.viewport().project_node(index, viewport_size)
-        {
-            let position = rect.min + egui::vec2(screen[0] as f32, screen[1] as f32);
-            let painter = ui.painter_at(rect);
-            painter.circle_stroke(
-                position,
-                7.0,
-                egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 40)),
-            );
-            painter.text(
-                position + egui::vec2(10.0, -10.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("Node {index}"),
-                egui::FontId::monospace(12.0),
-                Color32::from_rgb(255, 190, 120),
-            );
+        if let Some(index) = app.highlighted_node() {
+            let screen = if app.selection() == TreeSelection::Results {
+                app.viewport().project_result_node(index, viewport_size)
+            } else {
+                app.viewport().project_node(index, viewport_size)
+            };
+            if let Some(screen) = screen {
+                let position = rect.min + egui::vec2(screen[0] as f32, screen[1] as f32);
+                let painter = ui.painter_at(rect);
+                painter.circle_stroke(
+                    position,
+                    7.0,
+                    egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 40)),
+                );
+                painter.text(
+                    position + egui::vec2(10.0, -10.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("Node {index} (0-based)"),
+                    egui::FontId::monospace(12.0),
+                    Color32::from_rgb(255, 190, 120),
+                );
+            }
         }
     });
 }

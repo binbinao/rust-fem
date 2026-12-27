@@ -24,8 +24,8 @@ use crate::mesh_import::{self, ImportProgress, ImportedMesh};
 use crate::mesh_metrics::{self, MeshMetrics};
 use crate::project_io;
 use crate::results::{
-    RangeMode, ResultCache, ResultDisplayState, ResultField, ScaleMode, effective_scale,
-    parse_custom_scale, parse_manual_range, validate_result,
+    RangeMode, ResultCache, ResultDisplayState, ResultField, ResultProbe, ScaleMode,
+    effective_scale, parse_custom_scale, parse_manual_range, validate_result,
 };
 use crate::viewport::{Highlight, Viewport, ViewportEvent};
 
@@ -374,6 +374,7 @@ pub struct AppState {
     pub(crate) last_validation: Option<Vec<ValidationIssue>>,
     pub(crate) result_display: ResultDisplayState,
     result_cache: Option<ResultCache>,
+    pub(crate) probed_result_node: Option<usize>,
     result_revision: u64,
     field_revision: u64,
     viewport: Viewport,
@@ -419,6 +420,7 @@ impl AppState {
             last_validation: None,
             result_display: ResultDisplayState::new(2),
             result_cache: None,
+            probed_result_node: None,
             result_revision: 0,
             field_revision: 0,
             viewport: Viewport::new(),
@@ -450,6 +452,9 @@ impl AppState {
         if self.selection != selection {
             self.bc_draft = None;
         }
+        if selection != TreeSelection::Results {
+            self.probed_result_node = None;
+        }
         self.selection = selection;
         self.sync_bc_draft();
     }
@@ -467,6 +472,7 @@ impl AppState {
 
     fn clear_result_view(&mut self) {
         self.result_cache = None;
+        self.probed_result_node = None;
         self.viewport.clear_result();
         self.result_revision = self.result_revision.wrapping_add(1);
         self.field_revision = self.field_revision.wrapping_add(1);
@@ -620,6 +626,7 @@ impl AppState {
         self.field_revision = self.field_revision.wrapping_add(1);
         self.result_display.reset_for_dim(mesh_dim);
         self.result_cache = Some(cache);
+        self.probed_result_node = None;
         if let Some(project) = &mut self.project {
             project.analysis_result = Some(result);
             project.result_stale = false;
@@ -700,6 +707,67 @@ impl AppState {
     pub fn reset_result_range_auto(&mut self) {
         self.result_display.range_mode = RangeMode::Auto;
         self.sync_result_view();
+    }
+
+    pub fn result_probe_node(&self) -> Option<usize> {
+        self.probed_result_node
+    }
+
+    pub fn clear_result_probe(&mut self) {
+        self.probed_result_node = None;
+    }
+
+    pub fn select_result_node(&mut self, node: usize) -> bool {
+        if !self.has_displayable_result() {
+            return false;
+        }
+        let Some(node_count) = self
+            .project
+            .as_ref()
+            .and_then(|project| project.analysis_result.as_ref())
+            .map(|result| result.report.n_nodes)
+        else {
+            return false;
+        };
+        if node >= node_count {
+            return false;
+        }
+        self.select(TreeSelection::Results);
+        self.probed_result_node = Some(node);
+        true
+    }
+
+    pub fn pick_results_viewport(
+        &mut self,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+    ) -> Option<usize> {
+        if !self.has_displayable_result() {
+            self.probed_result_node = None;
+            return None;
+        }
+        let picked = self.viewport.pick_result_node(screen, viewport_size);
+        self.probed_result_node = picked;
+        picked
+    }
+
+    pub fn result_probe_info(&self) -> Option<ResultProbe> {
+        let node = self.probed_result_node?;
+        let project = self.project.as_ref()?;
+        let mesh = project.mesh.as_ref()?;
+        let result = project.analysis_result.as_ref()?;
+        self.result_cache
+            .as_ref()?
+            .probe(mesh, result, self.result_display.field, node)
+    }
+
+    pub fn result_extrema(&self) -> Option<(usize, usize)> {
+        if !self.has_displayable_result() {
+            return None;
+        }
+        self.result_cache
+            .as_ref()?
+            .extrema(self.result_display.field)
     }
 
     pub fn is_solving(&self) -> bool {
@@ -997,10 +1065,13 @@ impl AppState {
         match self.selection {
             TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
             TreeSelection::Node(index) => Highlight::Node(index),
-            TreeSelection::Material
-            | TreeSelection::Mesh
-            | TreeSelection::BodyForce
-            | TreeSelection::Results => Highlight::None,
+            TreeSelection::Material | TreeSelection::Mesh | TreeSelection::BodyForce => {
+                Highlight::None
+            }
+            TreeSelection::Results => self
+                .probed_result_node
+                .map(Highlight::Node)
+                .unwrap_or(Highlight::None),
             TreeSelection::Dirichlet(_)
             | TreeSelection::SurfaceTraction(_)
             | TreeSelection::NodalForce(_) => self.bc_load_highlight(),
@@ -1013,6 +1084,10 @@ impl AppState {
         screen: [f64; 2],
         viewport_size: [f64; 2],
     ) -> Option<ViewportEvent> {
+        if self.selection == TreeSelection::Results {
+            self.pick_results_viewport(screen, viewport_size);
+            return None;
+        }
         let event = self.viewport.pick(screen, viewport_size)?;
         self.apply_viewport_event(event);
         Some(event)
