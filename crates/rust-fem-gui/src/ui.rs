@@ -89,7 +89,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     ui.separator();
                     let import_hint = import_mesh_disabled_hint(app);
                     if ui
-                        .add_enabled(app_can_import_mesh(app), Button::new("Import Mesh…"))
+                        .add_enabled(app_can_start_mesh_job(app), Button::new("Import Mesh…"))
                         .on_disabled_hover_text(import_hint)
                         .clicked()
                     {
@@ -100,7 +100,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     }
                     let generate_hint = generate_mesh_disabled_hint(app);
                     if ui
-                        .add_enabled(app_can_generate_mesh(app), Button::new("Generate Mesh…"))
+                        .add_enabled(app_can_start_mesh_job(app), Button::new("Generate Mesh…"))
                         .on_disabled_hover_text(generate_hint)
                         .clicked()
                     {
@@ -169,7 +169,7 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             }
             let import_hint = import_mesh_disabled_hint(app);
             if ui
-                .add_enabled(app_can_import_mesh(app), Button::new("Import Mesh"))
+                .add_enabled(app_can_start_mesh_job(app), Button::new("Import Mesh"))
                 .on_disabled_hover_text(import_hint)
                 .clicked()
                 && let Some(path) = pick_import_mesh_path()
@@ -178,7 +178,7 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             }
             let generate_hint = generate_mesh_disabled_hint(app);
             if ui
-                .add_enabled(app_can_generate_mesh(app), Button::new("Generate Mesh"))
+                .add_enabled(app_can_start_mesh_job(app), Button::new("Generate Mesh"))
                 .on_disabled_hover_text(generate_hint)
                 .clicked()
             {
@@ -702,11 +702,7 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
     });
 }
 
-fn app_can_import_mesh(app: &AppState) -> bool {
-    app.project().is_some() && !app.is_loading_mesh() && !app.is_mesh_job_running()
-}
-
-fn app_can_generate_mesh(app: &AppState) -> bool {
+fn app_can_start_mesh_job(app: &AppState) -> bool {
     app.project().is_some() && !app.is_loading_mesh() && !app.is_mesh_job_running()
 }
 

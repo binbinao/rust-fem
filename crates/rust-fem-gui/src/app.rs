@@ -951,8 +951,13 @@ impl AppState {
     pub fn open_case_at(&mut self, case_path: impl Into<PathBuf>) {
         let case_path = case_path.into();
         self.dirty_prompt = None;
+        if let Some(pending) = self.pending_mesh_job.take() {
+            self.jobs.cancel(pending.job_id);
+        }
         self.pending_mesh_overwrite = None;
+        self.mesh_task_state = None;
         self.generate_dialog_open = false;
+        self.generate_max_size_text.clear();
         let config = match project_io::load_config(&case_path) {
             Ok(config) => config,
             Err(error) => {
@@ -1086,12 +1091,14 @@ impl AppState {
     fn handle_mesh_job_event(&mut self, event: JobEvent) {
         match event.output {
             JobOutput::Progress(JobProgress::Stage(stage)) => {
-                let kind = self.pending_mesh_job.as_ref().map(|job| job.kind);
+                let kind = self.mesh_task_state.as_ref().map(|state| state.kind);
                 if let Some(state) = &mut self.mesh_task_state {
                     state.stage = stage.clone();
                 }
-                let label = operation_label(kind.unwrap_or(MeshJobKind::Import));
-                self.push_info(format!("Mesh {label} stage: {stage}"));
+                if let Some(kind) = kind {
+                    let label = operation_label(kind);
+                    self.push_info(format!("Mesh {label} stage: {stage}"));
+                }
             }
             JobOutput::Progress(JobProgress::Log(line)) => {
                 if let Some(state) = &mut self.mesh_task_state {

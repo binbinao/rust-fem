@@ -552,8 +552,14 @@ fn real_gmsh_generates_2d_3d_and_geo_meshes_with_physical_groups() {
         assert!(project.join("box.msh").is_file());
     }
 
-    // Native .geo passthrough preserves its own physical groups.
-    state.request_generate_mesh(root.join("tests/fixtures/lame_cylinder.geo"));
+    // Native .geo passthrough preserves its own physical groups even when the
+    // script sets MSH 4.1/binary/SaveAll=1; the adapter must override them.
+    let mut geo_text =
+        std::fs::read_to_string(root.join("tests/fixtures/lame_cylinder.geo")).unwrap();
+    geo_text.push_str("\nMesh.SaveAll = 1;\nMesh.Binary = 1;\nMesh.MshFileVersion = 4.1;\n");
+    let geo_input = dir.join("override_lame.geo");
+    std::fs::write(&geo_input, geo_text).unwrap();
+    state.request_generate_mesh(&geo_input);
     state.poll_jobs();
     assert!(
         !state.is_generating_mesh(),
@@ -582,9 +588,14 @@ fn real_gmsh_generates_2d_3d_and_geo_meshes_with_physical_groups() {
         }
         assert_eq!(
             project_state.config().mesh_path,
-            project.join("lame_cylinder.msh")
+            project.join("override_lame.msh")
         );
-        assert!(project.join("lame_cylinder.msh").is_file());
+        assert!(project.join("override_lame.msh").is_file());
+        let header = std::fs::read_to_string(project.join("override_lame.msh")).unwrap();
+        assert!(
+            header.starts_with("$MeshFormat\n2.2 0 8\n"),
+            "not 2.2 ASCII"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

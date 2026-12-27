@@ -6,14 +6,13 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rust_fem::error::FemError;
 use rust_fem::mesh::Mesh;
 
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::project_io;
-use crate::temp::TempDir;
+use crate::temp::{TempDir, unique_nonce};
 
 const HEADER_PROBE_BYTES: u64 = 64 * 1024;
 
@@ -342,13 +341,6 @@ pub(crate) fn stage_file(
     stage_copy(source, project_dir, target, allow_overwrite, is_cancelled)
 }
 
-fn unique_nonce() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
-}
-
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -362,6 +354,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     const SIMPLE_2D_MSH: &str = r#"$MeshFormat
 2.2 0 8

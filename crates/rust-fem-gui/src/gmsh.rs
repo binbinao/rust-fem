@@ -362,7 +362,7 @@ pub fn generate_mesh(
 
     let work_dir = temp_dir("gmsh-generate")?;
     let probe_script = work_dir.path().join("probe.geo");
-    std::fs::write(&probe_script, build_probe_script(input, geometry_kind)).map_err(|error| {
+    std::fs::write(&probe_script, build_probe_script(input, geometry_kind)?).map_err(|error| {
         GmshError::Io(format!(
             "failed to write geometry probe script '{}': {error}",
             probe_script.display()
@@ -389,9 +389,20 @@ pub fn generate_mesh(
 
     match geometry_kind {
         GeometryKind::Geo => {
+            let mesh_script = work_dir.path().join("mesh.geo");
+            let script_text = build_geo_mesh_script(input, max_element_size)?;
+            std::fs::write(&mesh_script, script_text).map_err(|error| {
+                GmshError::Io(format!(
+                    "failed to write mesh generation script '{}': {error}",
+                    mesh_script.display()
+                ))
+            })?;
+            if is_cancelled() {
+                return Err(GmshError::Cancelled);
+            }
             let mut args = vec![
                 OsString::from(format!("-{}", probe.dim)),
-                input.as_os_str().to_os_string(),
+                mesh_script.as_os_str().to_os_string(),
                 OsString::from("-format"),
                 OsString::from("msh22"),
                 OsString::from("-o"),
@@ -416,7 +427,7 @@ pub fn generate_mesh(
         }
         GeometryKind::Step | GeometryKind::Brep => {
             let mesh_script = work_dir.path().join("mesh.geo");
-            let script_text = build_cad_mesh_script(input, &probe, max_element_size);
+            let script_text = build_cad_mesh_script(input, &probe, max_element_size)?;
             std::fs::write(&mesh_script, script_text).map_err(|error| {
                 GmshError::Io(format!(
                     "failed to write mesh generation script '{}': {error}",
@@ -472,9 +483,9 @@ fn temp_dir(tag: &str) -> Result<TempDir, GmshError> {
         .map_err(|error| GmshError::Io(format!("failed to create temporary directory: {error}")))
 }
 
-fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> String {
-    let quoted = gmsh_quote(input);
-    match geometry_kind {
+fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> Result<String, GmshError> {
+    let quoted = gmsh_quote(input)?;
+    Ok(match geometry_kind {
         GeometryKind::Step | GeometryKind::Brep => format!(
             "SetFactory(\"OpenCASCADE\");\n\
              Merge {quoted};\n\
@@ -482,22 +493,22 @@ fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> String {
              surfs() = Surface{{:}};\n\
              Printf(\"PROTO counts %g %g\", #vols(), #surfs());\n\
              For i In {{0:#vols()-1}}\n\
-               Printf(\"PROTO V %g\", vols(i));\n\
+               Printf(\"PROTO V %.0f\", vols(i));\n\
              EndFor\n\
              For i In {{0:#surfs()-1}}\n\
-               Printf(\"PROTO S %g\", surfs(i));\n\
+               Printf(\"PROTO S %.0f\", surfs(i));\n\
              EndFor\n\
              If (#vols() > 0)\n\
                b() = Boundary{{ Volume{{:}}; }};\n\
                Printf(\"PROTO dim 3\");\n\
                For i In {{0:#b()-1}}\n\
-                 Printf(\"PROTO B %g\", b(i));\n\
+                 Printf(\"PROTO B %.0f\", b(i));\n\
                EndFor\n\
              Else\n\
                c() = Boundary{{ Surface{{:}}; }};\n\
                Printf(\"PROTO dim 2\");\n\
                For i In {{0:#c()-1}}\n\
-                 Printf(\"PROTO B %g\", c(i));\n\
+                 Printf(\"PROTO B %.0f\", c(i));\n\
                EndFor\n\
              EndIf\n"
         ),
@@ -507,10 +518,10 @@ fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> String {
              surfs() = Surface{{:}};\n\
              Printf(\"PROTO counts %g %g\", #vols(), #surfs());\n\
              For i In {{0:#vols()-1}}\n\
-               Printf(\"PROTO V %g\", vols(i));\n\
+               Printf(\"PROTO V %.0f\", vols(i));\n\
              EndFor\n\
              For i In {{0:#surfs()-1}}\n\
-               Printf(\"PROTO S %g\", surfs(i));\n\
+               Printf(\"PROTO S %.0f\", surfs(i));\n\
              EndFor\n\
              If (#vols() > 0)\n\
                Printf(\"PROTO dim 3\");\n\
@@ -522,7 +533,7 @@ fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> String {
                EndIf\n\
              EndIf\n"
         ),
-    }
+    })
 }
 
 fn parse_probe_output(stdout: &str, require_boundary: bool) -> Result<GeometryProbe, GmshError> {
@@ -584,14 +595,27 @@ fn parse_probe_output(stdout: &str, require_boundary: bool) -> Result<GeometryPr
     })
 }
 
+fn build_geo_mesh_script(input: &Path, max_element_size: Option<f64>) -> Result<String, GmshError> {
+    let mut text = format!("Include {};\n", gmsh_quote(input)?);
+    // Override any script-level settings after the Include so .geo passthrough
+    // always yields 2.2 ASCII with physical tags preserved (SaveAll=0).
+    text.push_str("Mesh.MshFileVersion = 2.2;\n");
+    text.push_str("Mesh.Binary = 0;\n");
+    text.push_str("Mesh.SaveAll = 0;\n");
+    if let Some(max_size) = max_element_size {
+        text.push_str(&format!("Mesh.MeshSizeMax = {max_size};\n"));
+    }
+    Ok(text)
+}
+
 fn build_cad_mesh_script(
     input: &Path,
     probe: &GeometryProbe,
     max_element_size: Option<f64>,
-) -> String {
+) -> Result<String, GmshError> {
     let mut text = String::new();
     text.push_str("SetFactory(\"OpenCASCADE\");\n");
-    text.push_str(&format!("Merge {};\n", gmsh_quote(input)));
+    text.push_str(&format!("Merge {};\n", gmsh_quote(input)?));
     text.push_str("Mesh.MshFileVersion = 2.2;\n");
     text.push_str("Mesh.Binary = 0;\n");
     text.push_str("Mesh.SaveAll = 0;\n");
@@ -624,15 +648,18 @@ fn build_cad_mesh_script(
             "Physical Volume(\"domain\") = {{{domain_list}}};\n"
         ));
     }
-    text
+    Ok(text)
 }
 
-fn gmsh_quote(path: &Path) -> String {
-    let escaped = path
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    format!("\"{escaped}\"")
+fn gmsh_quote(path: &Path) -> Result<String, GmshError> {
+    let Some(path_text) = path.to_str() else {
+        return Err(GmshError::InvalidParameter(format!(
+            "geometry path '{}' is not valid UTF-8",
+            path.display()
+        )));
+    };
+    let escaped = path_text.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("\"{escaped}\""))
 }
 
 /// Parse a version token (e.g. `5.0.0-git` or `4.13.1`) from `gmsh --version`.
@@ -1116,6 +1143,18 @@ exec sleep 60"#,
         ));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn gmsh_quote_rejects_non_utf8_paths() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = PathBuf::from(OsString::from_vec(vec![b'/', b'x', 0xff]));
+        let error = gmsh_quote(&path).unwrap_err();
+        assert!(matches!(error, GmshError::InvalidParameter(_)));
+        assert!(error.to_string().contains("not valid UTF-8"));
+    }
+
     #[test]
     fn generate_mesh_rejects_invalid_max_size_before_spawning() {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -1199,6 +1238,8 @@ exit 0"#,
         let probe_text = std::fs::read_to_string(&probe_capture).unwrap();
         assert!(probe_text.contains("SetFactory(\"OpenCASCADE\");"));
         assert!(probe_text.contains(&format!("Merge \"{}\";", input.display())));
+        assert!(probe_text.contains("Printf(\"PROTO V %.0f\", vols(i));"));
+        assert!(probe_text.contains("Printf(\"PROTO B %.0f\", b(i));"));
         let probe_args = std::fs::read_to_string(dir.join("probe_args.log")).unwrap();
         let probe_args: Vec<&str> = probe_args.lines().collect();
         assert_eq!(probe_args[0], "-0");
@@ -1302,7 +1343,7 @@ exit 0"#,
 
     #[cfg(unix)]
     #[test]
-    fn geo_generation_passes_through_script_and_clmax() {
+    fn geo_generation_wraps_script_and_enforces_msh22_options() {
         let dir = temp_dir("generate-geo");
         let fixture = dir.join("fixture.msh");
         std::fs::write(&fixture, "2.2 mesh fixture\n").unwrap();
@@ -1310,6 +1351,7 @@ exit 0"#,
         std::fs::write(&input, "// native geo script\n").unwrap();
         let output = dir.join("out.msh");
         let probe_capture = dir.join("probe.geo");
+        let script_capture = dir.join("mesh.geo");
         let args_log = dir.join("args.log");
         let body = format!(
             r#"if [ "$1" = "--version" ]; then echo "5.0.0-fake"; exit 0; fi
@@ -1318,6 +1360,7 @@ if [ "$1" = "-0" ]; then
   printf 'PROTO counts 0 1\nPROTO S 10\nPROTO dim 2\n'
   exit 0
 fi
+cp "$2" '{script_capture}'
 printf '%s\n' "$@" > '{args_log}'
 prev=""
 for arg in "$@"; do
@@ -1326,6 +1369,7 @@ for arg in "$@"; do
 done
 exit 0"#,
             probe_capture = probe_capture.display(),
+            script_capture = script_capture.display(),
             args_log = args_log.display(),
             fixture = fixture.display(),
         );
@@ -1343,13 +1387,27 @@ exit 0"#,
         assert_eq!(info.dim, 2);
         let probe_text = std::fs::read_to_string(&probe_capture).unwrap();
         assert!(probe_text.contains(&format!("Include \"{}\";", input.display())));
+        let script = std::fs::read_to_string(&script_capture).unwrap();
+        assert!(script.contains(&format!("Include \"{}\";", input.display())));
+        for required in [
+            "Mesh.MshFileVersion = 2.2;",
+            "Mesh.Binary = 0;",
+            "Mesh.SaveAll = 0;",
+            "Mesh.MeshSizeMax = 0.5;",
+        ] {
+            assert!(
+                script.contains(required),
+                "missing '{required}' in:\n{script}"
+            );
+        }
+        assert!(!script.contains("Physical Surface(\"domain\")"));
         let args = std::fs::read_to_string(&args_log).unwrap();
         let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[0], "-2");
+        assert!(args[1].ends_with("mesh.geo"));
         assert_eq!(
-            args,
+            args[2..],
             [
-                "-2",
-                input.to_str().unwrap(),
                 "-format",
                 "msh22",
                 "-o",
