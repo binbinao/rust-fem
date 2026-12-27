@@ -1,4 +1,5 @@
 .superpowers/
+/docs/
 /target
 *.vtu
 .DS_Store

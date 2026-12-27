@@ -2,6 +2,18 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.2.2 - 2026-12-28
+
+### Documentation
+- Stopped tracking the local `docs/` directory in Git and added `/docs/` to `.gitignore`; local documentation remains on disk but is no longer part of the repository or release source archives.
+
+### Notes
+- No functional desktop changes; this release rebuilds the macOS package from `main` with the docs-ignore housekeeping.
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo` generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.2.2 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `v0.2.2` macOS release asset SHA-256 `fae9c359bd0bb52a6f406f435df7027e206cab6abd27f36fccde99e7470bbc53` (`CFBundleVersion=20261227.233602`).
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.2.1 - 2026-12-27
 
 ### Features

@@ -2,6 +2,18 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.2.2 - 2026-12-28
+
+### 文档
+- 将本地 `docs/` 目录从 Git 跟踪中移除，并把 `/docs/` 加入 `.gitignore`；本地文档仍保留在工作区，但不再属于仓库或发布源码归档。
+
+### 说明
+- 桌面功能无变更；本版本基于 `main` 重新构建 macOS 发行包，并包含忽略 docs 的仓库整理。
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo` 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.2.2 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新版产物**：`v0.2.2` macOS 发布资产 SHA-256 `fae9c359bd0bb52a6f406f435df7027e206cab6abd27f36fccde99e7470bbc53`（`CFBundleVersion=20261227.233602`）。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.2.1 - 2026-12-27
 
 ### 新功能
