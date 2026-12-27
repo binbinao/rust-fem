@@ -50,6 +50,15 @@ fn fs_mesh(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_highlight(_in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 0.55, 0.16, 1.0);
 }
+
+@fragment
+fn fs_highlight_dashed(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
+    let dash = fract((frag_coord.x + frag_coord.y) / 12.0);
+    if dash > 0.55 {
+        discard;
+    }
+    return vec4<f32>(1.0, 0.55, 0.16, 1.0);
+}
 "#;
 
 #[repr(C)]
@@ -137,6 +146,7 @@ pub(crate) struct ViewportGpu {
     mesh_pipeline: wgpu::RenderPipeline,
     highlight_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    occluded_line_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     vertex_buffer: Option<wgpu::Buffer>,
@@ -274,11 +284,20 @@ impl ViewportGpu {
             wgpu::CompareFunction::LessEqual,
             wgpu::DepthBiasState::default(),
         );
+        let occluded_line_pipeline = create_pipeline(
+            "viewport_occluded_line_pipeline",
+            wgpu::PrimitiveTopology::LineList,
+            "fs_highlight_dashed",
+            false,
+            wgpu::CompareFunction::Greater,
+            wgpu::DepthBiasState::default(),
+        );
 
         Self {
             mesh_pipeline,
             highlight_pipeline,
             line_pipeline,
+            occluded_line_pipeline,
             uniform_buffer,
             bind_group,
             vertex_buffer: None,
@@ -398,6 +417,8 @@ impl ViewportGpu {
             render_pass.set_pipeline(&self.line_pipeline);
             render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
             render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            render_pass.draw_indexed(0..self.highlight_line_count, 0, 0..1);
+            render_pass.set_pipeline(&self.occluded_line_pipeline);
             render_pass.draw_indexed(0..self.highlight_line_count, 0, 0..1);
         }
     }

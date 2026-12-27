@@ -7,10 +7,12 @@
 
 use std::path::{Path, PathBuf};
 
+use rust_fem::analysis::AnalysisResult;
 use rust_fem::io::{CaseConfig, MaterialSpec};
 use rust_fem::material::{ElasticityKind, LinearElastic};
 use rust_fem::mesh::Mesh;
 
+use crate::bc_loads::BcFormDraft;
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
 use crate::mesh_generate;
@@ -23,6 +25,9 @@ use crate::viewport::{Highlight, Viewport, ViewportEvent};
 pub enum TreeSelection {
     Mesh,
     Material,
+    Dirichlet(usize),
+    SurfaceTraction(usize),
+    NodalForce(usize),
     BodyForce,
     PhysicalGroup(usize),
     Node(usize),
@@ -206,6 +211,7 @@ pub struct ProjectState {
     pub(crate) mesh: Option<Mesh>,
     pub(crate) metrics: Option<MeshMetrics>,
     pub(crate) dirty: bool,
+    pub(crate) analysis_result: Option<AnalysisResult>,
 }
 
 impl ProjectState {
@@ -227,6 +233,10 @@ impl ProjectState {
 
     pub(crate) fn mesh_metrics(&self) -> Option<MeshMetrics> {
         self.metrics
+    }
+
+    pub fn analysis_result(&self) -> Option<&AnalysisResult> {
+        self.analysis_result.as_ref()
     }
 }
 
@@ -303,6 +313,7 @@ pub struct AppState {
     pub(crate) project: Option<ProjectState>,
     pub(crate) selection: TreeSelection,
     pub(crate) material_editor: MaterialEditor,
+    pub(crate) bc_draft: Option<BcFormDraft>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_expanded: bool,
     pub(crate) dirty_prompt: Option<PendingAction>,
@@ -340,6 +351,7 @@ impl AppState {
             project: None,
             selection: TreeSelection::Mesh,
             material_editor: MaterialEditor::draft(),
+            bc_draft: None,
             diagnostics: Vec::new(),
             diagnostics_expanded: true,
             dirty_prompt: None,
@@ -367,7 +379,18 @@ impl AppState {
     }
 
     pub fn select(&mut self, selection: TreeSelection) {
+        if self.selection != selection {
+            self.bc_draft = None;
+        }
         self.selection = selection;
+        self.sync_bc_draft();
+    }
+
+    pub(crate) fn notify_model_changed(&mut self) {
+        if let Some(project) = &mut self.project {
+            project.dirty = true;
+            project.analysis_result = None;
+        }
     }
 
     /// Read-only access for viewport painting, projection, and math tests.
@@ -486,9 +509,12 @@ impl AppState {
         match self.selection {
             TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
             TreeSelection::Node(index) => Highlight::Node(index),
-            TreeSelection::Mesh | TreeSelection::Material | TreeSelection::BodyForce => {
+            TreeSelection::Material | TreeSelection::Mesh | TreeSelection::BodyForce => {
                 Highlight::None
             }
+            TreeSelection::Dirichlet(_)
+            | TreeSelection::SurfaceTraction(_)
+            | TreeSelection::NodalForce(_) => self.bc_load_highlight(),
         }
     }
 
@@ -515,11 +541,32 @@ impl AppState {
         };
         match event {
             ViewportEvent::SelectPhysicalGroup(index) if index < group_count => {
-                self.selection = TreeSelection::PhysicalGroup(index);
+                let group_key = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.mesh.as_ref())
+                    .and_then(|mesh| mesh.physical_groups.get(index))
+                    .map(crate::bc_loads::physical_group_key);
+                match self.selection {
+                    TreeSelection::Dirichlet(item) => {
+                        self.set_dirichlet_group(item, group_key);
+                    }
+                    TreeSelection::SurfaceTraction(item) => {
+                        self.set_surface_traction_group(item, group_key);
+                    }
+                    _ => self.select(TreeSelection::PhysicalGroup(index)),
+                }
             }
-            ViewportEvent::SelectNode(index) if index < node_count => {
-                self.selection = TreeSelection::Node(index);
-            }
+            ViewportEvent::SelectNode(index) if index < node_count => match self.selection {
+                TreeSelection::Dirichlet(item) => {
+                    self.set_dirichlet_use_node(item, true);
+                    self.set_dirichlet_node_text(item, index.to_string());
+                }
+                TreeSelection::NodalForce(item) => {
+                    self.set_nodal_force_node_text(item, index.to_string());
+                }
+                _ => self.select(TreeSelection::Node(index)),
+            },
             ViewportEvent::SelectPhysicalGroup(_) | ViewportEvent::SelectNode(_) => {}
         }
     }
@@ -578,7 +625,7 @@ impl AppState {
         let Some(mesh) = &project.mesh else {
             return false;
         };
-        self.material_editor.spec(Some(mesh.dim)).is_some()
+        self.material_editor.spec(Some(mesh.dim)).is_some() && !self.has_bc_parse_errors()
     }
 
     fn reject_while_loading(&mut self, action: &str) -> bool {
@@ -927,9 +974,10 @@ impl AppState {
             mesh: None,
             metrics: None,
             dirty: true,
+            analysis_result: None,
         });
         self.material_editor = MaterialEditor::draft();
-        self.selection = TreeSelection::Material;
+        self.select(TreeSelection::Material);
         self.push_info(format!("New Analysis Case draft: {}", case_path.display()));
     }
 
@@ -1057,9 +1105,24 @@ impl AppState {
     fn apply_opened_mesh(&mut self, pending: PendingOpen, mesh: Mesh) {
         let mut config = pending.config;
         let mut normalized_body_force = false;
+        let mut normalized_loads = false;
         if mesh.dim == 2 && config.body_force[2] != 0.0 {
             config.body_force[2] = 0.0;
             normalized_body_force = true;
+        }
+        if mesh.dim == 2 {
+            for traction in &mut config.surface_tractions {
+                if traction.traction[2] != 0.0 {
+                    traction.traction[2] = 0.0;
+                    normalized_loads = true;
+                }
+            }
+            for force in &mut config.nodal_forces {
+                if force.force[2] != 0.0 {
+                    force.force[2] = 0.0;
+                    normalized_loads = true;
+                }
+            }
         }
         let node_count = mesh.nodes.len();
         let element_count = mesh.domain_cells().len();
@@ -1073,8 +1136,9 @@ impl AppState {
             mesh: Some(mesh),
             metrics,
             dirty: false,
+            analysis_result: None,
         });
-        self.selection = TreeSelection::Mesh;
+        self.select(TreeSelection::Mesh);
         self.push_info(format!(
             "Opened Analysis Case: {}",
             pending.case_path.display()
@@ -1085,6 +1149,11 @@ impl AppState {
         ));
         if normalized_body_force {
             self.push_warning("2D Mesh: body force z component hidden and forced to 0");
+        }
+        if normalized_loads {
+            self.push_warning(
+                "2D Mesh: surface traction / nodal force z components hidden and forced to 0",
+            );
         }
     }
 
@@ -1163,8 +1232,9 @@ impl AppState {
         project.config.mesh_path = pending.target.clone();
         project.mesh = Some(mesh);
         project.metrics = metrics;
-        project.dirty = true;
-        self.selection = TreeSelection::Mesh;
+        project.analysis_result = None;
+        self.notify_model_changed();
+        self.select(TreeSelection::Mesh);
         match pending.kind {
             MeshJobKind::Import => {
                 if imported.converted {
@@ -1224,9 +1294,7 @@ impl AppState {
 
     pub(crate) fn on_material_modified(&mut self) {
         self.sync_material_to_config();
-        if let Some(project) = &mut self.project {
-            project.dirty = true;
-        }
+        self.notify_model_changed();
     }
 
     fn sync_material_to_config(&mut self) {
@@ -1248,16 +1316,26 @@ impl AppState {
         let Some(mesh_dim) = self.mesh_dim() else {
             return;
         };
-        let Some(project) = &mut self.project else {
-            return;
+        let changed = {
+            let Some(project) = &mut self.project else {
+                return;
+            };
+            if mesh_dim == 2 && component == 2 {
+                if project.config.body_force[2] == 0.0 {
+                    false
+                } else {
+                    project.config.body_force[2] = 0.0;
+                    true
+                }
+            } else if project.config.body_force[component] != value {
+                project.config.body_force[component] = value;
+                true
+            } else {
+                false
+            }
         };
-        if mesh_dim == 2 && component == 2 {
-            project.config.body_force[2] = 0.0;
-            return;
-        }
-        if project.config.body_force[component] != value {
-            project.config.body_force[component] = value;
-            project.dirty = true;
+        if changed {
+            self.notify_model_changed();
         }
     }
 
@@ -1274,6 +1352,9 @@ impl AppState {
         let Some(material) = self.material_editor.spec(Some(mesh.dim)) else {
             return Err("Cannot save: Material is undefined or invalid".into());
         };
+        if self.has_bc_parse_errors() {
+            return Err("Cannot save: fix Boundary Conditions/Loads input errors first".into());
+        }
         let mut config = project.config.clone();
         config.material = material;
         let case_path = target.unwrap_or_else(|| project.case_path.clone());

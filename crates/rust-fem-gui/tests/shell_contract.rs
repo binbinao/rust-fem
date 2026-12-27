@@ -587,30 +587,71 @@ fn viewport_boundary_pick_maps_to_physical_group_and_highlights() {
     let mut state = new_state();
     open_example(&mut state, &dir);
     state.viewport_mut().fit_view([800.0, 600.0]);
-    let a = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
-    let b = state.viewport().project_node(1, [800.0, 600.0]).unwrap();
+    let (group_index, edge) = state
+        .project()
+        .unwrap()
+        .mesh()
+        .unwrap()
+        .cells
+        .iter()
+        .find_map(|cell| {
+            if cell.cell_type != rust_fem::mesh::CellType::Line2 || cell.nodes.len() != 2 {
+                return None;
+            }
+            let tag = cell.physical_tag?;
+            let group_index = state
+                .project()
+                .unwrap()
+                .mesh()
+                .unwrap()
+                .physical_groups
+                .iter()
+                .position(|group| group.tag == tag && group.dimension == 1)?;
+            Some((group_index, [cell.nodes[0], cell.nodes[1]]))
+        })
+        .expect("cantilever_q4 should contain a boundary edge");
+    let a = state
+        .viewport()
+        .project_node(edge[0], [800.0, 600.0])
+        .unwrap();
+    let b = state
+        .viewport()
+        .project_node(edge[1], [800.0, 600.0])
+        .unwrap();
     let midpoint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
 
     let event = state.pick_viewport(midpoint, [800.0, 600.0]);
-    assert_eq!(event, Some(ViewportEvent::SelectPhysicalGroup(2)));
+    assert_eq!(event, Some(ViewportEvent::SelectPhysicalGroup(group_index)));
     assert_eq!(
         state.selection(),
-        TreeSelection::PhysicalGroup(2),
-        "bottom boundary group index in cantilever_q4"
+        TreeSelection::PhysicalGroup(group_index),
+        "boundary edge should map to its physical group"
     );
-    assert_eq!(state.viewport_highlight(), Highlight::PhysicalGroup(2));
+    assert_eq!(
+        state.viewport_highlight(),
+        Highlight::PhysicalGroup(group_index)
+    );
 
+    let group_name = state.project().unwrap().mesh().unwrap().physical_groups[group_index]
+        .name
+        .clone()
+        .unwrap_or_else(|| {
+            format!(
+                "tag {}",
+                state.project().unwrap().mesh().unwrap().physical_groups[group_index].tag
+            )
+        });
     let mut harness = ui_harness(state);
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Physical Group: bottom")
+            .query_all_by_label_contains(&format!("Physical Group: {group_name}"))
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Name: bottom")
+            .query_all_by_label_contains(&format!("Name: {group_name}"))
             .next()
             .is_some()
     );

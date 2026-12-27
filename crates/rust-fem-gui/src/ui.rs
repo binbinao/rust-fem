@@ -10,6 +10,9 @@ use crate::app::{
     AppState, DiagnosticSeverity, DirtyDecision, MaterialEditor, MaterialErrors, PendingAction,
     TreeSelection, allowed_material_kinds,
 };
+use crate::bc_loads::PhysicalGroupChoice;
+
+const ERROR_COLOR: Color32 = Color32::from_rgb(220, 80, 80);
 
 enum MaterialTextField {
     YoungsModulus,
@@ -310,8 +313,63 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                             .unwrap_or_else(|| "not loaded".into())
                     ));
                 }
+                let mesh_ready = app.mesh_dim().is_some();
                 ui.add_space(4.0);
-                ui.label(RichText::new("Loads").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Boundary Conditions").strong());
+                    if ui
+                        .add_enabled(mesh_ready, Button::new("+ Dirichlet"))
+                        .on_disabled_hover_text("Load a Mesh before editing Boundary Conditions")
+                        .clicked()
+                    {
+                        app.add_dirichlet();
+                    }
+                });
+                let dirichlet_count = app
+                    .project()
+                    .map(|project| project.config().dirichlet.len())
+                    .unwrap_or(0);
+                if dirichlet_count == 0 {
+                    ui.label(RichText::new("No Boundary Conditions").weak());
+                }
+                for index in 0..dirichlet_count {
+                    let summary = app.dirichlet_summary(index);
+                    tree_row(app, ui, TreeSelection::Dirichlet(index), &summary);
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Loads").strong());
+                    if ui
+                        .add_enabled(mesh_ready, Button::new("+ Surface Traction"))
+                        .on_disabled_hover_text("Load a Mesh before editing Loads")
+                        .clicked()
+                    {
+                        app.add_surface_traction();
+                    }
+                    if ui
+                        .add_enabled(mesh_ready, Button::new("+ Nodal Force"))
+                        .on_disabled_hover_text("Load a Mesh before editing Loads")
+                        .clicked()
+                    {
+                        app.add_nodal_force();
+                    }
+                });
+                let traction_count = app
+                    .project()
+                    .map(|project| project.config().surface_tractions.len())
+                    .unwrap_or(0);
+                for index in 0..traction_count {
+                    let summary = app.surface_traction_summary(index);
+                    tree_row(app, ui, TreeSelection::SurfaceTraction(index), &summary);
+                }
+                let nodal_force_count = app
+                    .project()
+                    .map(|project| project.config().nodal_forces.len())
+                    .unwrap_or(0);
+                for index in 0..nodal_force_count {
+                    let summary = app.nodal_force_summary(index);
+                    tree_row(app, ui, TreeSelection::NodalForce(index), &summary);
+                }
                 tree_row(app, ui, TreeSelection::BodyForce, "Body Force");
             } else {
                 ui.label("No Analysis Case open");
@@ -366,6 +424,9 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
             match app.selection {
                 TreeSelection::Mesh => mesh_inspector(app, ui),
                 TreeSelection::Material => material_inspector(app, ui),
+                TreeSelection::Dirichlet(index) => dirichlet_inspector(app, ui, index),
+                TreeSelection::SurfaceTraction(index) => surface_traction_inspector(app, ui, index),
+                TreeSelection::NodalForce(index) => nodal_force_inspector(app, ui, index),
                 TreeSelection::BodyForce => body_force_inspector(app, ui),
                 TreeSelection::PhysicalGroup(index) => physical_group_inspector(app, ui, index),
                 TreeSelection::Node(index) => node_inspector(app, ui, index),
@@ -558,8 +619,259 @@ fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
             changed = true;
         }
     }
+    for error in app.body_force_errors() {
+        ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+    }
     if changed {
         ui.ctx().request_repaint();
+    }
+}
+
+fn form_error(ui: &mut egui::Ui, error: &Option<String>) {
+    if let Some(error) = error {
+        ui.colored_label(ERROR_COLOR, error);
+    }
+}
+
+fn axis_title(component: usize) -> &'static str {
+    match component {
+        0 => "x",
+        1 => "y",
+        _ => "z",
+    }
+}
+
+fn selected_group_label(choices: &[PhysicalGroupChoice], reference: Option<&str>) -> String {
+    let Some(reference) = reference else {
+        return "Select a physical group".into();
+    };
+    choices
+        .iter()
+        .find(|choice| {
+            choice.key == reference
+                || choice.name.as_deref() == Some(reference)
+                || reference.trim().parse::<i32>().ok() == Some(choice.tag)
+        })
+        .map(|choice| choice.label.clone())
+        .unwrap_or_else(|| format!("Missing: {reference}"))
+}
+
+fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
+    ui.label(RichText::new("Boundary Condition (Dirichlet)").heading());
+    let Some(spec) = app
+        .project()
+        .and_then(|project| project.config().dirichlet.get(index))
+        .cloned()
+    else {
+        ui.label("Boundary Condition not available");
+        return;
+    };
+    let mesh_dim = app.mesh_dim().unwrap_or(2);
+    let use_node = app.dirichlet_use_node(index);
+    let mut mode = use_node;
+    ui.horizontal(|ui| {
+        ui.label("Target:");
+        ui.radio_value(&mut mode, false, "Physical Group");
+        ui.radio_value(&mut mode, true, "Node");
+    });
+    if mode != use_node {
+        app.set_dirichlet_use_node(index, mode);
+    }
+    let spec = app
+        .project()
+        .and_then(|project| project.config().dirichlet.get(index))
+        .cloned()
+        .unwrap_or(spec);
+    let choices = app.dirichlet_group_choices();
+    let errors = app.dirichlet_errors(index);
+    if !mode {
+        let selected = selected_group_label(&choices, spec.group.as_deref());
+        let label = ui.label("Group");
+        ComboBox::from_id_salt(("dirichlet_group", index))
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(spec.group.is_none(), "Select…")
+                    .clicked()
+                {
+                    app.set_dirichlet_group(index, None);
+                }
+                for choice in &choices {
+                    if ui
+                        .selectable_label(
+                            spec.group.as_deref() == Some(choice.key.as_str()),
+                            &choice.label,
+                        )
+                        .clicked()
+                    {
+                        app.set_dirichlet_group(index, Some(choice.key.clone()));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    } else {
+        let mut node_text = app.dirichlet_node_text(index);
+        let label = ui.label("Node (0-based)");
+        let response = ui
+            .add(TextEdit::singleline(&mut node_text).hint_text("e.g. 0"))
+            .labelled_by(label.id);
+        if response.changed() {
+            app.set_dirichlet_node_text(index, node_text);
+            ui.ctx().request_repaint();
+        }
+    }
+    form_error(ui, &errors.reference);
+    form_error(ui, &errors.node);
+
+    ui.label("Components");
+    ui.horizontal(|ui| {
+        for component in 0..mesh_dim {
+            let mut checked = spec.components.contains(&component);
+            if ui.checkbox(&mut checked, axis_title(component)).changed() {
+                app.set_dirichlet_component(index, component, checked);
+            }
+        }
+    });
+    form_error(ui, &errors.components);
+
+    let mut value_text = app.dirichlet_value_text(index);
+    let label = ui.label("Value");
+    let response = ui
+        .add(TextEdit::singleline(&mut value_text).hint_text("0"))
+        .labelled_by(label.id);
+    if response.changed() {
+        app.set_dirichlet_value_text(index, value_text);
+        ui.ctx().request_repaint();
+    }
+    form_error(ui, &errors.value);
+    for error in &errors.other {
+        ui.colored_label(ERROR_COLOR, error);
+    }
+
+    ui.separator();
+    if ui.button("Delete Boundary Condition").clicked() {
+        app.delete_dirichlet(index);
+    }
+}
+
+fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
+    ui.label(RichText::new("Surface Traction").heading());
+    let Some(spec) = app
+        .project()
+        .and_then(|project| project.config().surface_tractions.get(index))
+        .cloned()
+    else {
+        ui.label("Surface Traction not available");
+        return;
+    };
+    let mesh_dim = app.mesh_dim().unwrap_or(2);
+    let choices = app.surface_traction_group_choices();
+    let errors = app.surface_traction_errors(index);
+    let selected = selected_group_label(&choices, Some(spec.group.as_str()));
+    let label = ui.label("Group");
+    ComboBox::from_id_salt(("surface_traction_group", index))
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(spec.group.is_empty(), "Select…")
+                .clicked()
+            {
+                app.set_surface_traction_group(index, None);
+            }
+            for choice in &choices {
+                if ui
+                    .selectable_label(spec.group == choice.key, &choice.label)
+                    .clicked()
+                {
+                    app.set_surface_traction_group(index, Some(choice.key.clone()));
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    form_error(ui, &errors.group);
+
+    ui.label("Traction in global coordinates (N/m²)");
+    for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        if mesh_dim == 2 && component == 2 {
+            continue;
+        }
+        let mut text = app.surface_traction_component_text(index, component);
+        let label = ui.label(format!("Traction {axis} (N/m²)"));
+        let response = ui
+            .add(TextEdit::singleline(&mut text).hint_text("0"))
+            .labelled_by(label.id);
+        if response.changed() {
+            app.set_surface_traction_component_text(index, component, text);
+            ui.ctx().request_repaint();
+        }
+        form_error(ui, &errors.components[component]);
+    }
+    if mesh_dim == 2 {
+        ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
+    }
+    form_error(ui, &errors.vector);
+    for error in &errors.other {
+        ui.colored_label(ERROR_COLOR, error);
+    }
+
+    ui.separator();
+    if ui.button("Delete Surface Traction").clicked() {
+        app.delete_surface_traction(index);
+    }
+}
+
+fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
+    ui.label(RichText::new("Nodal Force").heading());
+    let Some(_spec) = app
+        .project()
+        .and_then(|project| project.config().nodal_forces.get(index))
+    else {
+        ui.label("Nodal Force not available");
+        return;
+    };
+    let mesh_dim = app.mesh_dim().unwrap_or(2);
+    let errors = app.nodal_force_errors(index);
+
+    let mut node_text = app.nodal_force_node_text(index);
+    let label = ui.label("Node (0-based)");
+    let response = ui
+        .add(TextEdit::singleline(&mut node_text).hint_text("e.g. 0"))
+        .labelled_by(label.id);
+    if response.changed() {
+        app.set_nodal_force_node_text(index, node_text);
+        ui.ctx().request_repaint();
+    }
+    form_error(ui, &errors.node);
+
+    ui.label("Force in global coordinates (N)");
+    for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        if mesh_dim == 2 && component == 2 {
+            continue;
+        }
+        let mut text = app.nodal_force_component_text(index, component);
+        let label = ui.label(format!("Force {axis} (N)"));
+        let response = ui
+            .add(TextEdit::singleline(&mut text).hint_text("0"))
+            .labelled_by(label.id);
+        if response.changed() {
+            app.set_nodal_force_component_text(index, component, text);
+            ui.ctx().request_repaint();
+        }
+        form_error(ui, &errors.components[component]);
+    }
+    if mesh_dim == 2 {
+        ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
+    }
+    form_error(ui, &errors.vector);
+    for error in &errors.other {
+        ui.colored_label(ERROR_COLOR, error);
+    }
+
+    ui.separator();
+    if ui.button("Delete Nodal Force").clicked() {
+        app.delete_nodal_force(index);
     }
 }
 
@@ -610,6 +922,9 @@ fn selection_summary(app: &AppState) -> String {
             .unwrap_or_else(|| "Physical Group".to_string()),
         TreeSelection::Mesh => "Mesh".to_string(),
         TreeSelection::Material => "Material".to_string(),
+        TreeSelection::Dirichlet(index) => format!("Boundary Condition (Dirichlet {index})"),
+        TreeSelection::SurfaceTraction(index) => format!("Surface Traction ({index})"),
+        TreeSelection::NodalForce(index) => format!("Nodal Force ({index})"),
         TreeSelection::BodyForce => "Body Force".to_string(),
     }
 }
@@ -681,7 +996,7 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         let highlight = app.viewport_highlight();
         app.viewport().paint(ui, rect, highlight);
 
-        if let TreeSelection::Node(index) = app.selection()
+        if let Some(index) = app.highlighted_node()
             && let Some(screen) = app.viewport().project_node(index, viewport_size)
         {
             let position = rect.min + egui::vec2(screen[0] as f32, screen[1] as f32);

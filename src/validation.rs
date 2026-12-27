@@ -860,6 +860,24 @@ fn validate_body_force(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validatio
     );
 }
 
+/// Validate only Boundary Conditions and Loads against a Mesh.
+///
+/// Reuses the same rules as [`validate`] without running material, element
+/// Jacobian, duplicate-domain, or mesh-connectivity checks. An invalid mesh
+/// dimension yields no BC/load issues (full validation reports the mesh
+/// dimension error).
+pub fn validate_bc_loads(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> {
+    if mesh.dim != 2 && mesh.dim != 3 {
+        return Vec::new();
+    }
+    let mut issues = Vec::new();
+    validate_dirichlet(mesh, cfg, &mut issues);
+    validate_surface_tractions(mesh, cfg, &mut issues);
+    validate_nodal_forces(mesh, cfg, &mut issues);
+    validate_body_force(mesh, cfg, &mut issues);
+    issues
+}
+
 /// Validate static mesh/config invariants and return every issue found.
 ///
 /// An empty vector means the mesh and configuration pass all static checks.
@@ -888,10 +906,7 @@ pub fn validate(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> {
     validate_material(mesh.dim, cfg, &mut issues);
     if dim_valid {
         validate_domain_cells(mesh, &domain_cells, &mut issues);
-        validate_dirichlet(mesh, cfg, &mut issues);
-        validate_surface_tractions(mesh, cfg, &mut issues);
-        validate_nodal_forces(mesh, cfg, &mut issues);
-        validate_body_force(mesh, cfg, &mut issues);
+        issues.extend(validate_bc_loads(mesh, cfg));
     }
     issues
 }

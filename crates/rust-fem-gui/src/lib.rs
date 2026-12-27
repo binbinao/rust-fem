@@ -1,6 +1,7 @@
 //! Desktop Pre/Post Processor shell for `rust-fem`.
 
 pub mod app;
+pub mod bc_loads;
 pub mod gmsh;
 pub mod jobs;
 pub(crate) mod mesh_generate;

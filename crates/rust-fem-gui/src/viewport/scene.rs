@@ -156,6 +156,32 @@ impl Scene {
             }
         }
 
+        if mesh.dim == 3 {
+            for (group_index, triangle_list) in group_triangles.iter().enumerate() {
+                if triangle_list.is_empty() {
+                    continue;
+                }
+                let mut edge_counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+                for triangle in triangle_list.as_chunks::<3>().0 {
+                    for (a, b) in [
+                        (triangle[0], triangle[1]),
+                        (triangle[1], triangle[2]),
+                        (triangle[2], triangle[0]),
+                    ] {
+                        let key = if a <= b { (a, b) } else { (b, a) };
+                        *edge_counts.entry(key).or_insert(0) += 1;
+                    }
+                }
+                if let Some(lines) = group_lines.get_mut(group_index) {
+                    for ((a, b), count) in edge_counts {
+                        if count == 1 {
+                            lines.extend_from_slice(&[a, b]);
+                        }
+                    }
+                }
+            }
+        }
+
         let trimesh = build_trimesh(&vertices, &triangles);
         let bounds = Bounds::from_nodes(&vertices).unwrap_or(Bounds {
             min: [0.0; 3],
@@ -550,7 +576,14 @@ mod tests {
             scene.render.group_triangles[6].is_empty(),
             "boundary faces must not fall back to the domain group"
         );
-        assert!(scene.render.group_lines.iter().all(Vec::is_empty));
+        for group in 0..6 {
+            assert_eq!(
+                scene.render.group_lines[group].len(),
+                8,
+                "boundary face group {group} should own its four outline edges"
+            );
+        }
+        assert!(scene.render.group_lines[6].is_empty());
     }
 
     #[test]
