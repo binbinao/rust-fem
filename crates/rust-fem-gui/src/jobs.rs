@@ -34,6 +34,19 @@ pub trait JobRunner {
     fn submit(&mut self, id: u64, kind: JobKind, events: Sender<JobEvent>);
 }
 
+/// Deterministic runner that executes jobs inline on the caller's thread.
+///
+/// Used by headless tests; events are still delivered through the channel so
+/// the normal `Jobs::poll` state machine is exercised.
+pub struct InlineJobRunner;
+
+impl JobRunner for InlineJobRunner {
+    fn submit(&mut self, id: u64, kind: JobKind, events: Sender<JobEvent>) {
+        let output = execute_job(kind);
+        let _ = events.send(JobEvent { id, output });
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ThreadJobRunner;
 
@@ -50,7 +63,7 @@ impl JobRunner for ThreadJobRunner {
 ///
 /// The threaded runner runs this on a worker thread; tests can inject a
 /// deterministic [`JobRunner`] that executes jobs inline.
-pub fn execute_job(kind: JobKind) -> JobOutput {
+fn execute_job(kind: JobKind) -> JobOutput {
     match kind {
         JobKind::LoadMesh { path } => {
             let result = project_io::load_mesh(&path);
@@ -123,15 +136,6 @@ impl Jobs {
 mod tests {
     use super::*;
 
-    struct InlineRunner;
-
-    impl JobRunner for InlineRunner {
-        fn submit(&mut self, id: u64, kind: JobKind, events: Sender<JobEvent>) {
-            let output = execute_job(kind);
-            let _ = events.send(JobEvent { id, output });
-        }
-    }
-
     fn temp_file(tag: &str, content: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -147,7 +151,7 @@ mod tests {
 
     #[test]
     fn inline_runner_events_are_drained_by_poll() {
-        let mut jobs = Jobs::with_runner(Box::new(InlineRunner));
+        let mut jobs = Jobs::with_runner(Box::new(InlineJobRunner));
         let id = jobs.submit_mesh_load(PathBuf::from("missing.msh"));
         assert!(jobs.is_busy());
 

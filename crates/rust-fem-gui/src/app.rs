@@ -333,11 +333,23 @@ impl AppState {
         self.material_editor.spec(Some(mesh.dim)).is_some()
     }
 
+    fn reject_while_loading(&mut self, action: &str) -> bool {
+        if self.is_loading_mesh() {
+            self.push_error(format!("Cannot {action} while a Mesh is loading"));
+            true
+        } else {
+            false
+        }
+    }
+
     /// Request creation of a draft Analysis Case at `case_path`.
     ///
     /// If the current project is dirty, this opens the unsaved-changes prompt
     /// instead of applying the action immediately.
     pub fn request_new_case(&mut self, case_path: impl Into<PathBuf>) {
+        if self.reject_while_loading("create a new Analysis Case") {
+            return;
+        }
         let case_path = case_path.into();
         if self.is_dirty() {
             self.dirty_prompt = Some(PendingAction::New { path: case_path });
@@ -377,6 +389,9 @@ impl AppState {
 
     /// Request opening an Analysis Case at `case_path`, prompting if dirty.
     pub fn request_open_case(&mut self, case_path: impl Into<PathBuf>) {
+        if self.reject_while_loading("open another Analysis Case") {
+            return;
+        }
         let case_path = case_path.into();
         if self.is_dirty() {
             self.dirty_prompt = Some(PendingAction::Open { path: case_path });
@@ -588,6 +603,9 @@ impl AppState {
     }
 
     pub fn request_close(&mut self) {
+        if self.reject_while_loading("close") {
+            return;
+        }
         if self.is_dirty() {
             self.dirty_prompt = Some(PendingAction::Close);
         } else {

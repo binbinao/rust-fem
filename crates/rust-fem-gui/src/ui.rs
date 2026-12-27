@@ -6,9 +6,36 @@ use std::time::Duration;
 use egui::{Align, Button, Color32, ComboBox, DragValue, Layout, RichText, TextEdit};
 
 use crate::app::{
-    AppState, DiagnosticSeverity, DirtyDecision, MaterialErrors, PendingAction, TreeSelection,
-    allowed_material_kinds,
+    AppState, DiagnosticSeverity, DirtyDecision, MaterialEditor, MaterialErrors, PendingAction,
+    TreeSelection, allowed_material_kinds,
 };
+
+enum MaterialTextField {
+    YoungsModulus,
+    PoissonRatio,
+}
+
+fn material_text_field(
+    editor: &mut MaterialEditor,
+    ui: &mut egui::Ui,
+    field: MaterialTextField,
+    label_text: &str,
+    hint: &str,
+) -> bool {
+    let label = ui.label(label_text);
+    let text = match field {
+        MaterialTextField::YoungsModulus => &mut editor.youngs_modulus_text,
+        MaterialTextField::PoissonRatio => &mut editor.poisson_ratio_text,
+    };
+    let changed = ui
+        .add(TextEdit::singleline(text).hint_text(hint))
+        .labelled_by(label.id)
+        .changed();
+    if changed {
+        editor.defined = true;
+    }
+    changed
+}
 
 pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     app.poll_jobs();
@@ -57,8 +84,10 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         }
                     }
                     ui.separator();
+                    let save_hint = "Save requires a loaded Mesh and a valid Material";
                     if ui
                         .add_enabled(app.can_save(), Button::new("Save"))
+                        .on_disabled_hover_text(save_hint)
                         .clicked()
                     {
                         ui.close();
@@ -104,6 +133,7 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             }
             if ui
                 .add_enabled(app.can_save(), Button::new("Save"))
+                .on_disabled_hover_text("Save requires a loaded Mesh and a valid Material")
                 .clicked()
             {
                 let _ = app.save();
@@ -172,7 +202,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                                 format!("{name} (dim {}, tag {})", group.dimension, group.tag);
                             let selected = app.selection == TreeSelection::PhysicalGroup(index);
                             if ui.selectable_label(selected, label).clicked() {
-                                app.selection = TreeSelection::PhysicalGroup(index);
+                                app.select(TreeSelection::PhysicalGroup(index));
                             }
                         }
                         if physical_groups.is_empty() {
@@ -239,7 +269,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
 fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, label: &str) {
     let selected = app.selection == selection;
     if ui.selectable_label(selected, label).clicked() {
-        app.selection = selection;
+        app.select(selection);
     }
 }
 
@@ -323,17 +353,13 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 
     {
         let editor = &mut app.material_editor;
-        let label = ui.label("Young's modulus (Pa)");
-        let response = ui
-            .add(
-                TextEdit::singleline(&mut editor.youngs_modulus_text)
-                    .hint_text("e.g. 200000000000"),
-            )
-            .labelled_by(label.id);
-        if response.changed() {
-            editor.defined = true;
-            changed = true;
-        }
+        changed |= material_text_field(
+            editor,
+            ui,
+            MaterialTextField::YoungsModulus,
+            "Young's modulus (Pa)",
+            "e.g. 200000000000",
+        );
     }
     if let Some(error) = &errors.youngs_modulus {
         ui.colored_label(Color32::from_rgb(220, 80, 80), error);
@@ -341,14 +367,13 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 
     {
         let editor = &mut app.material_editor;
-        let label = ui.label("Poisson's ratio");
-        let response = ui
-            .add(TextEdit::singleline(&mut editor.poisson_ratio_text).hint_text("e.g. 0.3"))
-            .labelled_by(label.id);
-        if response.changed() {
-            editor.defined = true;
-            changed = true;
-        }
+        changed |= material_text_field(
+            editor,
+            ui,
+            MaterialTextField::PoissonRatio,
+            "Poisson's ratio",
+            "e.g. 0.3",
+        );
     }
     if let Some(error) = &errors.poisson_ratio {
         ui.colored_label(Color32::from_rgb(220, 80, 80), error);

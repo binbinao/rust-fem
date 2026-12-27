@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 
-use approx::assert_relative_eq;
+use approx::{assert_abs_diff_eq, assert_relative_eq};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use rust_fem::io::CaseConfig;
@@ -9,20 +8,11 @@ use rust_fem::material::ElasticityKind;
 use rust_fem_gui::app::{
     AppState, DiagnosticSeverity, DirtyDecision, PendingAction, allowed_material_kinds,
 };
-use rust_fem_gui::jobs::{JobEvent, JobKind, JobRunner, execute_job};
+use rust_fem_gui::jobs::InlineJobRunner;
 use rust_fem_gui::ui;
 
-struct ImmediateRunner;
-
-impl JobRunner for ImmediateRunner {
-    fn submit(&mut self, id: u64, kind: JobKind, events: Sender<JobEvent>) {
-        let output = execute_job(kind);
-        let _ = events.send(JobEvent { id, output });
-    }
-}
-
 fn new_state() -> AppState {
-    AppState::with_job_runner(Box::new(ImmediateRunner))
+    AppState::with_job_runner(Box::new(InlineJobRunner))
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -165,7 +155,11 @@ fn open_existing_case_loads_mesh_via_jobs_and_enables_save() {
     assert_eq!(project.case_path(), case_path);
     assert!(!project.is_dirty());
     assert!(project.mesh().is_some());
-    assert_eq!(project.config().material.youngs_modulus, 200e9);
+    assert_relative_eq!(
+        project.config().material.youngs_modulus,
+        200e9,
+        max_relative = 1e-12
+    );
     assert!(state.can_save());
     assert!(
         state
@@ -375,7 +369,11 @@ fn material_kind_and_2d_out_of_plane_inputs_follow_mesh_dimension() {
     state.open_case_at(&mesh_2d);
     state.poll_jobs();
     assert_eq!(state.mesh_dim(), Some(2));
-    assert_eq!(state.project().unwrap().config().body_force[2], 0.0);
+    assert_abs_diff_eq!(
+        state.project().unwrap().config().body_force[2],
+        0.0,
+        epsilon = 1e-12
+    );
     assert_eq!(
         allowed_material_kinds(2),
         &[ElasticityKind::PlaneStress, ElasticityKind::PlaneStrain]
@@ -398,9 +396,10 @@ fn material_kind_and_2d_out_of_plane_inputs_follow_mesh_dimension() {
         12.5,
         max_relative = 1e-12
     );
-    assert_eq!(
+    assert_abs_diff_eq!(
         harness.state().project().unwrap().config().body_force[2],
-        0.0
+        0.0,
+        epsilon = 1e-12
     );
 
     // 3D Mesh drives ThreeDimensional-only material and shows the Z input.
@@ -456,6 +455,54 @@ fn dirty_prompt_blocks_open_until_discard_then_reloads_case() {
     );
     assert!(project.mesh().is_some());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pending_mesh_load_blocks_prompts_until_completed() {
+    let dir_a = temp_dir("pending-a");
+    let dir_b = temp_dir("pending-b");
+    let mut state = new_state();
+    open_example(&mut state, &dir_a);
+    let case_b = copy_example_case(&dir_b);
+    state.set_youngs_modulus_text("205000000000");
+    assert!(state.is_dirty());
+
+    state.request_open_case(&case_b);
+    assert!(matches!(
+        state.dirty_prompt(),
+        Some(PendingAction::Open { .. })
+    ));
+    state.resolve_dirty_prompt(DirtyDecision::Discard);
+    assert!(state.is_loading_mesh());
+    assert!(state.project().is_some());
+
+    let new_path = dir_a.join("blocked_new.json");
+    state.request_new_case(&new_path);
+    assert!(state.dirty_prompt().is_none());
+    state.request_open_case(&case_b);
+    assert!(state.dirty_prompt().is_none());
+    state.request_close();
+    assert!(state.dirty_prompt().is_none());
+    assert!(!state.close_approved());
+    assert!(
+        state
+            .diagnostics()
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Error
+                && d.message.contains("while a Mesh is loading"))
+    );
+
+    state.poll_jobs();
+    let project = state.project().unwrap();
+    assert_eq!(project.case_path(), case_b);
+    assert!(!project.is_dirty());
+    assert_relative_eq!(
+        project.config().material.youngs_modulus,
+        200e9,
+        max_relative = 1e-12
+    );
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
 }
 
 #[test]
