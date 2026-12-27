@@ -21,11 +21,14 @@ cargo install cargo-packager --version 0.11.8 --locked
 # 从仓库根目录构建 .app + .dmg（before-packaging-command 会构建 release 二进制）
 cargo packager --release -p rust-fem-gui
 
-# 生成 SHA-256 校验文件
+# 生成 GitHub 上传用无空格别名与 SHA-256 校验文件
 cd dist
-shasum -a 256 "rust-fem Pre-Post_0.1.0_aarch64.dmg" > "rust-fem Pre-Post_0.1.0_aarch64.dmg.sha256"
-shasum -a 256 -c "rust-fem Pre-Post_0.1.0_aarch64.dmg.sha256"
+cp "rust-fem Pre-Post_0.1.0_aarch64.dmg" "rust-fem-prepost_0.1.0_aarch64.dmg"
+shasum -a 256 "rust-fem-prepost_0.1.0_aarch64.dmg" > "rust-fem-prepost_0.1.0_aarch64.dmg.sha256"
+shasum -a 256 -c "rust-fem-prepost_0.1.0_aarch64.dmg.sha256"
 ```
+
+> GitHub Releases 会把上传文件名中的空格改写为点号，导致 `.sha256` 内的文件名与下载名不一致；因此发布资产统一使用无空格的 `rust-fem-prepost_<version>_aarch64.dmg` 别名，本地 `cargo-packager` 产物仍保留 `rust-fem Pre-Post_<version>_aarch64.dmg`（应用包文件名 `rust-fem Pre-Post.app`）。
 
 构建后检查：
 
@@ -87,6 +90,7 @@ ad-hoc 签名的应用在下载后会被 Gatekeeper 标记 quarantine，首次�
 ### 实际产物记录（v0.1.0）
 
 - App：`dist/rust-fem Pre-Post.app`（`Contents/MacOS/rust-fem-gui` 14 MB）
-- DMG：`dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`（5.3 MB）
+- 本地 DMG：`dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`（5.3 MB）
+- GitHub Release v0.1.0 资产：`rust-fem-prepost_0.1.0_aarch64.dmg`（5,513,941 bytes）与 `rust-fem-prepost_0.1.0_aarch64.dmg.sha256`；下载后 `shasum -a 256 -c` 通过，`hdiutil verify` 显示 checksum VALID。
 - SHA-256：`b60cbed62fb258c38b2927425237ce9a40794788eada23689184558206da7934`
 - 验证环境：macOS 27.3 arm64，`cargo-packager 0.11.8`，Gmsh 5.0.0-git。
