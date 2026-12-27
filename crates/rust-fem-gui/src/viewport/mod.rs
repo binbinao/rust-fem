@@ -52,6 +52,7 @@ pub struct Viewport {
     camera: Camera,
     revision: u64,
     fit_requested: bool,
+    result: Option<render::ResultRenderData>,
 }
 
 impl Default for Viewport {
@@ -67,6 +68,7 @@ impl Viewport {
             camera: Camera::default(),
             revision: 0,
             fit_requested: false,
+            result: None,
         }
     }
 
@@ -83,6 +85,7 @@ impl Viewport {
         self.scene = Some(scene);
         self.revision = self.revision.wrapping_add(1);
         self.fit_requested = true;
+        self.result = None;
     }
 
     pub fn clear_mesh(&mut self) {
@@ -90,6 +93,37 @@ impl Viewport {
         self.camera = Camera::default();
         self.revision = self.revision.wrapping_add(1);
         self.fit_requested = false;
+        self.result = None;
+    }
+
+    /// Set CPU-cached result buffers for rendering. Revisions let the GPU
+    /// upload displacement/scalar buffers only when they actually change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_result_frame(
+        &mut self,
+        result_revision: u64,
+        field_revision: u64,
+        displacement: Arc<Vec<[f32; 3]>>,
+        scalar_values: Arc<Vec<f32>>,
+        deform_factor: f64,
+        color_range: [f64; 2],
+    ) {
+        self.result = Some(render::ResultRenderData {
+            result_revision,
+            field_revision,
+            displacement,
+            scalar_values,
+            deform_factor: deform_factor as f32,
+            color_range: [color_range[0] as f32, color_range[1] as f32],
+        });
+    }
+
+    pub fn clear_result(&mut self) {
+        self.result = None;
+    }
+
+    pub fn has_result(&self) -> bool {
+        self.result.is_some()
     }
 
     /// True once after a Mesh replacement until the viewport fits its bounds.
@@ -168,6 +202,7 @@ impl Viewport {
             scene: Arc::clone(&scene.render),
             view_proj,
             highlight,
+            result: self.result.clone(),
         };
         let paint_callback = eframe::egui_wgpu::Callback::new_paint_callback(rect, callback);
         ui.painter().add(egui::Shape::Callback(paint_callback));

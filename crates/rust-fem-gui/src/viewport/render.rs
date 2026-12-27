@@ -19,6 +19,8 @@ use super::scene::RenderScene;
 const VIEWPORT_SHADER: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    render: vec4<f32>,
+    range: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -28,12 +30,56 @@ struct VertexOut {
     @location(0) world_position: vec3<f32>,
 };
 
+struct ResultVertexOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) scalar: f32,
+};
+
 @vertex
 fn vs_main(@location(0) position: vec3<f32>) -> VertexOut {
     var out: VertexOut;
     out.world_position = position;
     out.clip_position = uniforms.view_proj * vec4<f32>(position, 1.0);
     return out;
+}
+
+@vertex
+fn vs_result(
+    @location(0) base: vec3<f32>,
+    @location(1) scalar: f32,
+    @location(2) displacement: vec3<f32>,
+) -> ResultVertexOut {
+    var out: ResultVertexOut;
+    let deformed = base + uniforms.render.x * displacement;
+    out.clip_position = uniforms.view_proj * vec4<f32>(deformed, 1.0);
+    out.scalar = scalar;
+    return out;
+}
+
+fn contour_color(t: f32) -> vec3<f32> {
+    let c = clamp(t, 0.0, 1.0) * 3.0;
+    if c < 1.0 {
+        return mix(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 1.0), c);
+    }
+    if c < 2.0 {
+        return mix(vec3<f32>(0.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, 0.0), c - 1.0);
+    }
+    return mix(
+        vec3<f32>(1.0, 1.0, 0.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        clamp(c - 2.0, 0.0, 1.0),
+    );
+}
+
+@fragment
+fn fs_result(in: ResultVertexOut) -> @location(0) vec4<f32> {
+    let span = uniforms.range.y - uniforms.range.x;
+    let t = select(
+        0.5,
+        (in.scalar - uniforms.range.x) / span,
+        abs(span) > 1.0e-20,
+    );
+    return vec4<f32>(contour_color(t), 1.0);
 }
 
 @fragment
@@ -81,16 +127,45 @@ impl GpuVertex {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
+    render: [f32; 4],
+    range: [f32; 4],
+}
+
+const SCALAR_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![1 => Float32];
+const SCALAR_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<f32>() as wgpu::BufferAddress,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &SCALAR_ATTRIBUTES,
+};
+
+const DISPLACEMENT_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
+    wgpu::vertex_attr_array![2 => Float32x3];
+const DISPLACEMENT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<[f32; 3]>() as wgpu::BufferAddress,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &DISPLACEMENT_ATTRIBUTES,
+};
+
+#[derive(Clone)]
+pub(crate) struct ResultRenderData {
+    pub result_revision: u64,
+    pub field_revision: u64,
+    pub displacement: Arc<Vec<[f32; 3]>>,
+    pub scalar_values: Arc<Vec<f32>>,
+    pub deform_factor: f32,
+    pub color_range: [f32; 2],
 }
 
 /// Frame data carried by the egui paint callback. Cheap to clone: scene
-/// topology is shared through `Arc`, camera changes only replace the matrix.
+/// topology and cached result buffers are shared through `Arc`; camera changes
+/// only replace the matrix.
 #[derive(Clone)]
 pub(crate) struct ViewportCallback {
     pub revision: u64,
     pub scene: Arc<RenderScene>,
     pub view_proj: [[f32; 4]; 4],
     pub highlight: Highlight,
+    pub result: Option<ResultRenderData>,
 }
 
 impl CallbackTrait for ViewportCallback {
@@ -144,6 +219,7 @@ impl CallbackTrait for ViewportCallback {
 
 pub(crate) struct ViewportGpu {
     mesh_pipeline: wgpu::RenderPipeline,
+    result_pipeline: wgpu::RenderPipeline,
     highlight_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     occluded_line_pipeline: wgpu::RenderPipeline,
@@ -152,11 +228,17 @@ pub(crate) struct ViewportGpu {
     vertex_buffer: Option<wgpu::Buffer>,
     triangle_index_buffer: Option<wgpu::Buffer>,
     triangle_index_count: u32,
+    result_displacement_buffer: Option<wgpu::Buffer>,
+    result_scalar_buffer: Option<wgpu::Buffer>,
+    result_scalar_count: u32,
+    result_active: bool,
     highlight_triangle_buffer: Option<wgpu::Buffer>,
     highlight_triangle_count: u32,
     highlight_line_buffer: Option<wgpu::Buffer>,
     highlight_line_count: u32,
     loaded_revision: Option<u64>,
+    displacement_key: Option<(u64, u64)>,
+    scalar_key: Option<(u64, u64, u64)>,
     highlight_key: Option<(u64, Highlight)>,
 }
 
@@ -175,7 +257,7 @@ impl ViewportGpu {
             label: Some("viewport_bind_group_layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -205,6 +287,8 @@ impl ViewportGpu {
         });
 
         let create_pipeline = |label: &str,
+                               vertex_entry: &str,
+                               buffers: &[Option<wgpu::VertexBufferLayout<'static>>],
                                topology: wgpu::PrimitiveTopology,
                                fragment_entry: &str,
                                depth_write: bool,
@@ -223,9 +307,9 @@ impl ViewportGpu {
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(vertex_entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(GpuVertex::LAYOUT)],
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState {
                     topology,
@@ -258,14 +342,33 @@ impl ViewportGpu {
 
         let mesh_pipeline = create_pipeline(
             "viewport_mesh_pipeline",
+            "vs_main",
+            &[Some(GpuVertex::LAYOUT)],
             wgpu::PrimitiveTopology::TriangleList,
             "fs_mesh",
             true,
             wgpu::CompareFunction::Less,
             wgpu::DepthBiasState::default(),
         );
+        let result_buffers = [
+            Some(GpuVertex::LAYOUT),
+            Some(SCALAR_LAYOUT),
+            Some(DISPLACEMENT_LAYOUT),
+        ];
+        let result_pipeline = create_pipeline(
+            "viewport_result_pipeline",
+            "vs_result",
+            &result_buffers,
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_result",
+            true,
+            wgpu::CompareFunction::Less,
+            wgpu::DepthBiasState::default(),
+        );
         let highlight_pipeline = create_pipeline(
             "viewport_highlight_pipeline",
+            "vs_main",
+            &[Some(GpuVertex::LAYOUT)],
             wgpu::PrimitiveTopology::TriangleList,
             "fs_highlight",
             false,
@@ -278,6 +381,8 @@ impl ViewportGpu {
         );
         let line_pipeline = create_pipeline(
             "viewport_line_pipeline",
+            "vs_main",
+            &[Some(GpuVertex::LAYOUT)],
             wgpu::PrimitiveTopology::LineList,
             "fs_highlight",
             false,
@@ -286,6 +391,8 @@ impl ViewportGpu {
         );
         let occluded_line_pipeline = create_pipeline(
             "viewport_occluded_line_pipeline",
+            "vs_main",
+            &[Some(GpuVertex::LAYOUT)],
             wgpu::PrimitiveTopology::LineList,
             "fs_highlight_dashed",
             false,
@@ -295,6 +402,7 @@ impl ViewportGpu {
 
         Self {
             mesh_pipeline,
+            result_pipeline,
             highlight_pipeline,
             line_pipeline,
             occluded_line_pipeline,
@@ -303,21 +411,33 @@ impl ViewportGpu {
             vertex_buffer: None,
             triangle_index_buffer: None,
             triangle_index_count: 0,
+            result_displacement_buffer: None,
+            result_scalar_buffer: None,
+            result_scalar_count: 0,
+            result_active: false,
             highlight_triangle_buffer: None,
             highlight_triangle_count: 0,
             highlight_line_buffer: None,
             highlight_line_count: 0,
             loaded_revision: None,
+            displacement_key: None,
+            scalar_key: None,
             highlight_key: None,
         }
     }
 
     fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &ViewportCallback) {
+        let (deform_factor, color_range) = match &frame.result {
+            Some(result) => (result.deform_factor, result.color_range),
+            None => (0.0, [0.0, 1.0]),
+        };
         queue.write_buffer(
             &self.uniform_buffer,
             0,
             bytemuck::bytes_of(&Uniforms {
                 view_proj: frame.view_proj,
+                render: [deform_factor, 0.0, 0.0, 0.0],
+                range: [color_range[0], color_range[1], 0.0, 0.0],
             }),
         );
 
@@ -331,11 +451,17 @@ impl ViewportGpu {
                 self.vertex_buffer = None;
                 self.triangle_index_buffer = None;
                 self.triangle_index_count = 0;
+                self.result_displacement_buffer = None;
+                self.result_scalar_buffer = None;
+                self.result_scalar_count = 0;
+                self.result_active = false;
                 self.highlight_triangle_buffer = None;
                 self.highlight_triangle_count = 0;
                 self.highlight_line_buffer = None;
                 self.highlight_line_count = 0;
                 self.loaded_revision = Some(frame.revision);
+                self.displacement_key = None;
+                self.scalar_key = None;
                 self.highlight_key = Some((frame.revision, frame.highlight));
                 return;
             }
@@ -358,7 +484,62 @@ impl ViewportGpu {
             self.triangle_index_count =
                 u32::try_from(frame.scene.triangle_indices.len()).unwrap_or(u32::MAX);
             self.loaded_revision = Some(frame.revision);
+            self.result_displacement_buffer = None;
+            self.result_scalar_buffer = None;
+            self.result_scalar_count = 0;
+            self.result_active = false;
+            self.displacement_key = None;
+            self.scalar_key = None;
             self.highlight_key = None;
+        }
+
+        self.result_active = false;
+        if let Some(result) = &frame.result {
+            let displacement_key = (frame.revision, result.result_revision);
+            if self.displacement_key != Some(displacement_key) {
+                let bytes = (result.displacement.len() * std::mem::size_of::<[f32; 3]>()) as u64;
+                self.result_displacement_buffer =
+                    if result.displacement.is_empty() || bytes > limits.max_buffer_size {
+                        None
+                    } else {
+                        Some(
+                            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("viewport_result_displacement"),
+                                contents: bytemuck::cast_slice(result.displacement.as_slice()),
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            }),
+                        )
+                    };
+                self.displacement_key = Some(displacement_key);
+            }
+
+            let scalar_key = (
+                frame.revision,
+                result.result_revision,
+                result.field_revision,
+            );
+            if self.scalar_key != Some(scalar_key) {
+                let bytes = (result.scalar_values.len() * std::mem::size_of::<f32>()) as u64;
+                if result.scalar_values.is_empty() || bytes > limits.max_buffer_size {
+                    self.result_scalar_buffer = None;
+                    self.result_scalar_count = 0;
+                } else {
+                    self.result_scalar_buffer = Some(device.create_buffer_init(
+                        &wgpu::util::BufferInitDescriptor {
+                            label: Some("viewport_result_scalars"),
+                            contents: bytemuck::cast_slice(result.scalar_values.as_slice()),
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        },
+                    ));
+                    self.result_scalar_count =
+                        u32::try_from(result.scalar_values.len()).unwrap_or(u32::MAX);
+                }
+                self.scalar_key = Some(scalar_key);
+            }
+
+            self.result_active = self.result_displacement_buffer.is_some()
+                && self.result_scalar_buffer.is_some()
+                && self.result_scalar_count > 0;
         }
 
         let highlight_key = (frame.revision, frame.highlight);
@@ -398,10 +579,22 @@ impl ViewportGpu {
         if let Some(index_buffer) = &self.triangle_index_buffer
             && self.triangle_index_count > 0
         {
-            render_pass.set_pipeline(&self.mesh_pipeline);
-            render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            render_pass.draw_indexed(0..self.triangle_index_count, 0, 0..1);
+            if self.result_active
+                && let (Some(scalars), Some(displacement)) =
+                    (&self.result_scalar_buffer, &self.result_displacement_buffer)
+            {
+                render_pass.set_pipeline(&self.result_pipeline);
+                render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, scalars.slice(..));
+                render_pass.set_vertex_buffer(2, displacement.slice(..));
+                render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                render_pass.draw_indexed(0..self.triangle_index_count, 0, 0..1);
+            } else {
+                render_pass.set_pipeline(&self.mesh_pipeline);
+                render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                render_pass.draw_indexed(0..self.triangle_index_count, 0, 0..1);
+            }
         }
         if let Some(index_buffer) = &self.highlight_triangle_buffer
             && self.highlight_triangle_count > 0
@@ -491,11 +684,25 @@ mod tests {
         let mesh = structured_quad(1, 1, 1.0, 1.0, true);
         let scene = Scene::from_mesh(&mesh);
         let camera = Camera::initial(scene.bounds, 2, 1.0);
+        let node_count = mesh.nodes.len();
+        let result = ResultRenderData {
+            result_revision: 1,
+            field_revision: 1,
+            displacement: Arc::new(vec![[0.0, 0.0, 0.0]; node_count]),
+            scalar_values: Arc::new(
+                (0..node_count)
+                    .map(|index| index as f32 / (node_count.max(2) - 1) as f32)
+                    .collect(),
+            ),
+            deform_factor: 0.0,
+            color_range: [0.0, 1.0],
+        };
         let frame = ViewportCallback {
             revision: 1,
             scene: Arc::clone(&scene.render),
             view_proj: camera.view_projection_matrix(1.0).to_cols_f32(),
             highlight: Highlight::PhysicalGroup(4),
+            result: Some(result),
         };
         gpu.sync(&device, &queue, &frame);
 

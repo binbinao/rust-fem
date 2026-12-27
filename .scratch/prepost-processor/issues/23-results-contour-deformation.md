@@ -6,7 +6,7 @@
 - 18 — Classic CAE 3D 视口：网格渲染、相机与拾取基础
 - 22 — Check Model / 后台 Solve / 诊断面板与结果失效状态机
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

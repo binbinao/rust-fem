@@ -6,6 +6,7 @@
 //! commands without opening native dialogs.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rust_fem::analysis::{AnalysisResult, LinearStaticAnalysis};
 use rust_fem::error::FemError;
@@ -22,6 +23,10 @@ use crate::mesh_generate;
 use crate::mesh_import::{self, ImportProgress, ImportedMesh};
 use crate::mesh_metrics::{self, MeshMetrics};
 use crate::project_io;
+use crate::results::{
+    RangeMode, ResultCache, ResultDisplayState, ResultField, ScaleMode, effective_scale,
+    parse_custom_scale, parse_manual_range, validate_result,
+};
 use crate::viewport::{Highlight, Viewport, ViewportEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,7 @@ pub enum TreeSelection {
     SurfaceTraction(usize),
     NodalForce(usize),
     BodyForce,
+    Results,
     PhysicalGroup(usize),
     Node(usize),
 }
@@ -366,6 +372,10 @@ pub struct AppState {
     pub(crate) diagnostics_expanded: bool,
     pub(crate) dirty_prompt: Option<PendingAction>,
     pub(crate) last_validation: Option<Vec<ValidationIssue>>,
+    pub(crate) result_display: ResultDisplayState,
+    result_cache: Option<ResultCache>,
+    result_revision: u64,
+    field_revision: u64,
     viewport: Viewport,
     jobs: Jobs,
     gmsh_config: GmshConfig,
@@ -407,6 +417,10 @@ impl AppState {
             diagnostics_expanded: true,
             dirty_prompt: None,
             last_validation: None,
+            result_display: ResultDisplayState::new(2),
+            result_cache: None,
+            result_revision: 0,
+            field_revision: 0,
             viewport: Viewport::new(),
             jobs: Jobs::with_runner(runner),
             gmsh_config,
@@ -448,6 +462,244 @@ impl AppState {
             }
         }
         self.last_validation = None;
+        self.clear_result_view();
+    }
+
+    fn clear_result_view(&mut self) {
+        self.result_cache = None;
+        self.viewport.clear_result();
+        self.result_revision = self.result_revision.wrapping_add(1);
+        self.field_revision = self.field_revision.wrapping_add(1);
+    }
+
+    pub fn result_display(&self) -> &ResultDisplayState {
+        &self.result_display
+    }
+
+    pub fn has_displayable_result(&self) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|project| project.analysis_result.is_some())
+            && self.result_cache.is_some()
+    }
+
+    pub fn result_revisions(&self) -> (u64, u64) {
+        (self.result_revision, self.field_revision)
+    }
+
+    fn result_bbox_diagonal(&self) -> f64 {
+        let Some(project) = self.project.as_ref() else {
+            return 0.0;
+        };
+        if let Some(metrics) = &project.metrics {
+            return metrics.bbox_diagonal;
+        }
+        project
+            .mesh
+            .as_ref()
+            .map(|mesh| mesh_metrics::mesh_metrics(mesh).bbox_diagonal)
+            .unwrap_or(0.0)
+    }
+
+    pub fn effective_deformation_scale(&self) -> Option<f64> {
+        let project = self.project.as_ref()?;
+        let result = project.analysis_result.as_ref()?;
+        self.result_cache.as_ref()?;
+        let bbox = self.result_bbox_diagonal();
+        let custom = parse_custom_scale(&self.result_display.custom_scale_text).ok();
+        if self.result_display.scale_mode == ScaleMode::Custom && custom.is_none() {
+            return None;
+        }
+        Some(effective_scale(
+            self.result_display.scale_mode,
+            bbox,
+            result.report.max_displacement_norm,
+            custom,
+        ))
+    }
+
+    pub fn custom_scale_error(&self) -> Option<String> {
+        if !self.has_displayable_result() || self.result_display.scale_mode != ScaleMode::Custom {
+            return None;
+        }
+        parse_custom_scale(&self.result_display.custom_scale_text).err()
+    }
+
+    pub fn result_range_error(&self) -> Option<String> {
+        if !self.has_displayable_result() || self.result_display.range_mode != RangeMode::Manual {
+            return None;
+        }
+        parse_manual_range(
+            &self.result_display.manual_min_text,
+            &self.result_display.manual_max_text,
+        )
+        .err()
+    }
+
+    pub fn active_color_range(&self) -> Option<[f64; 2]> {
+        if !self.has_displayable_result() {
+            return None;
+        }
+        let cache = self.result_cache.as_ref()?;
+        let cached = cache.cached(self.result_display.field)?;
+        let auto = [cached.min, cached.max];
+        Some(match self.result_display.range_mode {
+            RangeMode::Auto => auto,
+            RangeMode::Manual => parse_manual_range(
+                &self.result_display.manual_min_text,
+                &self.result_display.manual_max_text,
+            )
+            .unwrap_or(auto),
+        })
+    }
+
+    fn sync_result_view(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            self.viewport.clear_result();
+            return;
+        };
+        let Some(result) = project.analysis_result.as_ref() else {
+            self.viewport.clear_result();
+            return;
+        };
+        let Some(mesh) = project.mesh.as_ref() else {
+            self.viewport.clear_result();
+            return;
+        };
+        let mesh_dim = mesh.dim;
+        let max_displacement = result.report.max_displacement_norm;
+        let bbox = self.result_bbox_diagonal();
+        let display = self.result_display.clone();
+        let result_revision = self.result_revision;
+        let field_revision = self.field_revision;
+        let Some(cache) = self.result_cache.as_mut() else {
+            self.viewport.clear_result();
+            return;
+        };
+        if cache.mesh_dim != mesh_dim {
+            self.viewport.clear_result();
+            return;
+        }
+        let cached = cache.field_or_compute(mesh_dim, result, display.field);
+        let displacement = Arc::clone(&cache.displacement);
+        let custom = parse_custom_scale(&display.custom_scale_text).ok();
+        let scale = effective_scale(display.scale_mode, bbox, max_displacement, custom);
+        let auto_range = [cached.min, cached.max];
+        let range = match display.range_mode {
+            RangeMode::Auto => auto_range,
+            RangeMode::Manual => {
+                parse_manual_range(&display.manual_min_text, &display.manual_max_text)
+                    .unwrap_or(auto_range)
+            }
+        };
+        let deform_factor = if display.deformed { scale } else { 0.0 };
+        self.viewport.set_result_frame(
+            result_revision,
+            field_revision,
+            displacement,
+            cached.values,
+            deform_factor,
+            range,
+        );
+    }
+
+    fn install_solve_result(&mut self, result: AnalysisResult) -> Result<(), String> {
+        let mesh_dim = {
+            let project = self.project.as_ref().ok_or_else(|| {
+                "AnalysisResult arrived without an open Analysis Case".to_string()
+            })?;
+            let mesh = project
+                .mesh
+                .as_ref()
+                .ok_or_else(|| "AnalysisResult arrived without a Mesh".to_string())?;
+            validate_result(mesh, &result)?;
+            mesh.dim
+        };
+        let cache = ResultCache::new(mesh_dim, &result);
+        self.result_revision = self.result_revision.wrapping_add(1);
+        self.field_revision = self.field_revision.wrapping_add(1);
+        self.result_display.reset_for_dim(mesh_dim);
+        self.result_cache = Some(cache);
+        if let Some(project) = &mut self.project {
+            project.analysis_result = Some(result);
+            project.result_stale = false;
+        }
+        self.sync_result_view();
+        Ok(())
+    }
+
+    pub fn set_result_field(&mut self, field: ResultField) -> bool {
+        let Some(dim) = self.mesh_dim() else {
+            return false;
+        };
+        if !self.has_displayable_result() || !field.allowed_for_dim(dim) {
+            return false;
+        }
+        if self.result_display.field != field {
+            self.result_display.field = field;
+            self.field_revision = self.field_revision.wrapping_add(1);
+            self.sync_result_view();
+        }
+        true
+    }
+
+    pub fn set_result_deformed(&mut self, deformed: bool) {
+        if self.result_display.deformed != deformed {
+            self.result_display.deformed = deformed;
+            self.sync_result_view();
+        }
+    }
+
+    pub fn set_result_scale_mode(&mut self, mode: ScaleMode) {
+        if self.result_display.scale_mode != mode {
+            self.result_display.scale_mode = mode;
+            self.sync_result_view();
+        }
+    }
+
+    pub fn set_custom_scale_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.result_display.custom_scale_text != text {
+            self.result_display.custom_scale_text = text;
+            self.sync_result_view();
+        }
+    }
+
+    pub fn set_result_range_mode(&mut self, mode: RangeMode) {
+        if self.result_display.range_mode == mode {
+            return;
+        }
+        if mode == RangeMode::Manual
+            && (self.result_display.manual_min_text.trim().is_empty()
+                || self.result_display.manual_max_text.trim().is_empty())
+            && let Some(range) = self.active_color_range()
+        {
+            self.result_display.manual_min_text = crate::results::format_result_value(range[0]);
+            self.result_display.manual_max_text = crate::results::format_result_value(range[1]);
+        }
+        self.result_display.range_mode = mode;
+        self.sync_result_view();
+    }
+
+    pub fn set_manual_range_min_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.result_display.manual_min_text != text {
+            self.result_display.manual_min_text = text;
+            self.sync_result_view();
+        }
+    }
+
+    pub fn set_manual_range_max_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.result_display.manual_max_text != text {
+            self.result_display.manual_max_text = text;
+            self.sync_result_view();
+        }
+    }
+
+    pub fn reset_result_range_auto(&mut self) {
+        self.result_display.range_mode = RangeMode::Auto;
+        self.sync_result_view();
     }
 
     pub fn is_solving(&self) -> bool {
@@ -612,6 +864,7 @@ impl AppState {
             project.analysis_result = None;
             project.result_stale = false;
         }
+        self.clear_result_view();
         let job_id = self.jobs.submit_custom(move |_control, emit| {
             emit(JobProgress::Stage("Solving linear system…".into()));
             let result = LinearStaticAnalysis::solve(&mesh, &config);
@@ -744,9 +997,10 @@ impl AppState {
         match self.selection {
             TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
             TreeSelection::Node(index) => Highlight::Node(index),
-            TreeSelection::Material | TreeSelection::Mesh | TreeSelection::BodyForce => {
-                Highlight::None
-            }
+            TreeSelection::Material
+            | TreeSelection::Mesh
+            | TreeSelection::BodyForce
+            | TreeSelection::Results => Highlight::None,
             TreeSelection::Dirichlet(_)
             | TreeSelection::SurfaceTraction(_)
             | TreeSelection::NodalForce(_) => self.bc_load_highlight(),
@@ -913,21 +1167,40 @@ impl AppState {
                     return;
                 }
                 match result {
-                    Ok(result) => {
-                        let max_displacement = result.report.max_displacement_norm;
-                        if let Some(project) = &mut self.project {
-                            project.analysis_result = Some(result);
-                            project.result_stale = false;
+                    Ok(result) => match self.install_solve_result(result) {
+                        Ok(()) => {
+                            let max_displacement = self
+                                .project
+                                .as_ref()
+                                .and_then(|project| project.analysis_result.as_ref())
+                                .map(|result| result.report.max_displacement_norm)
+                                .unwrap_or(0.0);
+                            self.push_info(format!(
+                                "Solve succeeded: max displacement norm {max_displacement:.6e} m"
+                            ));
                         }
-                        self.push_info(format!(
-                            "Solve succeeded: max displacement norm {max_displacement:.6e} m"
-                        ));
-                    }
+                        Err(error) => {
+                            if let Some(project) = &mut self.project {
+                                project.analysis_result = None;
+                                project.result_stale = false;
+                            }
+                            self.clear_result_view();
+                            self.diagnostics.push(Diagnostic {
+                                severity: DiagnosticSeverity::Error,
+                                phase: DiagnosticPhase::Solve,
+                                code: Some("RESULT_INTEGRITY_ERROR".into()),
+                                message: format!("AnalysisResult integrity check failed: {error}"),
+                                target: None,
+                                detail: None,
+                            });
+                        }
+                    },
                     Err(error) => {
                         if let Some(project) = &mut self.project {
                             project.analysis_result = None;
                             project.result_stale = false;
                         }
+                        self.clear_result_view();
                         let diagnostic = diagnostics::solve_diagnostic(&error);
                         self.push_phase_diagnostic(diagnostic);
                     }
@@ -1267,6 +1540,8 @@ impl AppState {
         self.generate_max_size_text.clear();
         self.open_cancelling = false;
         self.last_validation = None;
+        self.result_display = ResultDisplayState::new(2);
+        self.clear_result_view();
         self.viewport.clear_mesh();
         self.project = Some(ProjectState {
             case_path: case_path.clone(),
@@ -1474,6 +1749,8 @@ impl AppState {
         let mesh_path = config.mesh_path.clone();
         self.material_editor = MaterialEditor::from_spec(&config.material);
         self.last_validation = None;
+        self.result_display = ResultDisplayState::new(mesh.dim);
+        self.clear_result_view();
         self.viewport.set_mesh(&mesh);
         self.project = Some(ProjectState {
             case_path: pending.case_path.clone(),
@@ -1584,6 +1861,7 @@ impl AppState {
         project.config.mesh_path = pending.target.clone();
         project.mesh = Some(mesh);
         project.metrics = metrics;
+        self.result_display.reset_for_dim(mesh_dim);
         self.notify_model_changed();
         self.select(TreeSelection::Mesh);
         match pending.kind {
