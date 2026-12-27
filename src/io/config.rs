@@ -1,6 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::FemError;
 use crate::material::{ElasticityKind, LinearElastic};
@@ -9,14 +9,14 @@ fn default_zero3() -> [f64; 3] {
     [0.0, 0.0, 0.0]
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSpec {
     pub youngs_modulus: f64,
     pub poisson_ratio: f64,
     pub kind: ElasticityKind,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirichletSpec {
     #[serde(default)]
     pub group: Option<String>,
@@ -27,19 +27,19 @@ pub struct DirichletSpec {
     pub value: Option<f64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceTractionSpec {
     pub group: String,
     pub traction: [f64; 3],
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodalForceSpec {
     pub node: usize,
     pub force: [f64; 3],
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaseConfig {
     pub mesh_path: PathBuf,
     pub material: MaterialSpec,
@@ -55,6 +55,74 @@ pub struct CaseConfig {
     pub output_vtu: Option<PathBuf>,
     #[serde(default)]
     pub output_json: Option<PathBuf>,
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn absolute_lexical(path: &Path) -> PathBuf {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    normalize_lexical(&path)
+}
+
+/// Compute a relative path from one directory to a target path.
+///
+/// Both paths are made absolute lexically (relative to the process CWD) first,
+/// then shared components are stripped and `..` segments are inserted.
+fn relative_path(from_dir: &Path, target: &Path) -> PathBuf {
+    let base = absolute_lexical(from_dir);
+    let target = absolute_lexical(target);
+    let base_components: Vec<Component<'_>> = base.components().collect();
+    let target_components: Vec<Component<'_>> = target.components().collect();
+
+    let mut common = 0;
+    while common < base_components.len()
+        && common < target_components.len()
+        && base_components[common].as_os_str() == target_components[common].as_os_str()
+    {
+        common += 1;
+    }
+
+    if common == 0 && (base.has_root() || target.has_root()) {
+        return target;
+    }
+
+    let mut result = PathBuf::new();
+    for component in &base_components[common..] {
+        if matches!(component, Component::Normal(_)) {
+            result.push("..");
+        }
+    }
+    for component in &target_components[common..] {
+        if matches!(component, Component::Normal(_)) {
+            result.push(component.as_os_str());
+        }
+    }
+    if result.as_os_str().is_empty() {
+        result.push(".");
+    }
+    result
 }
 
 impl CaseConfig {
@@ -87,6 +155,43 @@ impl CaseConfig {
             self.material.poisson_ratio,
             self.material.kind,
         )
+    }
+
+    /// Save this configuration to `path`, rebasing `mesh_path`, `output_vtu` and
+    /// `output_json` to paths relative to the directory containing `path`.
+    ///
+    /// The receiver is not mutated; callers can continue using their in-memory
+    /// resolved paths.
+    pub fn save_to_file(&self, path: &Path) -> Result<(), FemError> {
+        let base_dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut rebased = self.clone();
+        rebased.mesh_path = relative_path(base_dir, &self.mesh_path);
+        rebased.output_vtu = self
+            .output_vtu
+            .as_deref()
+            .map(|out| relative_path(base_dir, out));
+        rebased.output_json = self
+            .output_json
+            .as_deref()
+            .map(|out| relative_path(base_dir, out));
+
+        let text = serde_json::to_string_pretty(&rebased)
+            .map_err(|e| FemError::Config(format!("failed to serialize config: {e}")))?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text).map_err(|e| {
+            FemError::Io(std::io::Error::new(
+                e.kind(),
+                format!("failed to write '{}': {e}", path.display()),
+            ))
+        })?;
+        Ok(())
     }
 }
 

@@ -6,7 +6,7 @@ use crate::assembly::{NodalForce, SurfaceTraction, SystemResult, assemble_and_so
 use crate::element::{element_field_at, element_for_cell};
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, DirichletSpec};
-use crate::io::vtu::write_vtu;
+use crate::io::{write_json_result, write_vtu_result};
 use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
 
@@ -20,6 +20,14 @@ pub struct AnalysisReport {
     pub equilibrium_rel_error: f64,
     pub max_displacement_norm: f64,
     pub reaction_sum: [f64; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnalysisResult {
+    pub report: AnalysisReport,
+    pub u_full: Vec<f64>,
+    pub reaction_forces: Vec<f64>,
+    pub nodal_von_mises: Vec<f64>,
 }
 
 /// Build deduplicated, sorted `(node, component, value)` Dirichlet tuples from specs.
@@ -306,7 +314,7 @@ fn compute_nodal_von_mises(
 pub struct LinearStaticAnalysis;
 
 impl LinearStaticAnalysis {
-    pub fn run(mesh: &Mesh, cfg: &CaseConfig) -> Result<(SystemResult, AnalysisReport), FemError> {
+    pub fn solve(mesh: &Mesh, cfg: &CaseConfig) -> Result<AnalysisResult, FemError> {
         let mat = cfg.material()?;
         let dirichlet = build_dirichlet_dofs(mesh, &cfg.dirichlet)?;
         let nodal_forces: Vec<NodalForce> = cfg
@@ -395,39 +403,40 @@ impl LinearStaticAnalysis {
             reaction_sum,
         };
 
+        let nodal_von_mises = compute_nodal_von_mises(mesh, &mat, &res.u_full)?;
+
+        Ok(AnalysisResult {
+            report,
+            u_full: res.u_full,
+            reaction_forces: res.reaction_forces,
+            nodal_von_mises,
+        })
+    }
+
+    pub fn run(mesh: &Mesh, cfg: &CaseConfig) -> Result<(SystemResult, AnalysisReport), FemError> {
+        let result = Self::solve(mesh, cfg)?;
+
         if let Some(out_path) = &cfg.output_vtu {
-            let nodal_vm = compute_nodal_von_mises(mesh, &mat, &res.u_full)?;
-            write_vtu(out_path, mesh, &res.u_full, Some(&nodal_vm))?;
+            write_vtu_result(out_path, mesh, &result)?;
         }
 
         if let Some(out_path) = &cfg.output_json {
-            #[derive(Serialize)]
-            struct JsonResultExport<'a> {
-                u_full: &'a [f64],
-                reaction_sum: [f64; 3],
-                n_free_dof: usize,
-            }
-            let payload = JsonResultExport {
-                u_full: &res.u_full,
-                reaction_sum: report.reaction_sum,
-                n_free_dof: report.n_free_dof,
-            };
-            let text = serde_json::to_string_pretty(&payload)
-                .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;
-            if let Some(parent) = out_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(out_path, text).map_err(|e| {
-                FemError::Io(std::io::Error::new(
-                    e.kind(),
-                    format!("failed to write '{}': {e}", out_path.display()),
-                ))
-            })?;
+            write_json_result(out_path, &result)?;
         }
 
-        Ok((res, report))
+        let AnalysisResult {
+            report,
+            u_full,
+            reaction_forces,
+            ..
+        } = result;
+        let system_result = SystemResult {
+            u_full,
+            reaction_forces,
+            relative_residual: report.relative_residual,
+            n_free: report.n_free_dof,
+        };
+        Ok((system_result, report))
     }
 }
 
