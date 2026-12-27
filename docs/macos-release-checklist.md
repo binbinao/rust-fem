@@ -1,0 +1,92 @@
+# macOS 发布检查清单（v0.1 预览版）
+
+本清单记录 `rust-fem Pre-Post` 桌面端的 ad-hoc 构建、验证、GitHub Releases 发布步骤，以及公开分发前必须完成的 **Public Release Gate**。
+
+## 构建配置
+
+- 打包入口：`cargo-packager 0.11.8`（唯一打包入口，配置在 `crates/rust-fem-gui/Cargo.toml` 的 `[package.metadata.packager]`，不手写 Info.plist/打包脚本）。
+- 产物：arm64-only 的 `.app` + `.dmg`，输出到仓库根目录 `dist/`（已加入 `.gitignore`）。
+- 元数据：窗口标题 `rust-fem Pre/Post`；bundle/DMG 文件名使用 `rust-fem Pre-Post`（macOS 文件名不允许 `/`，`cargo-packager` 用 product name 作为文件名）；binary `rust-fem-gui`；bundle ID `com.rustfem.prepost`（占位）；最低系统 macOS 11.0。
+- 图标：`assets/icons/icon.icns`（由 `assets/icons/icon.png` 生成的占位图标）。
+- 签名：首版 `[package.metadata.packager.macos] signing-identity = "-"`，即 ad-hoc 签名，不做公证。
+- Gmsh：**不捆绑**；运行时要求用户自装 Gmsh CLI >= 4.0（发现顺序 `RUST_FEM_GMSH` → `PATH` → `/opt/homebrew/bin/gmsh` → `/usr/local/bin/gmsh`），缺失时给出安装引导。
+- 许可证：`MIT OR Apache-2.0`，根目录 `LICENSE-MIT`、`LICENSE-APACHE`、`NOTICE`（版权行为占位，公开前可按实际法律实体替换）。
+
+## 本地 ad-hoc 构建
+
+```bash
+# 一次性安装打包工具
+cargo install cargo-packager --version 0.11.8 --locked
+
+# 从仓库根目录构建 .app + .dmg（before-packaging-command 会构建 release 二进制）
+cargo packager --release -p rust-fem-gui
+
+# 生成 SHA-256 校验文件
+cd dist
+shasum -a 256 "rust-fem Pre-Post_0.1.0_aarch64.dmg" > "rust-fem Pre-Post_0.1.0_aarch64.dmg.sha256"
+shasum -a 256 -c "rust-fem Pre-Post_0.1.0_aarch64.dmg.sha256"
+```
+
+构建后检查：
+
+```bash
+APP="dist/rust-fem Pre-Post.app"
+lipo -info "$APP/Contents/MacOS/rust-fem-gui"          # 期望: arm64
+codesign --verify --deep --strict --verbose=2 "$APP"   # 期望通过（ad-hoc）
+codesign -dv --verbose=2 "$APP"                         # 期望 Signature=adhoc / flags=adhoc,runtime
+plutil -p "$APP/Contents/Info.plist"                    # 核对名称/ID/版本/最低系统/图标
+find "$APP" -iname '*gmsh*'                             # 期望无结果（Gmsh 不捆绑）
+hdiutil verify "dist/rust-fem Pre-Post_0.1.0_aarch64.dmg"
+```
+
+## 下载与首次启动（quarantine 处理）
+
+ad-hoc 签名的应用在下载后会被 Gatekeeper 标记 quarantine，首次启动需用户手动放行：
+
+- **推荐**：在 Finder 中右键 `rust-fem Pre-Post.app` →「打开」→ 确认打开。
+- **命令行**：
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"
+  ```
+
+环境要求：Apple Silicon（arm64）、macOS 11.0 或更新版本；Gmsh CLI >= 4.0（`brew install gmsh` 或设置 `RUST_FEM_GMSH`）。
+
+## Public Release Gate（公开/外部分发前）
+
+当前 ad-hoc 产物仅用于本地/小范围验证；公开分发前必须完成以下门禁：
+
+1. **Developer ID Application 证书**：证书与私钥放发布者钥匙串或 CI secrets，**禁止提交仓库**。将 `signing-identity` 从 `"-"` 改为 `Developer ID Application: <TEAM_NAME> (<TEAM_ID>)`（或由发布流水线注入对应签名配置）。
+2. **Notarization 凭据**：App Store Connect API Key 或 Apple ID 应用专用密码只存环境变量/CI secrets，不写入配置或仓库。
+3. **嵌套代码逐个签名**：对 bundle 内所有 Mach-O/嵌套项逐个执行 `codesign --options runtime --timestamp`，再签 `.app` 主体；**禁用 `codesign --deep`**（macOS 13 起弃用）。启用 Hardened Runtime；初始不添加放宽 entitlements，只有实际遇到 wgpu/依赖加载问题才最小化添加并记录原因。
+4. **公证与装订**：
+   ```bash
+   xcrun notarytool submit <archive-or-dmg> --wait
+   xcrun stapler staple "rust-fem Pre-Post.app"
+   xcrun stapler staple "rust-fem Pre-Post_<version>_aarch64.dmg"
+   ```
+5. **验证**：
+   ```bash
+   codesign --verify --deep --strict --verbose=2 "rust-fem Pre-Post.app"
+   spctl -a -vv "rust-fem Pre-Post.app"
+   spctl -a -vv -t open --context context:primary-signature "rust-fem Pre-Post_<version>_aarch64.dmg"
+   ```
+6. **GitHub Releases**：上传 `.dmg` 与对应的 `.sha256` 文件；发布说明附 quarantine 说明、最低 macOS/arm64 限制、外部 Gmsh 要求与 SHA-256 校验命令。
+7. **明确不做**：Mac App Store 版本、内置自动更新、把 CI/签名自动化作为当前交付门槛（公开签名发布时再配置 macOS runner + secrets）。
+
+## 冒烟检查记录（v0.1.0 预览版）
+
+- [x] `cargo packager --release -p rust-fem-gui` 成功生成 `dist/rust-fem Pre-Post.app` + `dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`。
+- [x] `lipo -info` 确认二进制为 arm64；`LC_BUILD_VERSION minos 11.0`；`codesign --verify --deep --strict` 通过；`codesign -dv` 显示 `Signature=adhoc`、`flags=0x10002(adhoc,runtime)`。
+- [x] `Info.plist` 核对：`CFBundleDisplayName=rust-fem Pre-Post`、`CFBundleIdentifier=com.rustfem.prepost`、`CFBundleShortVersionString=0.1.0`、`LSMinimumSystemVersion=11.0`、`CFBundleIconFile=icon.icns`、`LSApplicationCategoryType=public.app-category.developer-tools`。
+- [x] 应用包内未包含 Gmsh；`otool -L` 仅系统框架/动态库（AppKit、Metal、Foundation 等）。
+- [x] `hdiutil verify` 显示 DMG checksum VALID；DMG 为 ad-hoc 签名且 `codesign --verify` 通过；只读挂载确认包含 `rust-fem Pre-Post.app`、`Applications -> /Applications` 链接与卷图标。
+- [x] 打包后的 `.app` 启动冒烟：`open -na dist/rust-fem Pre-Post.app` 成功启动，窗口标题 `rust-fem Pre/Post`；通过原生 Open 对话框打开 `examples/cantilever_q4/case.json`，显示 85 节点 / 64 domain elements、3D 视口网格、Mesh 面板物理组与 Material Inspector（200 GPa / 0.3 / PlaneStress）；点击工具栏 `Generate Mesh` 成功打开含 `MeshSizeMax` 与 IGES 提示的生成对话框。
+- [x] 基础材料编辑与校验、Check/Solve 等交互逻辑由 `cargo test --workspace` 的 egui_kittest 测试覆盖；打包 `.app` 上的材料字段自动化受 macOS canvas accessibility 限制未逐键录制（手工可用）。
+- [ ] Check Model/Solve、结果显示、节点探针、Gmsh 缺失提示在打包 `.app` 上的完整手工冒烟：v0.1.0 预览版尚未实现 Check/Solve/结果/节点探针 GUI 工作流（tickets 21–24 待完成），此部分门禁待功能落地后重新执行；Gmsh 缺失诊断暂由集成测试覆盖并确认应用包不含 Gmsh。
+
+### 实际产物记录（v0.1.0）
+
+- App：`dist/rust-fem Pre-Post.app`（`Contents/MacOS/rust-fem-gui` 14 MB）
+- DMG：`dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`（5.3 MB）
+- SHA-256：`b60cbed62fb258c38b2927425237ce9a40794788eada23689184558206da7934`
+- 验证环境：macOS 27.3 arm64，`cargo-packager 0.11.8`，Gmsh 5.0.0-git。

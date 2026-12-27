@@ -2,6 +2,28 @@
 name = "rust-fem-gui"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Desktop Pre/Post Processor for rust-fem"
+repository = "https://github.com/binbinao/rust-fem"
+
+[package.metadata.packager]
+product-name = "rust-fem Pre-Post"
+identifier = "com.rustfem.prepost"
+description = "Desktop Pre/Post Processor for rust-fem"
+homepage = "https://github.com/binbinao/rust-fem"
+authors = ["rust-fem contributors"]
+publisher = "rust-fem contributors"
+copyright = "Copyright (c) 2026 rust-fem contributors"
+category = "DeveloperTool"
+out-dir = "../../dist"
+target-triple = "aarch64-apple-darwin"
+formats = ["app", "dmg"]
+icons = ["../../assets/icons/icon.icns"]
+before-packaging-command = "MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p rust-fem-gui --target aarch64-apple-darwin"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+signing-identity = "-"
 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }

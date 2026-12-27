@@ -2,3 +2,4 @@
 /target
 *.vtu
 .DS_Store
+/dist

@@ -457,3 +457,22 @@ cd /Users/jiduobin/rust-fem && git status
 ```
 
 **期望：** `git status` 显示 `On branch main, nothing to commit, working tree clean`（工作区干干净净）。
+
+---
+
+## 7. macOS 桌面版（Pre/Post Processor）验收
+
+发布包为 arm64-only 的 `rust-fem Pre-Post.app` / `.dmg`，最低 macOS 11.0，ad-hoc 签名、不公证，且**不捆绑 Gmsh**（需自行安装 `gmsh` >= 4.0；例如 `brew install gmsh` 或设置 `RUST_FEM_GMSH`）。完整的打包、Public Release Gate 与冒烟清单见 [macOS 发布检查清单](macos-release-checklist.md)。
+
+首次打开 `.dmg` 并拖入「应用程序」后：
+
+1. **绕过 quarantine**：Finder 中右键 `rust-fem Pre-Post.app` →「打开」，或执行：
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"
+   ```
+2. **启动应用**：应看到经典 CAE 四区外壳、菜单栏/工具栏与空视口。
+3. **打开示例算例**：File → Open Case… → 选择仓库 `examples/cantilever_q4/case.json`，应显示 2D 悬臂梁网格、85 节点、材质与物理组；视口可旋转/平移/缩放并拾取物理组与节点。
+4. **材料编辑与校验**：修改 Young's modulus / Poisson's ratio，非法值应显示行内错误并阻止保存。
+5. **网格导入/生成**：File → Import Mesh… 导入 2.2 `.msh`（或 4.x/二进制经 Gmsh 转换）；File → Generate Mesh… 从 STEP/STP、BREP 或 `.geo` 生成网格（可选 `MeshSizeMax`，留空为 auto），生成后 Mesh 面板应显示 bbox 对角线、最大单元尺寸与物理组。
+6. **Gmsh 缺失提示**：在未安装 Gmsh 的机器上尝试转换/生成网格，应显示明确安装引导（`brew install gmsh` 或 `RUST_FEM_GMSH`），并保留原网格。
+7. **预览版范围**：边界条件/载荷编辑、Check Model/Solve、结果云图与节点探针/极值定位尚未在本预览版提供，待后续版本按功能票验收。
