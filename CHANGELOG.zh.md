@@ -2,6 +2,27 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.2.0 - 2026-12-27
+
+### 新功能
+- 边界条件与载荷编辑（Dirichlet、Surface Traction、Nodal Force、体力）：行内校验、非有限输入阻止保存、视口物理组/节点拾取绑定。
+- Check Model 与后台 Solve（`Solving linear system…`、`Preparing result cache…` 阶段进度）、结构化诊断、模型修改后结果失效以及失败恢复。
+- 结果后处理：位移幅值/Ux/Uy/Uz/节点 von Mises 云图、Deformed/Undeformed 变形显示、True/Auto/Custom 缩放、自动/手动色标范围、色标图例、完整 Analysis Report 摘要与拒绝损坏结果的完整性守卫。
+- 节点探针与 Max/Min 极值定位：按当前显示位置拾取节点、显示 0-based 节点信息（坐标、位移分量/幅值、节点 von Mises、反力、当前字段值）、图例 Min/Max 点击定位及空白点击清除；过期/无结果状态下禁用。
+- 大网格支持：后台网格指标/视图/BVH 准备与结果字段缓存（含阶段文本）、64 MiB GPU 缓冲分块与多次 `draw_indexed`、非阻塞 `Large mesh` 软警告，以及保留原场景的 GPU 超限/分配失败结构化诊断。
+- 节点索引视口渲染（独立标量/位移缓冲与结果云图着色器）及 opt-in 10 万域单元 release 性能基准。
+
+### 文档
+- 补齐 `MIT OR Apache-2.0` 许可证元数据与版权占位说明。
+- 扩充用户测试指南：边界条件/载荷编辑、Check Model/Solve、结果/节点探针流程与文件边界说明。
+- 记录 macOS ad-hoc 打包验证、quarantine 处理、Public Release Gate 步骤与打包 `.app` 冒烟结果。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换与 CAD/`.geo` 网格生成需用户自行安装 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.2.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **不在本版本范围**：非线性/接触求解、单元探针/坏单元高亮、GUI 自动写 VTU/JSON、Mac App Store、内置自动更新以及公开分发所需的 Developer ID 签名/公证。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.1.0 - 2026-12-27
 
 ### 新功能

@@ -2,6 +2,27 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.2.0 - 2026-12-27
+
+### Features
+- Boundary Condition and Load editing (Dirichlet, Surface Traction, Nodal Force, body force) with inline validation, non-finite input blocking, and viewport physical-group/node binding.
+- Check Model and background Solve with staged progress (`Solving linear system…`, `Preparing result cache…`), structured diagnostics, result invalidation on model edits, and recovery after failures.
+- Results post-processing: contour fields (displacement magnitude, Ux/Uy/Uz, nodal von Mises), Deformed/Undeformed display, True/Auto/Custom scaling, Auto/Manual color ranges, color legend, full Analysis Report summary, and integrity guard against malformed results.
+- Node probe and extrema navigation: viewport picking from current displayed positions, 0-based node details (coordinates, displacement components/magnitude, nodal von Mises, reactions, current field value), clickable Min/Max node legend, and blank-click clearing; disabled for stale/no-result states.
+- Large-mesh support: background mesh metrics/view/BVH preparation and result field caching with stage text, 64 MiB GPU buffer chunking with multiple `draw_indexed` calls, non-blocking large-mesh soft warnings, and structured GPU limit/allocation diagnostics that preserve the previous scene.
+- Node-indexed viewport rendering with separate scalar/displacement buffers, result contour shader, and opt-in 100k-domain-cell release performance benchmark.
+
+### Documentation
+- Completed `MIT OR Apache-2.0` licensing metadata and placeholder copyright notices.
+- Expanded the user testing guide with BC/load editing, Check Model/Solve, results/probe workflows, and file-boundary notes.
+- Recorded macOS ad-hoc packaging verification, quarantine handling, Public Release Gate steps, and packaged `.app` smoke checks.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion and CAD/`.geo` generation (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.2.0 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Out of scope:** nonlinear/contact solvers, unit probes/bad-cell highlighting, automatic VTU/JSON export from the GUI, Mac App Store distribution, built-in auto-update, and public Developer ID signing/notarization.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.1.0 - 2026-12-27
 
 ### Features

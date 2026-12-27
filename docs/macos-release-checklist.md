@@ -99,3 +99,13 @@ ad-hoc 签名的应用在下载后会被 Gatekeeper 标记 quarantine，首次�
 - GitHub Release：`https://github.com/binbinao/rust-fem/releases/tag/v0.1.0` 资产 `rust-fem-prepost_0.1.0_aarch64.dmg`（5,979,711 bytes）与 `.sha256` 已上传；下载复核 `shasum -a 256 -c` 通过。
 - 上一版 v0.1.0 GitHub Release 资产 SHA-256：`b60cbed62fb258c38b2927425237ce9a40794788eada23689184558206da7934`（历史记录）
 - 验证环境：macOS 27.3 arm64，`cargo-packager 0.11.8`，Gmsh 5.0.0-git。
+
+### 实际产物记录（v0.2.0）
+
+- 版本：`0.2.0`（根 crate 与 `rust-fem-gui` 对齐；`CFBundleShortVersionString=0.2.0`、`CFBundleVersion=20261227.115351`）
+- App：`dist/rust-fem Pre-Post.app`（`Contents/MacOS/rust-fem-gui` arm64，已同步安装到 `/Applications/rust-fem Pre-Post.app`）
+- 本地 DMG：`dist/rust-fem Pre-Post_0.2.0_aarch64.dmg`（5,979,432 bytes）
+- GitHub 上传别名：`dist/rust-fem-prepost_0.2.0_aarch64.dmg` 与 `dist/rust-fem-prepost_0.2.0_aarch64.dmg.sha256`
+- SHA-256：`ae816156bf51451d0bde5924aec2da9f102d64d7033d7bc5985ab36502398b1a`
+- 验证：`cargo packager --release -p rust-fem-gui` 成功；`lipo -info` arm64；`codesign --verify --deep --strict` 通过；`plutil` 核对版本/最低系统 macOS 11.0/图标/Bundle ID；`hdiutil verify` checksum VALID；`shasum -a 256 -c` OK；`open -na` 启动成功（窗口标题 `rust-fem Pre/Post`，AX 读取已启动）。完整功能路径冒烟已在上方同一功能构建的打包 `.app` 冒烟中记录。
+- GitHub Release：`https://github.com/binbinao/rust-fem/releases/tag/v0.2.0`（新版本，保留历史 `v0.1.0`）。
