@@ -1,0 +1,1465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rust-fem Pre/Post — UI Prototype</title>
+<!--
+  Three variants of the rust-fem pre/post-processor main window,
+  switchable via ?variant=A|B|C, on the throwaway prototype route
+  prototype/ui/index.html (branch prototype/ui-layout).
+  This is NOT production code.
+-->
+<style>
+  :root {
+    --bg: #f3f5f8;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --ink: #172033;
+    --muted: #64748b;
+    --border: #d8dee8;
+    --border-strong: #b9c3d2;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f1;
+    --blue: #2563eb;
+    --warn: #b45309;
+    --warn-soft: #fff7e6;
+    --error: #b91c1c;
+    --error-soft: #fef2f2;
+    --ok: #15803d;
+    --ok-soft: #ecfdf3;
+    --viewport-bg: #0b1220;
+    --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    font-family: var(--sans);
+    font-size: 12px;
+    color: var(--ink);
+    background: var(--bg);
+    min-width: 1080px;
+    overflow: hidden;
+  }
+  button, input, select { font-family: inherit; font-size: 12px; }
+  button { cursor: pointer; }
+  code, .mono { font-family: var(--mono); font-size: 11px; }
+  #app { height: 100vh; }
+
+  /* shared bits */
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; line-height: 16px;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .chip.ok { color: var(--ok); background: var(--ok-soft); border-color: #b7e4c7; }
+  .chip.stale { color: var(--warn); background: var(--warn-soft); border-color: #f2d49b; }
+  .chip.err { color: var(--error); background: var(--error-soft); border-color: #fecaca; }
+  .chip.neutral { color: #475569; background: #f1f5f9; border-color: #dbe3ee; }
+  .chip.running { color: var(--blue); background: #eff6ff; border-color: #bfdbfe; }
+
+  .btn {
+    border: 1px solid var(--border-strong); background: #fff; color: var(--ink);
+    padding: 4px 10px; border-radius: 5px; line-height: 18px; white-space: nowrap;
+  }
+  .btn:hover { background: #f1f5f9; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #115e59; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  .btn.ghost:hover { background: rgba(148, 163, 184, .15); color: var(--ink); }
+  .btn.small { padding: 2px 7px; line-height: 16px; font-size: 11px; }
+  .btn.active { background: var(--accent-soft); border-color: #8ec9c1; color: #0f5f59; font-weight: 600; }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  .panel-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; font-weight: 700; color: #27364d; letter-spacing: .02em;
+    border-bottom: 1px solid var(--border); background: var(--panel-2);
+    font-size: 11.5px; text-transform: uppercase;
+  }
+  .panel-title small { font-weight: 500; text-transform: none; color: var(--muted); letter-spacing: 0; }
+  .scroll { overflow: auto; }
+
+  .field-row { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 8px; margin: 7px 0; }
+  .field-row label { color: #526176; font-size: 11.5px; }
+  .field-row input[type="number"], .field-row input[type="text"], .field-row select {
+    width: 100%; min-width: 0; padding: 4px 6px; border: 1px solid var(--border-strong);
+    border-radius: 4px; background: #fff; color: var(--ink);
+  }
+  .field-row input:focus, .field-row select:focus { outline: 2px solid rgba(15, 118, 110, .25); border-color: var(--accent); }
+  .field-row .unit { color: var(--muted); font-size: 10.5px; margin-left: 4px; }
+  .help { color: var(--muted); font-size: 11px; line-height: 1.45; margin: 6px 0; }
+  .error-text { color: var(--error); font-size: 11px; margin-top: 3px; }
+  .section-pad { padding: 10px 12px; }
+  .section-rule { border-top: 1px solid var(--border); margin: 10px 0; }
+  .empty-note { color: var(--muted); padding: 12px; line-height: 1.5; }
+  .kbd { font-family: var(--mono); font-size: 10px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 3px; background: #fff; }
+
+  /* tree */
+  .tree { padding: 6px 4px 14px; }
+  .tree-section { margin-bottom: 8px; }
+  .tree-heading {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 7px; color: #334155; font-weight: 800; font-size: 11px; letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+  .tree-heading .dot { width: 6px; height: 6px; border-radius: 50%; background: #94a3b8; margin-right: 5px; display: inline-block; }
+  .tree-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%;
+    text-align: left; padding: 4px 8px 4px 13px; margin: 1px 0; border: 1px solid transparent;
+    background: transparent; color: var(--ink); border-radius: 4px; line-height: 17px;
+  }
+  .tree-row:hover { background: #eef2f7; }
+  .tree-row.active { background: var(--accent-soft); border-color: #a7d7d0; color: #0b4f4a; font-weight: 650; }
+  .tree-row .t-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tree-row .t-meta { color: var(--muted); font-size: 10.5px; font-weight: 400; flex-shrink: 0; }
+  .tree-row.group-row { padding-left: 26px; font-size: 11.5px; }
+  .tree-row.group-row .swatch { width: 8px; height: 8px; border-radius: 2px; background: #cbd5e1; margin-right: 5px; display: inline-block; }
+  .tree-row.group-row.selected-group .swatch { background: #f59e0b; }
+  .tree-subtle { color: var(--muted); font-size: 11px; padding: 2px 8px 4px 26px; line-height: 1.35; }
+  .tree-actions { padding: 3px 8px 2px 13px; display: flex; gap: 5px; flex-wrap: wrap; }
+  .badge-warn { color: var(--warn); }
+
+  /* viewport */
+  .viewport-wrap {
+    position: relative; height: 100%; min-height: 220px; background:
+      radial-gradient(120% 100% at 50% 20%, #15243d 0%, var(--viewport-bg) 62%, #070c16 100%);
+    color: #e2e8f0; overflow: hidden;
+  }
+  .viewport-svg { display: block; width: 100%; height: 100%; }
+  .viewport-svg text { font-family: var(--sans); }
+  .mesh-tri { pointer-events: none; }
+  .node-dot { cursor: crosshair; pointer-events: all; }
+  .viewport-chrome {
+    position: absolute; left: 10px; top: 10px; right: 10px; display: flex;
+    align-items: center; justify-content: space-between; gap: 10px; pointer-events: none;
+    z-index: 2;
+  }
+  .viewport-chrome > * { pointer-events: auto; }
+  .vp-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
+    border-radius: 5px; background: rgba(8, 15, 28, .78); border: 1px solid rgba(148, 163, 184, .25);
+    color: #dbe6f5; font-size: 11px; backdrop-filter: blur(4px);
+  }
+  .vp-pill .sep { width: 1px; height: 14px; background: rgba(148, 163, 184, .35); margin: 0 2px; }
+  .vp-hint {
+    position: absolute; left: 12px; bottom: 10px; z-index: 2; color: #9fb0c7; font-size: 10.5px;
+    background: rgba(8, 15, 28, .55); padding: 3px 7px; border-radius: 4px; pointer-events: none;
+  }
+  .vp-overlay-card {
+    position: absolute; z-index: 3; border-radius: 7px;
+    background: rgba(9, 17, 31, .88); border: 1px solid rgba(148, 163, 184, .3);
+    color: #e2e8f0; padding: 9px 11px; box-shadow: 0 10px 30px rgba(0,0,0,.25);
+    backdrop-filter: blur(6px);
+  }
+  .vp-overlay-card h4 { margin: 0 0 6px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: #a9bdd6; }
+  .legend-card { left: 12px; bottom: 34px; width: 248px; }
+  .probe-card { right: 12px; bottom: 34px; width: 282px; }
+  .legend-title { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; margin-bottom: 5px; color: #27364d; }
+  .legend-gradient { height: 10px; border-radius: 3px; border: 1px solid rgba(148,163,184,.35); margin: 5px 0 4px; }
+  .legend-ends { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 10.5px; color: #334155; }
+  .legend-extrema { display: flex; justify-content: space-between; gap: 6px; margin-top: 7px; }
+  .legend-extrema button {
+    border: 1px solid var(--border-strong); border-radius: 4px; background: #fff;
+    color: #334155; padding: 2px 5px; font-size: 10px; cursor: pointer; font-family: var(--mono);
+  }
+  .legend-extrema button:hover { border-color: #d97706; color: #92400e; background: #fffbeb; }
+  .vp-overlay-card .legend-title { color: #f1f5f9; }
+  .vp-overlay-card .legend-ends { color: #dbe6f5; }
+  .vp-overlay-card .legend-extrema button {
+    border-color: rgba(148, 163, 184, .3); background: rgba(15, 23, 42, .7); color: #cfe0f5;
+  }
+  .vp-overlay-card .legend-extrema button:hover { border-color: #fbbf24; color: #fff5d6; background: rgba(23, 32, 51, .85); }
+  .stale-overlay {
+    position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center;
+    background: rgba(7, 12, 22, .62); backdrop-filter: blur(1px);
+  }
+  .stale-dialog {
+    background: #101b2e; border: 1px solid rgba(148,163,184,.35); border-radius: 8px;
+    padding: 16px 18px; max-width: 360px; color: #e2e8f0; box-shadow: 0 18px 40px rgba(0,0,0,.35);
+    text-align: center;
+  }
+  .stale-dialog strong { display: block; margin-bottom: 5px; font-size: 13px; }
+  .stale-dialog p { margin: 0 0 11px; color: #a9bdd6; line-height: 1.45; }
+
+  /* phase / diagnostics / results */
+  .probe-grid, .report-grid { display: grid; grid-template-columns: 112px 1fr; gap: 4px 8px; }
+  .probe-grid dt, .report-grid dt { color: var(--muted); font-size: 11px; margin: 0; }
+  .probe-grid dd, .report-grid dd { margin: 0; font-family: var(--mono); font-size: 11px; color: #1e293b; overflow-wrap: anywhere; }
+  .diag-list { padding: 4px 0; }
+  .diag-row { display: grid; grid-template-columns: 62px 66px 1fr; gap: 8px; padding: 4px 10px; border-bottom: 1px solid #eef1f5; align-items: baseline; }
+  .diag-row:last-child { border-bottom: none; }
+  .diag-time { color: var(--muted); font-family: var(--mono); font-size: 10.5px; }
+  .diag-level { font-size: 10px; font-weight: 700; text-transform: uppercase; }
+  .diag-level.info { color: #475569; }
+  .diag-level.warn { color: var(--warn); }
+  .diag-level.error { color: var(--error); }
+  .diag-msg { line-height: 1.35; color: #334155; }
+  .diag-row.error { background: #fff7f7; }
+  .diag-row.warn { background: #fffaf0; }
+
+  .results-stack { display: flex; flex-direction: column; gap: 9px; }
+  .control-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+  .control-grid .full { grid-column: 1 / -1; }
+  .control-label { display: block; color: #526176; font-size: 11px; margin-bottom: 3px; }
+  .control-grid select, .control-grid input {
+    width: 100%; padding: 4px 6px; border: 1px solid var(--border-strong); border-radius: 4px; background: #fff;
+  }
+  .toggle-row { display: flex; gap: 4px; }
+  .toggle-row .btn { flex: 1; text-align: center; }
+  .report-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .report-table td { padding: 3px 4px; border-bottom: 1px solid #eef1f5; }
+  .report-table td:first-child { color: #526176; width: 45%; }
+  .report-table td:last-child { font-family: var(--mono); text-align: right; }
+  .toolbar {
+    display: flex; align-items: center; gap: 6px; padding: 0 10px;
+    border-bottom: 1px solid var(--border); background: #fff; min-height: 34px;
+  }
+  .toolbar .spacer { flex: 1; }
+  .toolbar .file-name { color: #3b4a60; font-weight: 650; }
+  .menu-item { color: #475569; padding: 3px 7px; border-radius: 4px; user-select: none; }
+  .menu-item:hover { background: #eef2f7; }
+  .status-strip {
+    display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--border);
+    background: var(--panel-2); min-height: 30px;
+  }
+  .status-strip .spacer { flex: 1; }
+
+  /* Variant A: classic CAE four-zone layout */
+  .variant-a {
+    display: grid; height: 100vh;
+    grid-template-rows: 30px 38px minmax(0, 1fr) 150px;
+    grid-template-columns: 254px minmax(0, 1fr) 336px;
+  }
+  .a-menu { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 2px; padding: 0 8px; background: #fff; border-bottom: 1px solid var(--border); }
+  .a-menu .app-brand { font-weight: 800; color: #0f4c48; margin-right: 12px; letter-spacing: .02em; }
+  .a-toolbar { grid-column: 1 / -1; grid-row: 2; }
+  .a-tree { grid-column: 1; grid-row: 3; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .a-tree .tree { overflow: auto; flex: 1; }
+  .a-viewport { grid-column: 2; grid-row: 3; min-height: 0; }
+  .a-inspector { grid-column: 3; grid-row: 3; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .a-inspector .scroll { flex: 1; }
+  .a-diagnostics { grid-column: 1 / -1; grid-row: 4; border-top: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .a-diagnostics .scroll { flex: 1; }
+
+  /* Variant B: viewport-first with overlays and slide-over inspector */
+  .variant-b { display: flex; flex-direction: column; height: 100vh; background: var(--viewport-bg); color: #e2e8f0; }
+  .b-topbar {
+    display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 12px;
+    background: #0a1424; border-bottom: 1px solid rgba(148,163,184,.22); z-index: 8;
+  }
+  .b-topbar .app-brand { font-weight: 800; color: #e6fffb; letter-spacing: .02em; }
+  .b-topbar .file-name { color: #b5c6dc; font-size: 11.5px; }
+  .b-topbar .spacer { flex: 1; }
+  .b-topbar .btn { background: rgba(15, 23, 42, .75); border-color: rgba(148,163,184,.35); color: #d8e6f7; }
+  .b-topbar .btn:hover { background: rgba(30, 41, 59, .95); }
+  .b-topbar .btn.primary { background: #0d9488; border-color: #14b8a6; color: #fff; }
+  .b-stage { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+  .b-outline { background: #0d1729; border-right: 1px solid rgba(148,163,184,.2); min-height: 0; display: flex; flex-direction: column; color: #dbe6f5; }
+  .b-outline .panel-title { background: rgba(15,23,42,.8); color: #a9bdd6; border-bottom-color: rgba(148,163,184,.18); padding: 8px 10px; }
+  .b-outline .tree { overflow: auto; flex: 1; }
+  .b-outline .tree-row { color: #dbe6f5; }
+  .b-outline .tree-row:hover { background: rgba(148,163,184,.12); }
+  .b-outline .tree-row.active { background: rgba(20,184,166,.18); border-color: rgba(45,212,191,.45); color: #ccfbf1; }
+  .b-outline .tree-heading { color: #8fa5c2; }
+  .b-outline .tree-row .t-meta, .b-outline .tree-subtle { color: #8fa5c2; }
+  .b-viewport { position: relative; min-height: 0; }
+  .b-viewport .vp-hint { left: auto; right: 12px; bottom: 34px; }
+  .b-viewport .viewport-chrome { left: 14px; right: 14px; top: 14px; }
+  .b-viewport .vp-controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 6px 9px;
+    background: rgba(8, 15, 28, .82); border: 1px solid rgba(148, 163, 184, .28); border-radius: 7px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.24); backdrop-filter: blur(6px);
+  }
+  .b-viewport .vp-controls label { color: #9fb3cc; font-size: 10.5px; margin-right: 2px; }
+  .b-viewport .vp-controls select, .b-viewport .vp-controls input {
+    background: #0f1b2f; border: 1px solid rgba(148, 163, 184, .35); color: #e2e8f0;
+    border-radius: 4px; padding: 3px 5px; font-size: 11px;
+  }
+  .b-viewport .vp-controls input[type="number"] { width: 94px; }
+  .b-viewport .vp-controls .btn { background: rgba(15, 23, 42, .8); border-color: rgba(148,163,184,.32); color: #e2e8f0; }
+  .b-viewport .vp-controls .btn.active { background: rgba(20,184,166,.22); border-color: #2dd4bf; color: #ccfbf1; }
+  .b-slideover {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 340px; z-index: 7;
+    background: #101b2e; border-left: 1px solid rgba(148,163,184,.3);
+    box-shadow: -14px 0 30px rgba(0,0,0,.25); display: flex; flex-direction: column;
+    color: #dbe6f5;
+  }
+  .b-slideover .panel-title { background: rgba(9, 17, 31, .92); color: #cfdef2; border-bottom-color: rgba(148,163,184,.22); }
+  .b-slideover .scroll { flex: 1; }
+  .b-slideover .field-row label { color: #9fb3cc; }
+  .b-slideover .field-row input, .b-slideover .field-row select, .b-slideover .control-grid select, .b-slideover .control-grid input {
+    background: #0b1526; border-color: rgba(148,163,184,.35); color: #e2e8f0;
+  }
+  .b-slideover .help, .b-slideover .probe-grid dt, .b-slideover .report-table td:first-child { color: #9fb3cc; }
+  .b-slideover .probe-grid dd, .b-slideover .report-table td:last-child, .b-slideover .report-table td { color: #e2e8f0; border-color: rgba(148,163,184,.18); }
+  .b-slideover .section-rule { border-color: rgba(148,163,184,.2); }
+  .b-slideover .highlight-box { background: rgba(15, 23, 42, .6); border-color: rgba(148,163,184,.25); color: #e2e8f0; }
+  .b-slideover .control-label { color: #9fb3cc; }
+  .b-slideover .btn { background: rgba(15, 23, 42, .8); border-color: rgba(148,163,184,.35); color: #e2e8f0; }
+  .b-slideover .btn.primary { background: #0d9488; border-color: #14b8a6; color: #fff; }
+  .b-slideover .btn.active { background: rgba(20,184,166,.22); border-color: #2dd4bf; color: #ccfbf1; }
+  .b-statusbar {
+    display: flex; align-items: center; gap: 9px; min-height: 30px; padding: 3px 12px;
+    background: #0a1424; border-top: 1px solid rgba(148,163,184,.22); color: #b5c6dc; font-size: 11px;
+  }
+  .b-statusbar .spacer { flex: 1; }
+  .b-statusbar .diag-latest { color: #a9bdd6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 52vw; }
+  .b-drawer {
+    position: absolute; left: 0; right: 0; bottom: 0; max-height: 42vh; z-index: 7;
+    background: #0f1b2e; border-top: 1px solid rgba(148,163,184,.3); display: flex; flex-direction: column;
+    box-shadow: 0 -12px 28px rgba(0,0,0,.25); color: #dbe6f5;
+  }
+  .b-drawer .panel-title { background: #0a1424; color: #cfdef2; border-bottom-color: rgba(148,163,184,.2); }
+  .b-drawer .diag-row { border-bottom-color: rgba(148,163,184,.14); color: #dbe6f5; }
+  .b-drawer .diag-msg { color: #dbe6f5; }
+  .b-drawer .diag-row.error { background: rgba(127, 29, 29, .35); }
+  .b-drawer .diag-row.warn { background: rgba(120, 53, 15, .32); }
+  .b-drawer .diag-time { color: #8fa5c2; }
+
+  /* Variant C: bottom-dock workbench */
+  .variant-c { display: grid; height: 100vh; grid-template-rows: 30px 38px minmax(0, 1fr) 288px; }
+  .c-menu { grid-row: 1; display: flex; align-items: center; gap: 2px; padding: 0 8px; background: #fff; border-bottom: 1px solid var(--border); }
+  .c-menu .app-brand { font-weight: 800; color: #0f4c48; margin-right: 12px; }
+  .c-toolbar { grid-row: 2; }
+  .c-main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: 254px minmax(0, 1fr); }
+  .c-tree { border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .c-tree .tree { flex: 1; overflow: auto; }
+  .c-viewport { min-height: 0; }
+  .c-dock { grid-row: 4; border-top: 2px solid var(--border-strong); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .c-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--border); background: #eef2f7; min-height: 31px; }
+  .c-tab { border: 1px solid transparent; border-bottom: none; background: transparent; padding: 6px 12px 7px; color: #526176; font-weight: 600; border-radius: 4px 4px 0 0; }
+  .c-tab:hover { color: var(--ink); background: rgba(255,255,255,.6); }
+  .c-tab.active { background: var(--panel); border-color: var(--border); color: #0f5f59; }
+  .c-tab .count { color: var(--muted); font-weight: 400; margin-left: 5px; font-size: 10.5px; }
+  .c-dock-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; }
+  .c-dock-columns { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 18px; }
+  .c-card { border: 1px solid var(--border); border-radius: 6px; background: #fff; padding: 10px 12px; }
+  .c-card h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #334155; }
+  .c-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .c-table th { text-align: left; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); padding: 4px 6px; }
+  .c-table td { border-bottom: 1px solid #eef1f5; padding: 4px 6px; }
+  .c-table tr:last-child td { border-bottom: none; }
+  .c-table .mono { font-size: 11px; }
+  .c-results-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .95fr) minmax(0, .9fr); gap: 14px; align-items: start; }
+  .c-results-grid .c-card { padding: 9px 11px; }
+  .c-results-grid .control-grid { gap: 6px 9px; }
+  .c-results-grid .report-table td { padding: 2px 3px; }
+  .report-table td:last-child { overflow-wrap: anywhere; }
+
+  /* shared form/result helper cards */
+  .highlight-box { border: 1px solid #d5e7e4; background: #f4fbfa; border-radius: 5px; padding: 8px 10px; margin: 8px 0; line-height: 1.45; }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 4px 8px; margin: 6px 0; }
+  .kv dt { margin: 0; color: var(--muted); font-size: 11px; }
+  .kv dd { margin: 0; font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
+  .chip-row { display: flex; gap: 5px; flex-wrap: wrap; }
+
+  /* floating prototype switcher */
+  .prototype-switcher {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 100; display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; border-radius: 999px;
+    background: #0b1220; color: #f8fafc; border: 2px solid #fbbf24;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .4);
+    font-size: 11.5px; line-height: 1;
+  }
+  .prototype-switcher .sw-btn {
+    width: 26px; height: 26px; border-radius: 50%; border: 1px solid rgba(251, 191, 36, .65);
+    background: #172033; color: #fde68a; font-weight: 800; font-size: 14px; line-height: 1;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .prototype-switcher .sw-btn:hover { background: #24324a; }
+  .prototype-switcher .sw-label { font-weight: 700; color: #fef3c7; white-space: nowrap; }
+  .prototype-switcher .sw-hint { color: #a9bdd6; font-size: 10px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* PROTOTYPE ONLY — branch prototype/ui-layout.
+   Plan: Three variants of the rust-fem pre/post-processor main window,
+   switchable via ?variant=A|B|C, on the throwaway route prototype/ui/index.html. */
+
+const PROTOTYPE_MODE = !location.pathname.includes('/dist/') && !location.pathname.includes('/build/');
+
+const VARIANTS = [
+  { key: 'A', name: 'Classic CAE', blurb: 'Fixed four-zone layout: tree · viewport · inspector · diagnostics' },
+  { key: 'B', name: 'Viewport-first', blurb: 'Maximised viewport with overlays + slide-over inspector' },
+  { key: 'C', name: 'Bottom-dock workbench', blurb: 'Tree + viewport over a tabbed table/property dock' }
+];
+
+const FIELDS = {
+  'Nodal von Mises': { unit: 'Pa', label: 'Nodal von Mises', compute: c => {
+    const xr = clamp(c[0] / 4, 0, 1);
+    return 1.6e6 + 16.8e6 * Math.pow(1 - xr, 1.15) * (1 + 0.06 * c[1] + 0.025 * c[2]);
+  }},
+  'Displacement Magnitude': { unit: 'm', label: 'Displacement Magnitude', compute: c => {
+    const xr = clamp(c[0] / 4, 0, 1);
+    return 1.482e-4 * Math.pow(xr, 1.8) * (1 + 0.03 * c[1]);
+  }},
+  'Ux': { unit: 'm', label: 'Ux', compute: c => {
+    const xr = clamp(c[0] / 4, 0, 1);
+    return 1.482e-4 * Math.pow(xr, 1.8);
+  }},
+  'Uy': { unit: 'm', label: 'Uy', compute: c => {
+    const xr = clamp(c[0] / 4, 0, 1);
+    return -1.56e-5 * Math.pow(xr, 2) - 2.0e-6 * Math.sin(Math.PI * xr) * c[2];
+  }},
+  'Uz': { unit: 'm', label: 'Uz', compute: c => {
+    const xr = clamp(c[0] / 4, 0, 1);
+    return -6.7e-6 * Math.pow(xr, 2) * (1 - 0.5 * c[2]);
+  }}
+};
+
+const GROUPS = [
+  { name: 'surface_1', tag: 1, dim: 2, where: 'x = 0', role: 'Dirichlet #1 · fixed', cells: 112, axis: 'x', val: 0, hidden: false },
+  { name: 'surface_2', tag: 2, dim: 2, where: 'x = 4', role: 'Surface Traction #1', cells: 112, axis: 'x', val: 4, hidden: true },
+  { name: 'surface_3', tag: 3, dim: 2, where: 'y = 0', role: 'Free boundary', cells: 112, axis: 'y', val: 0, hidden: false },
+  { name: 'surface_4', tag: 4, dim: 2, where: 'y = 1', role: 'Free boundary', cells: 112, axis: 'y', val: 1, hidden: true },
+  { name: 'surface_5', tag: 5, dim: 2, where: 'z = 0', role: 'Free boundary', cells: 112, axis: 'z', val: 0, hidden: true },
+  { name: 'surface_6', tag: 6, dim: 2, where: 'z = 0.5', role: 'Free boundary', cells: 112, axis: 'z', val: 0.5, hidden: false }
+];
+
+const REPORT = {
+  n_nodes: 385,
+  n_elements: 1200,
+  n_total_dof: 1155,
+  n_free_dof: 1110,
+  relative_residual: 3.82e-15,
+  equilibrium_rel_error: 5.4e-16,
+  max_displacement_norm: 1.482e-4,
+  reaction_sum: [-2.0e6, 0, 0]
+};
+
+const MAX_DISP = 1.482e-4;
+
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function fmtNum(v, digits = 3) {
+  if (!Number.isFinite(v)) return '—';
+  if (v === 0) return '0';
+  const a = Math.abs(v);
+  if (a >= 1e5 || a < 1e-3) return v.toExponential(digits).replace('e+', 'e');
+  return Number(v.toPrecision(digits + 1)).toString();
+}
+function fieldFor(name) { return FIELDS[name] || FIELDS['Nodal von Mises']; }
+
+function coordKey(c) { return c.map(v => v.toFixed(4)).join(','); }
+
+function displacement(c) {
+  const xr = clamp(c[0] / 4, 0, 1);
+  return [
+    1.482e-4 * Math.pow(xr, 1.8),
+    -1.56e-5 * Math.pow(xr, 2) - 2.0e-6 * Math.sin(Math.PI * xr) * c[2],
+    -6.7e-6 * Math.pow(xr, 2) * (1 - 0.5 * c[2])
+  ];
+}
+function displacementMag(c) {
+  const u = displacement(c);
+  return Math.hypot(u[0], u[1], u[2]);
+}
+
+const PROJECTION = {
+  origin: [206, 322],
+  ex: [70, 17],
+  ey: [-52, -25],
+  ez: [0, -236]
+};
+function project(c) {
+  const [x, y, z] = c;
+  return [
+    PROJECTION.origin[0] + x * PROJECTION.ex[0] + y * PROJECTION.ey[0] + z * PROJECTION.ez[0],
+    PROJECTION.origin[1] + x * PROJECTION.ex[1] + y * PROJECTION.ey[1] + z * PROJECTION.ez[1]
+  ];
+}
+
+// Build deterministic surface mesh nodes/triangles once.
+const MESH = buildVisibleMesh();
+
+function buildVisibleMesh() {
+  const nodes = new Map();
+  const addNode = (coord) => {
+    const key = coordKey(coord);
+    if (!nodes.has(key)) nodes.set(key, { id: nodes.size, coord });
+    return nodes.get(key);
+  };
+  const faces = [
+    { group: 'surface_6', origin: [0, 0, 0.5], u: [4, 0, 0], v: [0, 1, 0], nu: 8, nv: 3 },
+    { group: 'surface_3', origin: [0, 0, 0], u: [4, 0, 0], v: [0, 0, 0.5], nu: 8, nv: 2 },
+    { group: 'surface_1', origin: [0, 0, 0], u: [0, 1, 0], v: [0, 0, 0.5], nu: 3, nv: 2 }
+  ];
+  const triangles = [];
+  for (const f of faces) {
+    const grid = [];
+    for (let i = 0; i <= f.nu; i++) {
+      grid[i] = [];
+      for (let j = 0; j <= f.nv; j++) {
+        const coord = [
+          f.origin[0] + f.u[0] * (i / f.nu) + f.v[0] * (j / f.nv),
+          f.origin[1] + f.u[1] * (i / f.nu) + f.v[1] * (j / f.nv),
+          f.origin[2] + f.u[2] * (i / f.nu) + f.v[2] * (j / f.nv)
+        ];
+        grid[i][j] = addNode(coord);
+      }
+    }
+    for (let i = 0; i < f.nu; i++) {
+      for (let j = 0; j < f.nv; j++) {
+        const a = grid[i][j], b = grid[i + 1][j], c = grid[i + 1][j + 1], d = grid[i][j + 1];
+        triangles.push({ group: f.group, nodes: [a, b, c] });
+        triangles.push({ group: f.group, nodes: [a, c, d] });
+      }
+    }
+  }
+  return { nodes: Array.from(nodes.values()), triangles };
+}
+
+function visibleGroupPolygons() {
+  return [
+    { group: 'surface_6', pts: [[0, 0, 0.5], [4, 0, 0.5], [4, 1, 0.5], [0, 1, 0.5]] },
+    { group: 'surface_3', pts: [[0, 0, 0], [4, 0, 0], [4, 0, 0.5], [0, 0, 0.5]] },
+    { group: 'surface_1', pts: [[0, 0, 0], [0, 1, 0], [0, 1, 0.5], [0, 0, 0.5]] }
+  ];
+}
+function hiddenGroupPolygons() {
+  return {
+    surface_2: [[4, 0, 0], [4, 1, 0], [4, 1, 0.5], [4, 0, 0.5]],
+    surface_4: [[0, 1, 0], [4, 1, 0], [4, 1, 0.5], [0, 1, 0.5]],
+    surface_5: [[0, 0, 0], [4, 0, 0], [4, 1, 0], [0, 1, 0]]
+  };
+}
+
+// ---- state ---------------------------------------------------------------
+function readInitialVariant() {
+  const q = new URLSearchParams(location.search).get('variant') || (location.hash.match(/variant=([ABCabc])/) || [])[1] || 'A';
+  return ['A', 'B', 'C'].includes(q.toUpperCase()) ? q.toUpperCase() : 'A';
+}
+function nowLabel() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+let state = {
+  variant: readInitialVariant(),
+  selection: { kind: 'results' },
+  inspectorOpen: false,
+  drawerOpen: false,
+  dockTab: 'results',
+  material: { E: 200e9, nu: 0.3, kind: 'ThreeDimensional' },
+  dirichlet: { name: 'Dirichlet #1', group: 'surface_1', components: [0, 1, 2], value: 0 },
+  traction: { name: 'Surface Traction #1', group: 'surface_2', traction: [1e6, 0, 0] },
+  bodyForce: [0, 0, 0],
+  result: {
+    status: 'solved',
+    field: 'Nodal von Mises',
+    deformed: true,
+    scaleMode: 'auto',
+    customScale: 2000,
+    manualMin: null,
+    manualMax: null
+  },
+  diagnostics: [
+    { time: nowLabel(), level: 'info', text: 'Check Model: validation passed (0 errors, 0 warnings)' },
+    { time: nowLabel(), level: 'info', text: 'Solve completed: 1200 elements, residual 3.82e-15, max |u| 1.482e-4 m' }
+  ]
+};
+
+function selectedGroupName() {
+  if (state.selection.kind === 'group') return state.selection.name;
+  return null;
+}
+function selectedNode() {
+  if (state.selection.kind !== 'node') return null;
+  return MESH.nodes[Number(state.selection.id)] || null;
+}
+function findGroup(name) { return GROUPS.find(g => g.name === name); }
+
+function addDiag(level, text) {
+  state.diagnostics.unshift({ time: nowLabel(), level, text });
+  state.diagnostics = state.diagnostics.slice(0, 24);
+}
+
+function validateModel() {
+  const issues = [];
+  const { E, nu, kind } = state.material;
+  if (!Number.isFinite(E) || E <= 0) issues.push({ level: 'error', text: 'Material: Youngs modulus E must be finite and > 0.' });
+  if (!Number.isFinite(nu) || nu <= -1 || nu >= 0.5) issues.push({ level: 'error', text: 'Material: Poisson ratio must satisfy -1 < nu < 0.5.' });
+  if (kind !== 'ThreeDimensional') issues.push({ level: 'error', text: 'Material: kind must be ThreeDimensional for this 3D mesh.' });
+  if (!state.dirichlet.components.length) issues.push({ level: 'error', text: 'Dirichlet #1: select at least one component.' });
+  if (!state.dirichlet.group || !findGroup(state.dirichlet.group)) issues.push({ level: 'error', text: 'Dirichlet #1: group is missing.' });
+  if (!state.traction.group || !findGroup(state.traction.group)) issues.push({ level: 'error', text: 'Surface Traction #1: group is missing.' });
+  if (state.traction.traction.some(v => !Number.isFinite(v))) issues.push({ level: 'error', text: 'Surface Traction #1: traction vector must be finite.' });
+  if (state.bodyForce.some(v => !Number.isFinite(v))) issues.push({ level: 'error', text: 'Body Force: vector must be finite.' });
+  return issues;
+}
+
+function markModelChanged() {
+  if (state.result.status === 'solved') {
+    state.result.status = 'stale';
+    addDiag('info', 'Model changed — AnalysisResult cleared; run Solve again.');
+  }
+}
+
+function runCheck() {
+  const issues = validateModel();
+  if (issues.length) {
+    for (const issue of issues) addDiag(issue.level || 'error', `Check Model: ${issue.text}`);
+  } else {
+    addDiag('info', 'Check Model: validation passed (0 errors, 0 warnings)');
+  }
+  renderApp();
+}
+
+function runSolve() {
+  const issues = validateModel();
+  if (issues.length) {
+    for (const issue of issues) addDiag(issue.level || 'error', `Solve blocked: ${issue.text}`);
+    renderApp();
+    return;
+  }
+  state.result.status = 'solving';
+  addDiag('info', 'Solve started: 1200 elements, 385 nodes…');
+  renderApp();
+  setTimeout(() => {
+    state.result.status = 'solved';
+    addDiag('info', 'Solve completed: 1200 elements, residual 3.82e-15, max |u| 1.482e-4 m');
+    renderApp();
+  }, 320);
+}
+
+function selectKind(kind) {
+  state.selection = { kind };
+  if (state.variant === 'B' && ['mesh', 'material', 'bc', 'loads', 'body', 'analysis', 'results'].includes(kind)) {
+    state.inspectorOpen = true;
+  }
+  if (state.variant === 'C') {
+    state.dockTab = kind === 'results' ? 'results' : 'properties';
+  }
+  renderApp();
+}
+function selectGroup(name) {
+  state.selection = { kind: 'group', name };
+  if (state.variant === 'B') state.inspectorOpen = true;
+  if (state.variant === 'C') state.dockTab = 'properties';
+  renderApp();
+}
+function selectNode(id) {
+  state.selection = { kind: 'node', id };
+  if (state.variant === 'B') state.inspectorOpen = false; // probe renders as viewport overlay in B
+  if (state.variant === 'C') state.dockTab = 'properties';
+  renderApp();
+}
+
+function setVariant(key) {
+  if (!['A', 'B', 'C'].includes(key)) return;
+  state.variant = key;
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('variant', key);
+    history.replaceState(null, '', url.toString());
+  } catch (_) {
+    // file:// in some browsers rejects replaceState; hash fallback keeps reload-stable.
+    try { location.hash = `variant=${key}`; } catch (_) {}
+  }
+  renderApp();
+}
+function cycleVariant(delta) {
+  const idx = VARIANTS.findIndex(v => v.key === state.variant);
+  const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+  setVariant(next.key);
+}
+
+// ---- colors / result helpers --------------------------------------------
+function scalarStats(fieldName) {
+  const f = fieldFor(fieldName);
+  let min = Infinity, max = -Infinity, minNode = null, maxNode = null;
+  for (const node of MESH.nodes) {
+    const v = f.compute(node.coord);
+    if (v < min) { min = v; minNode = node; }
+    if (v > max) { max = v; maxNode = node; }
+  }
+  return { min, max, minNode, maxNode, unit: f.unit };
+}
+function effectiveRange() {
+  const stats = scalarStats(state.result.field);
+  const auto = { min: stats.min, max: stats.max, unit: stats.unit, stats };
+  if (Number.isFinite(state.result.manualMin) && Number.isFinite(state.result.manualMax) && state.result.manualMin < state.result.manualMax) {
+    return { min: state.result.manualMin, max: state.result.manualMax, unit: stats.unit, stats, manual: true };
+  }
+  return auto;
+}
+function colorForNormalized(t) {
+  const p = clamp(t, 0, 1);
+  return `hsl(${240 * (1 - p)} 82% 56%)`;
+}
+function colorForValue(v, range) {
+  const span = range.max - range.min;
+  const t = span <= 1e-15 ? 0.5 : (v - range.min) / span;
+  return colorForNormalized(t);
+}
+function scaleInfo() {
+  if (state.result.scaleMode === 'true') return { value: 1, label: 'True · ×1.0' };
+  if (state.result.scaleMode === 'custom') {
+    const v = Number.isFinite(state.result.customScale) && state.result.customScale > 0 ? state.result.customScale : 1;
+    return { value: v, label: `Custom · ×${fmtNum(v, 3)}` };
+  }
+  const val = 0.42 / MAX_DISP;
+  return { value: val, label: `Auto · ×${fmtNum(val, 3)}` };
+}
+function deformedCoord(c, scale) {
+  if (!state.result.deformed || state.result.status !== 'solved') return c;
+  const u = displacement(c);
+  return [c[0] + scale * u[0], c[1] + scale * u[1], c[2] + scale * u[2]];
+}
+function nodeProbeData(node) {
+  const c = node.coord;
+  const u = displacement(c);
+  const vm = FIELDS['Nodal von Mises'].compute(c);
+  const mag = Math.hypot(u[0], u[1], u[2]);
+  const clamped = Math.abs(c[0]) < 1e-6;
+  return {
+    id: node.id, coord: c, u, mag, vm,
+    reaction: clamped ? [-2.0e6 / 25, 0, 0] : [0, 0, 0],
+    fieldValue: fieldFor(state.result.field).compute(c)
+  };
+}
+
+// ---- shared HTML fragments ----------------------------------------------
+function chipForStatus() {
+  const s = state.result.status;
+  if (s === 'solved') return '<span class="chip ok">● Solved</span>';
+  if (s === 'solving') return '<span class="chip running">◌ Solving…</span>';
+  if (s === 'stale') return '<span class="chip stale">◌ Needs re-solve</span>';
+  return '<span class="chip neutral">○ Not solved</span>';
+}
+
+function renderTree(compact = false) {
+  const sel = state.selection;
+  const active = (kind) => sel.kind === kind ? ' active' : '';
+  const activeGroup = (name) => sel.kind === 'group' && sel.name === name ? ' active selected-group' : '';
+  const groupRows = GROUPS.map(g => `
+    <button class="tree-row group-row${activeGroup(g.name)}" data-action="select-group" data-group="${g.name}" title="${g.where} · ${g.role}">
+      <span class="t-main"><span class="swatch"></span>${g.name}</span>
+      <span class="t-meta">${g.where}</span>
+    </button>`).join('');
+  return `
+  <div class="tree" aria-label="Model tree">
+    <div class="tree-section">
+      <div class="tree-heading"><span><span class="dot"></span>Model</span><span class="t-meta">read-only mesh</span></div>
+      <button class="tree-row${active('mesh')}" data-action="select-kind" data-kind="mesh"><span class="t-main">Mesh</span><span class="t-meta">3D · Tet4</span></button>
+      <button class="tree-row${active('material')}" data-action="select-kind" data-kind="material"><span class="t-main">Material</span><span class="t-meta">E 200 GPa</span></button>
+      <button class="tree-row${active('bc')}" data-action="select-kind" data-kind="bc"><span class="t-main">Boundary Conditions</span><span class="t-meta">1</span></button>
+      <button class="tree-row group-row${active('bc') ? ' active' : ''}" data-action="select-kind" data-kind="bc"><span class="t-main">Dirichlet #1 · ${state.dirichlet.group}</span><span class="t-meta">fixed</span></button>
+      <button class="tree-row${active('loads') || active('body') ? ' active' : ''}" data-action="select-kind" data-kind="loads"><span class="t-main">Loads</span><span class="t-meta">1 + body</span></button>
+      <button class="tree-row group-row${active('loads') ? ' active' : ''}" data-action="select-kind" data-kind="loads"><span class="t-main">Surface Traction #1 · ${state.traction.group}</span><span class="t-meta">[1e6, 0, 0]</span></button>
+      <button class="tree-row group-row${active('body') ? ' active' : ''}" data-action="select-kind" data-kind="body"><span class="t-main">Body Force</span><span class="t-meta">[0, 0, 0]</span></button>
+    </div>
+    <div class="tree-section">
+      <div class="tree-heading"><span><span class="dot"></span>Analysis</span>${chipForStatus()}</div>
+      <button class="tree-row${active('analysis')}" data-action="select-kind" data-kind="analysis"><span class="t-main">Analysis Case</span><span class="t-meta">cantilever_beam.case.json</span></button>
+      <div class="tree-actions">
+        <button class="btn small" data-action="check">Check Model</button>
+        <button class="btn small primary" data-action="solve" ${state.result.status === 'solving' ? 'disabled' : ''}>Solve</button>
+      </div>
+      ${state.result.status === 'stale' ? '<div class="tree-subtle badge-warn">Model changed — previous result cleared</div>' : ''}
+    </div>
+    <div class="tree-section">
+      <div class="tree-heading"><span><span class="dot"></span>Results</span>${state.result.status === 'solved' ? '<span class="t-meta">loaded</span>' : '<span class="t-meta">—</span>'}</div>
+      <button class="tree-row${active('results')}" data-action="select-kind" data-kind="results"><span class="t-main">${state.result.field}</span><span class="t-meta">${state.result.status === 'solved' ? fmtNum(state.result.field === 'Nodal von Mises' ? scalarStats(state.result.field).max : scalarStats(state.result.field).max, 3) + ' ' + fieldFor(state.result.field).unit : 'no result'}</span></button>
+    </div>
+    <div class="tree-section">
+      <div class="tree-heading"><span><span class="dot"></span>Physical Groups</span><span class="t-meta">dim 2</span></div>
+      ${groupRows}
+    </div>
+  </div>`;
+}
+
+function renderViewportMarkup() {
+  const range = effectiveRange();
+  const scale = scaleInfo();
+  const field = fieldFor(state.result.field);
+  const solved = state.result.status === 'solved';
+  const selectedGroup = selectedGroupName();
+  const selected = selectedNode();
+  const deformAll = (c) => project(deformedCoord(c, scale.value));
+
+  const facePolys = visibleGroupPolygons().map(face => {
+    const pts = face.pts.map(p => project(p).map(v => v.toFixed(1)).join(',')).join(' ');
+    return `<polygon points="${pts}" fill="transparent" data-action="select-group" data-group="${face.group}" style="cursor:pointer"></polygon>`;
+  }).join('');
+
+  const tris = solved ? MESH.triangles.map(tri => {
+    const pts = tri.nodes.map(n => deformAll(n.coord)).map(p => p.map(v => v.toFixed(1)).join(',')).join(' ');
+    const avg = tri.nodes.reduce((sum, n) => sum + field.compute(n.coord), 0) / tri.nodes.length;
+    const fill = colorForValue(avg, range);
+    return `<polygon class="mesh-tri" points="${pts}" fill="${fill}" fill-opacity=".92" stroke="rgba(8,15,28,.42)" stroke-width=".55"></polygon>`;
+  }).join('') : MESH.triangles.map(tri => {
+    const pts = tri.nodes.map(n => project(n.coord)).map(p => p.map(v => v.toFixed(1)).join(',')).join(' ');
+    return `<polygon class="mesh-tri" points="${pts}" fill="#1e293b" fill-opacity=".55" stroke="rgba(148,163,184,.35)" stroke-width=".6"></polygon>`;
+  }).join('');
+
+  const hiddenOutlines = Object.entries(hiddenGroupPolygons()).map(([group, pts]) => {
+    const pp = pts.map(p => project(p).map(v => v.toFixed(1)).join(',')).join(' ');
+    const isSel = selectedGroup === group;
+    return `<polygon points="${pp}" fill="${isSel ? 'rgba(251,191,36,.12)' : 'none'}" stroke="${isSel ? '#fbbf24' : 'rgba(148,163,184,.28)'}" stroke-width="${isSel ? 2.2 : .9}" stroke-dasharray="${isSel ? '6 4' : '3 4'}"></polygon>`;
+  }).join('');
+
+  const highlightPolys = visibleGroupPolygons().map(face => {
+    const pts = face.pts.map(p => project(p).map(v => v.toFixed(1)).join(',')).join(' ');
+    const isSel = selectedGroup === face.group;
+    return `<polygon points="${pts}" fill="${isSel ? 'rgba(251,191,36,.12)' : 'none'}" stroke="${isSel ? '#fbbf24' : 'rgba(226,232,240,.36)'}" stroke-width="${isSel ? 2.4 : 1}" style="pointer-events:none"></polygon>`;
+  }).join('');
+
+  const nodes = MESH.nodes.map(node => {
+    const p = project(deformedCoord(node.coord, scale.value));
+    const isSel = selected && selected.id === node.id;
+    return `<circle class="node-dot" cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${isSel ? 5.2 : 2.4}" fill="${isSel ? '#fbbf24' : 'rgba(241,245,249,.78)'}" stroke="${isSel ? '#78350f' : 'rgba(15,23,42,.8)'}" stroke-width="${isSel ? 1.5 : 1}" data-action="select-node" data-node="${node.id}"><title>Node #${node.id} · (${node.coord.map(v => v.toFixed(2)).join(', ')}) m</title></circle>`;
+  }).join('');
+
+  const statusOverlay = state.result.status === 'stale' || state.result.status === 'idle'
+    ? `<div class="stale-overlay"><div class="stale-dialog"><strong>Results cleared</strong><p>Model input changed. Run Check / Solve to generate a new AnalysisResult.</p><button class="btn primary" data-action="solve">Solve</button></div></div>`
+    : state.result.status === 'solving'
+      ? `<div class="stale-overlay"><div class="stale-dialog"><strong>Solving…</strong><p>Validating and running LinearStaticAnalysis. UI stays responsive.</p></div></div>`
+      : '';
+
+  return `
+  <div class="viewport-wrap">
+    <svg class="viewport-svg" viewBox="0 0 640 460" preserveAspectRatio="xMidYMid meet" role="img" aria-label="3D mesh viewport">
+      <g class="floor-lines" opacity=".25">
+        <line x1="40" y1="392" x2="600" y2="392" stroke="#64748b" stroke-width=".7" />
+      </g>
+      ${facePolys}
+      ${tris}
+      ${hiddenOutlines}
+      ${highlightPolys}
+      ${nodes}
+    </svg>
+    ${statusOverlay}
+    ${solved ? renderLegendOverlay(range, scale) : ''}
+    ${state.variant === 'B' && selected ? renderNodeProbeCard(selected) : ''}
+  </div>`;
+}
+
+function renderLegendOverlay(range, scale) {
+  const stats = range.stats;
+  const fieldName = state.result.field;
+  const unit = range.unit;
+  const gradient = `linear-gradient(90deg, ${[0, .15, .3, .45, .6, .75, .9, 1].map(t => `${colorForNormalized(t)} ${Math.round(t * 100)}%`).join(', ')})`;
+  return `
+  <div class="vp-overlay-card legend-card" aria-label="Color legend">
+    <div class="legend-title"><span>${fieldName}</span><span>${scale.label}</span></div>
+    <div class="legend-gradient" style="background:${gradient}"></div>
+    <div class="legend-ends"><span>${fmtNum(range.min, 3)} ${unit}</span><span>${fmtNum(range.max, 3)} ${unit}</span></div>
+    <div class="legend-extrema">
+      <button data-action="select-group" data-group="surface_1" title="Locate clamp face">Clamp · surface_1</button>
+      <button data-action="select-group" data-group="surface_2" title="Locate load face">Load · surface_2</button>
+    </div>
+    <div class="legend-extrema">
+      <button data-action="select-node" data-node="${stats.minNode.id}" title="Select min node">Min · node #${stats.minNode.id}</button>
+      <button data-action="select-node" data-node="${stats.maxNode.id}" title="Select max node">Max · node #${stats.maxNode.id}</button>
+    </div>
+  </div>`;
+}
+
+function renderNodeProbeCard(node) {
+  const d = nodeProbeData(node);
+  return `
+  <div class="vp-overlay-card probe-card" aria-label="Node probe">
+    <h4>Node probe · #${d.id} (0-based)</h4>
+    <div class="probe-grid">
+      <dt>Coord (m)</dt><dd>(${d.coord.map(v => fmtNum(v, 3)).join(', ')})</dd>
+      <dt>u (m)</dt><dd>(${d.u.map(v => fmtNum(v, 3)).join(', ')})</dd>
+      <dt>|u| (m)</dt><dd>${fmtNum(d.mag, 3)}</dd>
+      <dt>vMises (Pa)</dt><dd>${fmtNum(d.vm, 3)}</dd>
+      <dt>Reaction (N)</dt><dd>(${d.reaction.map(v => fmtNum(v, 3)).join(', ')})</dd>
+    </div>
+  </div>`;
+}
+
+function renderResultsPanel() {
+  const field = state.result.field;
+  const range = effectiveRange();
+  const stats = range.stats;
+  const scale = scaleInfo();
+  const gradient = `linear-gradient(90deg, ${[0, .15, .3, .45, .6, .75, .9, 1].map(t => `${colorForNormalized(t)} ${Math.round(t * 100)}%`).join(', ')})`;
+  const solved = state.result.status === 'solved';
+  const fieldOptions = Object.keys(FIELDS).map(f => `<option value="${f}" ${f === field ? 'selected' : ''}>${f}</option>`).join('');
+  return `
+  <div class="section-pad results-stack">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <strong style="font-size:12.5px">Results</strong>
+      ${chipForStatus()}
+    </div>
+    ${solved ? '' : '<div class="help" style="color:var(--warn)">结果已失效，Solve 后可用；当前只显示网格。</div>'}
+    <div class="control-grid">
+      <div class="full">
+        <label class="control-label" for="field-select">Scalar field</label>
+        <select id="field-select" data-change="field">${fieldOptions}</select>
+      </div>
+      <div class="full">
+        <span class="control-label">Geometry</span>
+        <div class="toggle-row">
+          <button class="btn small ${state.result.deformed ? 'active' : ''}" data-action="deformed" data-value="1">Deformed</button>
+          <button class="btn small ${!state.result.deformed ? 'active' : ''}" data-action="deformed" data-value="0">Undeformed</button>
+        </div>
+      </div>
+      <div>
+        <label class="control-label" for="scale-select">Deformation scale</label>
+        <select id="scale-select" data-change="scaleMode">
+          <option value="auto" ${state.result.scaleMode === 'auto' ? 'selected' : ''}>Auto</option>
+          <option value="true" ${state.result.scaleMode === 'true' ? 'selected' : ''}>True (1.0)</option>
+          <option value="custom" ${state.result.scaleMode === 'custom' ? 'selected' : ''}>Custom</option>
+        </select>
+      </div>
+      <div>
+        <label class="control-label">Effective</label>
+        <div class="mono" style="padding:5px 0;color:#334155">${scale.label}</div>
+      </div>
+      ${state.result.scaleMode === 'custom' ? `
+      <div class="full">
+        <label class="control-label" for="custom-scale">Custom multiplier</label>
+        <input id="custom-scale" type="number" min="0" step="100" data-change="customScale" value="${state.result.customScale}">
+      </div>` : ''}
+      <div>
+        <label class="control-label" for="range-min">Range min (${range.unit})</label>
+        <input id="range-min" type="number" step="any" data-change="rangeMin" value="${fmtNum(range.min, 3)}">
+      </div>
+      <div>
+        <label class="control-label" for="range-max">Range max (${range.unit})</label>
+        <input id="range-max" type="number" step="any" data-change="rangeMax" value="${fmtNum(range.max, 3)}">
+      </div>
+      <div class="full" style="display:flex;gap:6px;align-items:center">
+        <button class="btn small" data-action="auto-range">Reset auto range</button>
+        ${range.manual ? '<span class="chip stale">manual range</span>' : '<span class="chip neutral">auto range</span>'}
+      </div>
+    </div>
+    <div class="section-rule"></div>
+    <div>
+      <div class="legend-title"><span>${field}</span><span>${range.unit}</span></div>
+      <div class="legend-gradient" style="background:${gradient}"></div>
+      <div class="legend-ends"><span>${fmtNum(range.min, 3)}</span><span>${fmtNum(range.max, 3)}</span></div>
+      <div class="legend-extrema">
+        <button data-action="select-node" data-node="${stats.minNode.id}">Min · node #${stats.minNode.id}</button>
+        <button data-action="select-node" data-node="${stats.maxNode.id}">Max · node #${stats.maxNode.id}</button>
+      </div>
+    </div>
+    <div class="section-rule"></div>
+    <div>
+      <div class="panel-title" style="padding:0 0 6px;border:none;background:none">AnalysisReport</div>
+      <table class="report-table">
+        <tr><td>Nodes / elements</td><td>${REPORT.n_nodes} / ${REPORT.n_elements}</td></tr>
+        <tr><td>Free DOF</td><td>${REPORT.n_free_dof} / ${REPORT.n_total_dof}</td></tr>
+        <tr><td>Relative residual</td><td>${fmtNum(REPORT.relative_residual, 3)}</td></tr>
+        <tr><td>Equilibrium error</td><td>${fmtNum(REPORT.equilibrium_rel_error, 3)}</td></tr>
+        <tr><td>Max |u| (m)</td><td>${fmtNum(REPORT.max_displacement_norm, 4)}</td></tr>
+        <tr><td>Reaction sum (N)</td><td>[${REPORT.reaction_sum.map(v => fmtNum(v, 3)).join(', ')}]</td></tr>
+      </table>
+    </div>
+    <div class="help">SI units assumed: displacement m · von Mises Pa · reaction N.</div>
+  </div>`;
+}
+
+function renderCDockResults() {
+  const field = state.result.field;
+  const range = effectiveRange();
+  const stats = range.stats;
+  const scale = scaleInfo();
+  const gradient = `linear-gradient(90deg, ${[0, .15, .3, .45, .6, .75, .9, 1].map(t => `${colorForNormalized(t)} ${Math.round(t * 100)}%`).join(', ')})`;
+  const solved = state.result.status === 'solved';
+  const fieldOptions = Object.keys(FIELDS).map(f => `<option value="${f}" ${f === field ? 'selected' : ''}>${f}</option>`).join('');
+  return `
+  <div class="c-results-grid">
+    <div class="c-card">
+      <h4>Display · ${chipForStatus()}</h4>
+      <div class="control-grid">
+        <div class="full">
+          <label class="control-label" for="field-select">Scalar field</label>
+          <select id="field-select" data-change="field">${fieldOptions}</select>
+        </div>
+        <div class="full">
+          <span class="control-label">Geometry</span>
+          <div class="toggle-row">
+            <button class="btn small ${state.result.deformed ? 'active' : ''}" data-action="deformed" data-value="1">Deformed</button>
+            <button class="btn small ${!state.result.deformed ? 'active' : ''}" data-action="deformed" data-value="0">Undeformed</button>
+          </div>
+        </div>
+        <div>
+          <label class="control-label" for="scale-select">Scale</label>
+          <select id="scale-select" data-change="scaleMode">
+            <option value="auto" ${state.result.scaleMode === 'auto' ? 'selected' : ''}>Auto</option>
+            <option value="true" ${state.result.scaleMode === 'true' ? 'selected' : ''}>True (1.0)</option>
+            <option value="custom" ${state.result.scaleMode === 'custom' ? 'selected' : ''}>Custom</option>
+          </select>
+        </div>
+        <div>
+          <label class="control-label">Effective</label>
+          <div class="mono" style="padding:5px 0;color:#334155">${scale.label}</div>
+        </div>
+        ${state.result.scaleMode === 'custom' ? `<div class="full"><label class="control-label" for="custom-scale">Custom multiplier</label><input id="custom-scale" type="number" min="0" step="100" data-change="customScale" value="${state.result.customScale}"></div>` : ''}
+        <div>
+          <label class="control-label" for="range-min">Range min (${range.unit})</label>
+          <input id="range-min" type="number" step="any" data-change="rangeMin" value="${fmtNum(range.min, 3)}">
+        </div>
+        <div>
+          <label class="control-label" for="range-max">Range max (${range.unit})</label>
+          <input id="range-max" type="number" step="any" data-change="rangeMax" value="${fmtNum(range.max, 3)}">
+        </div>
+        <div class="full" style="display:flex;gap:6px;align-items:center">
+          <button class="btn small" data-action="auto-range">Reset auto range</button>
+          ${range.manual ? '<span class="chip stale">manual range</span>' : '<span class="chip neutral">auto range</span>'}
+        </div>
+      </div>
+    </div>
+    <div class="c-card">
+      <h4>Legend · ${field}</h4>
+      <div class="legend-title"><span>${field}</span><span>${range.unit}</span></div>
+      <div class="legend-gradient" style="background:${gradient}"></div>
+      <div class="legend-ends"><span>${fmtNum(range.min, 3)}</span><span>${fmtNum(range.max, 3)}</span></div>
+      <div class="legend-extrema">
+        <button data-action="select-node" data-node="${stats.minNode.id}">Min · node #${stats.minNode.id}</button>
+        <button data-action="select-node" data-node="${stats.maxNode.id}">Max · node #${stats.maxNode.id}</button>
+      </div>
+      <div class="help">SI units assumed: displacement m · von Mises Pa · reaction N.${solved ? '' : ' Results cleared — run Solve again.'}</div>
+    </div>
+    <div class="c-card">
+      <h4>AnalysisReport</h4>
+      <table class="report-table">
+        <tr><td>Nodes / elements</td><td>${REPORT.n_nodes} / ${REPORT.n_elements}</td></tr>
+        <tr><td>Free DOF</td><td>${REPORT.n_free_dof} / ${REPORT.n_total_dof}</td></tr>
+        <tr><td>Relative residual</td><td>${fmtNum(REPORT.relative_residual, 3)}</td></tr>
+        <tr><td>Equilibrium error</td><td>${fmtNum(REPORT.equilibrium_rel_error, 3)}</td></tr>
+        <tr><td>Max |u| (m)</td><td>${fmtNum(REPORT.max_displacement_norm, 4)}</td></tr>
+        <tr><td>Reaction sum (N)</td><td>[${REPORT.reaction_sum.map(v => fmtNum(v, 3)).join(', ')}]</td></tr>
+      </table>
+    </div>
+  </div>`;
+}
+
+function renderMaterialPanel() {
+  const m = state.material;
+  const eInvalid = !Number.isFinite(m.E) || m.E <= 0;
+  const nuInvalid = !Number.isFinite(m.nu) || m.nu <= -1 || m.nu >= 0.95;
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Material</div>
+    <div class="help">Single global isotropic linear-elastic material. 3D mesh drives ElasticityKind.</div>
+    <div class="field-row"><label for="mat-e">Youngs E</label><div><input id="mat-e" type="number" step="1e9" data-change="material-E" value="${Number.isFinite(m.E) ? m.E : ''}"><span class="unit">Pa</span>${eInvalid ? '<div class="error-text">E must be finite and &gt; 0</div>' : ''}</div></div>
+    <div class="field-row"><label for="mat-nu">Poisson ν</label><div><input id="mat-nu" type="number" step="0.01" data-change="material-nu" value="${Number.isFinite(m.nu) ? m.nu : ''}">${nuInvalid ? '<div class="error-text">ν must satisfy -1 &lt; ν &lt; 0.5</div>' : ''}</div></div>
+    <div class="field-row"><label for="mat-kind">Kind</label><select id="mat-kind" data-change="material-kind"><option ${m.kind === 'ThreeDimensional' ? 'selected' : ''}>ThreeDimensional</option></select></div>
+    <div class="help">E = ${Number.isFinite(m.E) ? (m.E / 1e9).toFixed(1) + ' GPa' : '—'} · ν = ${Number.isFinite(m.nu) ? m.nu : '—'}</div>
+  </div>`;
+}
+
+function renderBcPanel() {
+  const d = state.dirichlet;
+  const groupOptions = GROUPS.map(g => `<option value="${g.name}" ${g.name === d.group ? 'selected' : ''}>${g.name} · ${g.where}</option>`).join('');
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Boundary Conditions</div>
+    <div class="help">${d.name} · flat list item (not a named set).</div>
+    <div class="field-row"><label for="bc-group">Group</label><select id="bc-group" data-change="bc-group">${groupOptions}</select></div>
+    <div class="field-row"><label>Components</label><div class="chip-row">
+      ${[0, 1, 2].map((c, i) => `<label style="display:inline-flex;align-items:center;gap:4px;color:#334155"><input type="checkbox" data-change="bc-comp" value="${c}" ${d.components.includes(c) ? 'checked' : ''}> ${'xyz'[c]}</label>`).join('')}
+    </div></div>
+    <div class="field-row"><label for="bc-value">Value</label><div><input id="bc-value" type="number" step="any" data-change="bc-value" value="${d.value}"><span class="unit">m</span></div></div>
+    <div class="help">0-based nodes are picked in the viewport; current group nodes: 25 · fixed on ${d.group}.</div>
+  </div>`;
+}
+
+function renderLoadsPanel(kind) {
+  const t = state.traction;
+  const groupOptions = GROUPS.map(g => `<option value="${g.name}" ${g.name === t.group ? 'selected' : ''}>${g.name} · ${g.where}</option>`).join('');
+  if (kind === 'body') {
+    return `
+    <div class="section-pad">
+      <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Body Force</div>
+      <div class="help">Global body force vector applied to all domain elements.</div>
+      ${[0, 1, 2].map(i => `<div class="field-row"><label for="body-${i}">${'xyz'[i]} component</label><div><input id="body-${i}" type="number" step="1e5" data-change="body-${i}" value="${state.bodyForce[i]}"><span class="unit">N/m³</span></div></div>`).join('')}
+    </div>`;
+  }
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Loads</div>
+    <div class="help">${t.name} · flat list item; group must be a boundary physical group.</div>
+    <div class="field-row"><label for="tr-group">Group</label><select id="tr-group" data-change="traction-group">${groupOptions}</select></div>
+    ${[0, 1, 2].map(i => `<div class="field-row"><label for="tr-${i}">t<sub>${'xyz'[i]}</sub> (Pa)</label><div><input id="tr-${i}" type="number" step="1e5" data-change="traction-${i}" value="${t.traction[i]}"></div></div>`).join('')}
+  </div>`;
+}
+
+function renderMeshPanel() {
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Mesh</div>
+    <div class="help">Read-only snapshot. Replace via Import Mesh or Generate Mesh; references are not remapped automatically.</div>
+    <dl class="kv">
+      <dt>File</dt><dd>cantilever_beam.msh</dd>
+      <dt>Format</dt><dd>Gmsh 2.2 ASCII</dd>
+      <dt>Dimension</dt><dd>3D</dd>
+      <dt>Nodes / elements</dt><dd>385 / 1200 Tet4</dd>
+      <dt>Boundary groups</dt><dd>${GROUPS.length} named (surface_1 … surface_6)</dd>
+    </dl>
+    <div class="section-rule"></div>
+    <div class="help">Physical groups (dim 2) · click to select / highlight</div>
+    <div class="chip-row">
+      ${GROUPS.map(g => `<button class="btn small ${selectedGroupName() === g.name ? 'active' : ''}" data-action="select-group" data-group="${g.name}">${g.name}</button>`).join('')}
+    </div>
+  </div>`;
+}
+
+function renderGroupPanel(name) {
+  const g = findGroup(name);
+  if (!g) return '<div class="empty-note">Group not found.</div>';
+  const bound = (state.dirichlet.group === g.name ? `Dirichlet #1 (components ${state.dirichlet.components.map(c => 'xyz'[c]).join(', ')})` : '') || (state.traction.group === g.name ? 'Surface Traction #1' : 'none');
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Physical Group</div>
+    <div class="highlight-box"><strong>${g.name}</strong><div class="help" style="margin:4px 0 0">${g.where} · dimension ${g.dim} · tag ${g.tag}</div></div>
+    <dl class="kv">
+      <dt>Bound to</dt><dd>${bound}</dd>
+      <dt>Boundary cells</dt><dd>${g.cells} Tri3</dd>
+      <dt>Role</dt><dd>${g.role}</dd>
+    </dl>
+    <div class="help">选中物理组时视口高亮同组边界单元；隐藏面以虚线轮廓显示。</div>
+  </div>`;
+}
+
+function renderNodePanel(node) {
+  const d = nodeProbeData(node);
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Node Probe</div>
+    <div class="highlight-box"><strong>Node #${d.id}</strong> <span class="chip neutral">0-based</span></div>
+    <dl class="kv">
+      <dt>Coord (m)</dt><dd>(${d.coord.map(v => fmtNum(v, 3)).join(', ')})</dd>
+      <dt>u (m)</dt><dd>(${d.u.map(v => fmtNum(v, 3)).join(', ')})</dd>
+      <dt>|u| (m)</dt><dd>${fmtNum(d.mag, 3)}</dd>
+      <dt>vMises (Pa)</dt><dd>${fmtNum(d.vm, 3)}</dd>
+      <dt>Reaction (N)</dt><dd>(${d.reaction.map(v => fmtNum(v, 3)).join(', ')})</dd>
+      <dt>${state.result.field}</dt><dd>${fmtNum(d.fieldValue, 3)} ${fieldFor(state.result.field).unit}</dd>
+    </dl>
+    <div class="help">点击空白处或树节点清除/切换选择。自由节点反力为 0。</div>
+  </div>`;
+}
+
+function renderAnalysisPanel() {
+  return `
+  <div class="section-pad">
+    <div class="panel-title" style="padding:0 0 8px;border:none;background:none">Analysis</div>
+    <div class="highlight-box">
+      <strong>cantilever_beam.case.json</strong>
+      <div class="help" style="margin:4px 0 0">Single Analysis Case · Phase 1 linear elasticity</div>
+      <div class="chip-row" style="margin-top:7px">${chipForStatus()}<span class="chip neutral">1 Dirichlet · 1 Traction</span></div>
+    </div>
+    <div class="tree-actions" style="padding-left:0">
+      <button class="btn small" data-action="check">Check Model</button>
+      <button class="btn small primary" data-action="solve" ${state.result.status === 'solving' ? 'disabled' : ''}>Solve</button>
+    </div>
+    <div class="section-rule"></div>
+    <div class="help">Check validates the current CaseConfig; Solve runs the same validation, then a linear static solve in a background worker (prototype simulates the transition).</div>
+    ${state.result.status === 'solved' ? `<div class="section-rule"></div><table class="report-table"><tr><td>Elements / nodes</td><td>${REPORT.n_elements} / ${REPORT.n_nodes}</td></tr><tr><td>Free DOF</td><td>${REPORT.n_free_dof} / ${REPORT.n_total_dof}</td></tr><tr><td>Relative residual</td><td>${fmtNum(REPORT.relative_residual, 3)}</td></tr></table>` : ''}
+  </div>`;
+}
+
+function renderInspectorContent() {
+  const sel = state.selection;
+  if (sel.kind === 'material') return renderMaterialPanel();
+  if (sel.kind === 'bc') return renderBcPanel();
+  if (sel.kind === 'loads') return renderLoadsPanel('loads');
+  if (sel.kind === 'body') return renderLoadsPanel('body');
+  if (sel.kind === 'mesh') return renderMeshPanel();
+  if (sel.kind === 'group') return renderGroupPanel(sel.name);
+  if (sel.kind === 'node') { const n = selectedNode(); return n ? renderNodePanel(n) : '<div class="empty-note">Node not found.</div>'; }
+  if (sel.kind === 'analysis') return renderAnalysisPanel();
+  return renderResultsPanel();
+}
+
+function renderDiagnosticsPanel() {
+  if (!state.diagnostics.length) return '<div class="empty-note">No diagnostics yet.</div>';
+  return `<div class="diag-list">${state.diagnostics.map(d => `
+    <div class="diag-row ${d.level}">
+      <span class="diag-time">${d.time}</span>
+      <span class="diag-level ${d.level}">${d.level}</span>
+      <span class="diag-msg">${d.text}</span>
+    </div>`).join('')}</div>`;
+}
+
+function renderToolbar() {
+  return `
+    <span class="glyph" style="font-weight:800;color:#0f4c48;margin-right:4px">rust-fem</span>
+    <span class="file-name">cantilever_beam.case.json</span>
+    <button class="btn small" data-action="select-kind" data-kind="mesh">Import Mesh</button>
+    <button class="btn small" data-action="select-kind" data-kind="mesh">Generate Mesh</button>
+    <span class="spacer"></span>
+    <span class="t-meta" style="color:var(--muted)">Mesh read-only · 3D · 385 nodes / 1200 Tet4</span>
+    <button class="btn small" data-action="check">Check Model</button>
+    <button class="btn small primary" data-action="solve" ${state.result.status === 'solving' ? 'disabled' : ''}>Solve</button>`;
+}
+
+function renderMenuBar() {
+  return `
+    <span class="app-brand">rust-fem Pre/Post</span>
+    <span class="menu-item">File</span><span class="menu-item">Edit</span><span class="menu-item">View</span><span class="menu-item">Analysis</span><span class="menu-item">Help</span>
+    <span class="spacer"></span>
+    <span class="t-meta" style="color:var(--muted)">Analysis Case · prototype</span>`;
+}
+
+function VariantA() {
+  return `
+  <div class="variant-a">
+    <div class="a-menu">${renderMenuBar()}</div>
+    <div class="a-toolbar toolbar">${renderToolbar()}</div>
+    <aside class="a-tree" aria-label="Model tree panel">
+      <div class="panel-title"><span>Model</span><span class="t-meta">single tree</span></div>
+      ${renderTree()}
+    </aside>
+    <section class="a-viewport viewport-wrap-outer" aria-label="3D viewport">
+      ${renderViewportMarkup()}
+    </section>
+    <aside class="a-inspector" aria-label="Context inspector">
+      <div class="panel-title"><span>Inspector</span><span class="t-meta">${state.selection.kind}</span></div>
+      <div class="scroll">${renderInspectorContent()}</div>
+    </aside>
+    <section class="a-diagnostics" aria-label="Diagnostics">
+      <div class="panel-title"><span>Diagnostics / Log</span><span class="t-meta">${state.diagnostics.length} entries</span></div>
+      <div class="scroll">${renderDiagnosticsPanel()}</div>
+    </section>
+  </div>`;
+}
+
+function VariantB() {
+  const showSlideover = state.inspectorOpen;
+  const controls = `
+    <div class="vp-controls">
+      <label for="b-field">Field</label>
+      <select id="b-field" data-change="field">${Object.keys(FIELDS).map(f => `<option value="${f}" ${f === state.result.field ? 'selected' : ''}>${f}</option>`).join('')}</select>
+      <label>Geometry</label>
+      <button class="btn small ${state.result.deformed ? 'active' : ''}" data-action="deformed" data-value="1">Deformed</button>
+      <button class="btn small ${!state.result.deformed ? 'active' : ''}" data-action="deformed" data-value="0">Undeformed</button>
+      <label for="b-scale">Scale</label>
+      <select id="b-scale" data-change="scaleMode">
+        <option value="auto" ${state.result.scaleMode === 'auto' ? 'selected' : ''}>Auto</option>
+        <option value="true" ${state.result.scaleMode === 'true' ? 'selected' : ''}>True</option>
+        <option value="custom" ${state.result.scaleMode === 'custom' ? 'selected' : ''}>Custom</option>
+      </select>
+      ${state.result.scaleMode === 'custom' ? `<input type="number" min="0" step="100" data-change="customScale" value="${state.result.customScale}" aria-label="Custom scale">` : ''}
+      <button class="btn small" data-action="auto-range">Auto range</button>
+    </div>`;
+  const latest = state.diagnostics[0];
+  return `
+  <div class="variant-b">
+    <header class="b-topbar">
+      <span class="app-brand">rust-fem</span>
+      <span class="file-name">cantilever_beam.case.json</span>
+      <span class="chip ${state.result.status === 'solved' ? 'ok' : state.result.status === 'stale' ? 'stale' : 'running'}">${state.result.status === 'solved' ? 'Solved' : state.result.status === 'stale' ? 'Needs re-solve' : 'Solving…'}</span>
+      <span class="spacer"></span>
+      <button class="btn small" data-action="check">Check</button>
+      <button class="btn small primary" data-action="solve" ${state.result.status === 'solving' ? 'disabled' : ''}>Solve</button>
+      <button class="btn small ${state.inspectorOpen ? 'active' : ''}" data-action="toggle-inspector">Inspector</button>
+      <button class="btn small" data-action="select-kind" data-kind="results">Results</button>
+    </header>
+    <div class="b-stage">
+      <aside class="b-outline" aria-label="Compact outline">
+        <div class="panel-title"><span>Outline</span><span class="t-meta">single tree</span></div>
+        ${renderTree(true)}
+      </aside>
+      <section class="b-viewport viewport-wrap" aria-label="3D viewport">
+        ${renderViewportMarkup()}
+        <div class="viewport-chrome">
+          <span class="vp-pill">Viewport · 3D · Tet4 mesh <span class="sep"></span> ${state.result.field}</span>
+          ${controls}
+        </div>
+        ${state.result.status === 'solved' ? '' : `<div class="help" style="position:absolute;left:50%;top:58px;transform:translateX(-50%);z-index:5;background:rgba(8,15,28,.85);padding:5px 9px;border-radius:4px;color:#fde68a">Results cleared — click Solve to refresh.</div>`}
+        <div class="vp-hint">Click a face to select a physical group · click a node to probe <span class="kbd">←</span> / <span class="kbd">→</span> switch variants</div>
+      </section>
+      ${showSlideover ? `
+      <aside class="b-slideover" aria-label="Slide-over inspector">
+        <div class="panel-title"><span>Inspector · ${state.selection.kind}</span><button class="btn small ghost" data-action="toggle-inspector">Close ✕</button></div>
+        <div class="scroll">${renderInspectorContent()}</div>
+      </aside>` : ''}
+    </div>
+    <footer class="b-statusbar">
+      ${chipForStatus()}
+      <span class="diag-latest">${latest ? latest.text : 'No diagnostics'}</span>
+      <span class="spacer"></span>
+      <button class="btn small ghost" data-action="toggle-drawer">Log (${state.diagnostics.length}) ${state.drawerOpen ? '▾' : '▸'}</button>
+    </footer>
+    ${state.drawerOpen ? `
+    <div class="b-drawer" role="region" aria-label="Diagnostics drawer">
+      <div class="panel-title"><span>Diagnostics / Log</span><button class="btn small ghost" data-action="toggle-drawer">Close ✕</button></div>
+      <div class="scroll">${renderDiagnosticsPanel()}</div>
+    </div>` : ''}
+  </div>`;
+}
+
+function VariantC() {
+  const tab = state.dockTab;
+  const props = renderInspectorContent();
+  const diag = renderDiagnosticsPanel();
+  const dockBody = tab === 'results' ? renderCDockResults() : tab === 'diagnostics' ? diag : `
+    <div class="c-dock-columns">
+      <div>
+        <div class="c-card">
+          <h4>Selected item · ${state.selection.kind}</h4>
+          ${props}
+        </div>
+      </div>
+      <div>
+        <div class="c-card">
+          <h4>Boundary conditions / loads (flat lists)</h4>
+          <table class="c-table">
+            <thead><tr><th>Kind</th><th>Group</th><th>Value / vector</th></tr></thead>
+            <tbody>
+              <tr><td>Dirichlet #1</td><td class="mono">${state.dirichlet.group}</td><td class="mono">${state.dirichlet.components.map(c => 'xyz'[c]).join(', ')} = ${state.dirichlet.value}</td></tr>
+              <tr><td>Surface Traction #1</td><td class="mono">${state.traction.group}</td><td class="mono">[${state.traction.traction.join(', ')}]</td></tr>
+              <tr><td>Body Force</td><td>global</td><td class="mono">[${state.bodyForce.join(', ')}]</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="c-card" style="margin-top:10px">
+          <h4>Result cache</h4>
+          <div class="chip-row">${chipForStatus()}<span class="chip neutral">${state.result.field}</span><span class="chip neutral">${scaleInfo().label}</span></div>
+          <div class="help" style="margin-top:7px">模型输入变更后旧结果会被清除；点击 Results 标签查看场与色标控制。</div>
+        </div>
+      </div>
+    </div>`;
+  return `
+  <div class="variant-c">
+    <div class="c-menu">${renderMenuBar()}</div>
+    <div class="c-toolbar toolbar">${renderToolbar()}</div>
+    <div class="c-main">
+      <aside class="c-tree" aria-label="Model tree panel">
+        <div class="panel-title"><span>Model</span><span class="t-meta">single tree</span></div>
+        ${renderTree()}
+      </aside>
+      <section class="c-viewport viewport-wrap" aria-label="3D viewport">
+        ${renderViewportMarkup()}
+      </section>
+    </div>
+    <section class="c-dock" aria-label="Dock workspace">
+      <div class="c-tabs">
+        <button class="c-tab ${tab === 'properties' ? 'active' : ''}" data-action="dock-tab" data-tab="properties">Properties <span class="count">${state.selection.kind}</span></button>
+        <button class="c-tab ${tab === 'results' ? 'active' : ''}" data-action="dock-tab" data-tab="results">Results <span class="count">${state.result.status}</span></button>
+        <button class="c-tab ${tab === 'diagnostics' ? 'active' : ''}" data-action="dock-tab" data-tab="diagnostics">Diagnostics <span class="count">${state.diagnostics.length}</span></button>
+        <span style="flex:1"></span>
+        <span class="t-meta" style="color:var(--muted)">bottom dock · tabbed workspace</span>
+      </div>
+      <div class="c-dock-body">${dockBody}</div>
+    </section>
+  </div>`;
+}
+
+function PrototypeSwitcher() {
+  if (!PROTOTYPE_MODE) return '';
+  const current = VARIANTS.find(v => v.key === state.variant) || VARIANTS[0];
+  return `
+  <div class="prototype-switcher" role="navigation" aria-label="Prototype variant switcher">
+    <button class="sw-btn" data-action="prev-variant" aria-label="Previous variant">←</button>
+    <span class="sw-label">${current.key} · ${current.name}</span>
+    <button class="sw-btn" data-action="next-variant" aria-label="Next variant">→</button>
+    <span class="sw-hint">?variant=A/B/C · ${current.blurb}</span>
+  </div>`;
+}
+
+function renderApp() {
+  const variantHtml = state.variant === 'A' ? VariantA() : state.variant === 'B' ? VariantB() : VariantC();
+  document.getElementById('app').innerHTML = variantHtml + PrototypeSwitcher();
+}
+
+// ---- delegated events ----------------------------------------------------
+document.addEventListener('click', (e) => {
+  const target = e.target.closest('[data-action]');
+  if (!target) return;
+  const action = target.dataset.action;
+  if (action === 'prev-variant') { cycleVariant(-1); return; }
+  if (action === 'next-variant') { cycleVariant(1); return; }
+  if (action === 'select-kind') { selectKind(target.dataset.kind); return; }
+  if (action === 'select-group') { selectGroup(target.dataset.group); return; }
+  if (action === 'select-node') { selectNode(Number(target.dataset.node)); return; }
+  if (action === 'check') { runCheck(); return; }
+  if (action === 'solve') { runSolve(); return; }
+  if (action === 'deformed') { state.result.deformed = target.dataset.value === '1'; renderApp(); return; }
+  if (action === 'auto-range') { state.result.manualMin = null; state.result.manualMax = null; renderApp(); return; }
+  if (action === 'toggle-inspector') { state.inspectorOpen = !state.inspectorOpen; renderApp(); return; }
+  if (action === 'toggle-drawer') { state.drawerOpen = !state.drawerOpen; renderApp(); return; }
+  if (action === 'dock-tab') {
+    state.dockTab = target.dataset.tab;
+    if (state.dockTab === 'properties' && state.selection.kind === 'results') state.selection = { kind: 'material' };
+    if (state.dockTab === 'results') state.selection = { kind: 'results' };
+    renderApp();
+    return;
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target.closest('[data-change]');
+  if (!el) return;
+  const kind = el.dataset.change;
+  if (kind === 'bc-comp') {
+    state.dirichlet.components = Array.from(document.querySelectorAll('[data-change="bc-comp"]:checked')).map(x => Number(x.value)).sort();
+    markModelChanged();
+    renderApp();
+    return;
+  }
+  if (kind === 'material-E') {
+    const v = parseFloat(el.value);
+    state.material.E = Number.isFinite(v) ? v : NaN;
+    markModelChanged();
+    renderApp();
+    return;
+  }
+  if (kind === 'material-nu') {
+    const v = parseFloat(el.value);
+    state.material.nu = Number.isFinite(v) ? v : NaN;
+    markModelChanged();
+    renderApp();
+    return;
+  }
+  if (kind === 'material-kind') { state.material.kind = el.value; markModelChanged(); renderApp(); return; }
+  if (kind === 'bc-group') { state.dirichlet.group = el.value; markModelChanged(); renderApp(); return; }
+  if (kind === 'bc-value') { const v = parseFloat(el.value); state.dirichlet.value = Number.isFinite(v) ? v : NaN; markModelChanged(); renderApp(); return; }
+  if (kind === 'traction-group') { state.traction.group = el.value; markModelChanged(); renderApp(); return; }
+  if (kind.startsWith('traction-')) {
+    const i = Number(kind.split('-')[1]);
+    const v = parseFloat(el.value);
+    state.traction.traction[i] = Number.isFinite(v) ? v : NaN;
+    markModelChanged();
+    renderApp();
+    return;
+  }
+  if (kind.startsWith('body-')) {
+    const i = Number(kind.split('-')[1]);
+    const v = parseFloat(el.value);
+    state.bodyForce[i] = Number.isFinite(v) ? v : NaN;
+    markModelChanged();
+    renderApp();
+    return;
+  }
+  if (kind === 'field') { state.result.field = el.value; state.result.manualMin = null; state.result.manualMax = null; renderApp(); return; }
+  if (kind === 'scaleMode') { state.result.scaleMode = el.value; renderApp(); return; }
+  if (kind === 'customScale') { const v = parseFloat(el.value); state.result.customScale = Number.isFinite(v) && v > 0 ? v : state.result.customScale; renderApp(); return; }
+  if (kind === 'rangeMin') {
+    const v = parseFloat(el.value);
+    if (Number.isFinite(v)) state.result.manualMin = v;
+    renderApp();
+    return;
+  }
+  if (kind === 'rangeMax') {
+    const v = parseFloat(el.value);
+    if (Number.isFinite(v)) state.result.manualMax = v;
+    renderApp();
+    return;
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  if (e.key === 'ArrowLeft') cycleVariant(-1);
+  else cycleVariant(1);
+});
+
+renderApp();
+</script>
+</body>
+</html>
