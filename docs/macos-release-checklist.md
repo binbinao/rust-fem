@@ -84,7 +84,7 @@ ad-hoc 签名的应用在下载后会被 Gatekeeper 标记 quarantine，首次�
 - [x] 应用包内未包含 Gmsh；`otool -L` 仅系统框架/动态库（AppKit、Metal、Foundation 等）。
 - [x] `hdiutil verify` 显示 DMG checksum VALID；DMG 为 ad-hoc 签名且 `codesign --verify` 通过；只读挂载确认包含 `rust-fem Pre-Post.app`、`Applications -> /Applications` 链接与卷图标。
 - [x] 打包后的 `.app` 启动冒烟：`open -na dist/rust-fem Pre-Post.app` 成功启动，窗口标题 `rust-fem Pre/Post`；通过原生 Open 对话框打开 `examples/cantilever_q4/case.json`，显示 85 节点 / 64 domain elements、3D 视口网格、Mesh 面板物理组与 Material Inspector（200 GPa / 0.3 / PlaneStress）；点击工具栏 `Generate Mesh` 成功打开含 `MeshSizeMax` 与 IGES 提示的生成对话框。
-- [x] 基础材料编辑与校验、Check/Solve 等交互逻辑由 `cargo test --workspace` 的 egui_kittest 测试覆盖；打包 `.app` 上的材料字段自动化受 macOS canvas accessibility 限制未逐键录制（手工可用）。
+- [x] 基础材料编辑与校验、网格导入/生成等已实现交互由 `cargo test --workspace` 的 egui_kittest 测试覆盖；打包 `.app` 上材料字段逐键自动化受 macOS canvas accessibility 限制未录制（手工可用）。
 - [ ] Check Model/Solve、结果显示、节点探针、Gmsh 缺失提示在打包 `.app` 上的完整手工冒烟：v0.1.0 预览版尚未实现 Check/Solve/结果/节点探针 GUI 工作流（tickets 21–24 待完成），此部分门禁待功能落地后重新执行；Gmsh 缺失诊断暂由集成测试覆盖并确认应用包不含 Gmsh。
 
 ### 实际产物记录（v0.1.0）
