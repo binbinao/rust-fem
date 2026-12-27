@@ -12,6 +12,25 @@ fn parse_err(msg: impl Into<String>) -> FemError {
     FemError::GmshParse(msg.into())
 }
 
+fn unsupported_element_type_name(code: u32) -> &'static str {
+    match code {
+        6 => "Prism6 wedge: unsupported element type",
+        7 => "Pyramid5: unsupported element type",
+        8 => "Line3 second-order: unsupported element type",
+        9 => "Tri6 second-order: unsupported element type",
+        10 => "Quad9 second-order: unsupported element type",
+        11 => "Tet10 second-order: unsupported element type",
+        12 => "Hex27 second-order: unsupported element type",
+        13 => "Prism18 second-order: unsupported element type",
+        14 => "Pyramid14 second-order: unsupported element type",
+        16 => "Quad8 second-order: unsupported element type",
+        17 => "Hex20 second-order: unsupported element type",
+        18 => "Prism15 second-order: unsupported element type",
+        19 => "Pyramid13 second-order: unsupported element type",
+        _ => "unknown/unsupported element type",
+    }
+}
+
 fn next_nonempty<'a, I>(lines: &mut I) -> FemResult<&'a str>
 where
     I: Iterator<Item = &'a str>,
@@ -183,7 +202,8 @@ pub fn read_gmsh_22_str(text: &str) -> Result<Mesh, FemError> {
                         5 => CellType::Hex8,
                         other => {
                             return Err(parse_err(format!(
-                                "unsupported Gmsh element type {other} at element {elm_id}"
+                                "unsupported Gmsh element type {other} ({}) at element {elm_id}",
+                                unsupported_element_type_name(other)
                             )));
                         }
                     };

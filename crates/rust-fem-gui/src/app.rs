@@ -11,7 +11,10 @@ use rust_fem::io::{CaseConfig, MaterialSpec};
 use rust_fem::material::{ElasticityKind, LinearElastic};
 use rust_fem::mesh::Mesh;
 
-use crate::jobs::{JobEvent, JobOutput, JobRunner, Jobs, ThreadJobRunner};
+use crate::gmsh::{GmshConfig, GmshError};
+use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
+use crate::mesh_import::{self, ImportProgress, ImportedMesh};
+use crate::mesh_metrics::{self, MeshMetrics};
 use crate::project_io;
 use crate::viewport::{Highlight, Viewport, ViewportEvent};
 
@@ -227,6 +230,44 @@ struct PendingOpen {
     config: CaseConfig,
 }
 
+/// Overwrite confirmation for an imported Mesh whose file name already exists
+/// in the Analysis Case directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMeshOverwrite {
+    pub input: PathBuf,
+    pub target: PathBuf,
+    project_dir: PathBuf,
+}
+
+/// Non-blocking import progress shown while a background import job runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportState {
+    stage: String,
+    logs: Vec<String>,
+    cancelling: bool,
+}
+
+impl ImportState {
+    pub fn stage(&self) -> &str {
+        &self.stage
+    }
+
+    pub fn logs(&self) -> &[String] {
+        &self.logs
+    }
+
+    pub fn is_cancelling(&self) -> bool {
+        self.cancelling
+    }
+}
+
+struct PendingImport {
+    job_id: u64,
+    case_path: PathBuf,
+    input: PathBuf,
+    target: PathBuf,
+}
+
 pub struct AppState {
     pub(crate) project: Option<ProjectState>,
     pub(crate) selection: TreeSelection,
@@ -236,7 +277,11 @@ pub struct AppState {
     pub(crate) dirty_prompt: Option<PendingAction>,
     viewport: Viewport,
     jobs: Jobs,
+    gmsh_config: GmshConfig,
     pending_open: Option<PendingOpen>,
+    pending_import: Option<PendingImport>,
+    pending_mesh_overwrite: Option<PendingMeshOverwrite>,
+    import_state: Option<ImportState>,
     close_approved: bool,
     should_close: bool,
 }
@@ -249,10 +294,14 @@ impl Default for AppState {
 
 impl AppState {
     pub fn new() -> Self {
-        Self::with_job_runner(Box::new(ThreadJobRunner))
+        Self::with_job_runner_and_gmsh(Box::new(ThreadJobRunner), GmshConfig::from_env())
     }
 
     pub fn with_job_runner(runner: Box<dyn JobRunner>) -> Self {
+        Self::with_job_runner_and_gmsh(runner, GmshConfig::from_env())
+    }
+
+    pub fn with_job_runner_and_gmsh(runner: Box<dyn JobRunner>, gmsh_config: GmshConfig) -> Self {
         Self {
             project: None,
             selection: TreeSelection::Mesh,
@@ -262,7 +311,11 @@ impl AppState {
             dirty_prompt: None,
             viewport: Viewport::new(),
             jobs: Jobs::with_runner(runner),
+            gmsh_config,
             pending_open: None,
+            pending_import: None,
+            pending_mesh_overwrite: None,
+            import_state: None,
             close_approved: false,
             should_close: false,
         }
@@ -287,6 +340,25 @@ impl AppState {
 
     pub fn viewport_mut(&mut self) -> &mut Viewport {
         &mut self.viewport
+    }
+
+    pub(crate) fn mesh_metrics(&self) -> Option<MeshMetrics> {
+        self.project
+            .as_ref()
+            .and_then(|project| project.mesh.as_ref())
+            .map(mesh_metrics::mesh_metrics)
+    }
+
+    pub fn import_state(&self) -> Option<&ImportState> {
+        self.import_state.as_ref()
+    }
+
+    pub fn mesh_overwrite_prompt(&self) -> Option<&PendingMeshOverwrite> {
+        self.pending_mesh_overwrite.as_ref()
+    }
+
+    pub fn is_importing_mesh(&self) -> bool {
+        self.pending_import.is_some()
     }
 
     pub fn viewport_highlight(&self) -> Highlight {
@@ -392,8 +464,146 @@ impl AppState {
         if self.is_loading_mesh() {
             self.push_error(format!("Cannot {action} while a Mesh is loading"));
             true
+        } else if self.is_importing_mesh() {
+            self.push_error(format!(
+                "Cannot {action} while a Mesh import is in progress"
+            ));
+            true
         } else {
             false
+        }
+    }
+
+    /// Request importing a `.msh` file into the open Analysis Case directory.
+    ///
+    /// The current project and Mesh remain intact until the import job succeeds.
+    /// If the target file name already exists in the project directory (and is
+    /// not the same file as the input), an overwrite prompt is raised first.
+    pub fn request_import_mesh(&mut self, input: impl Into<PathBuf>) {
+        let input = input.into();
+        if self.is_loading_mesh() {
+            self.push_error("Cannot import a Mesh while a Mesh is loading");
+            return;
+        }
+        if self.is_importing_mesh() {
+            self.push_error("Cannot import a Mesh while a Mesh import is in progress");
+            return;
+        }
+        if self.project.is_none() {
+            self.push_error("Cannot import a Mesh: open or create an Analysis Case first");
+            return;
+        }
+        if !input.is_file() {
+            self.push_error(format!(
+                "{}",
+                GmshError::Io(format!(
+                    "Mesh file '{}' does not exist or is not a regular file",
+                    input.display()
+                ))
+            ));
+            return;
+        }
+        let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
+            self.push_error("Cannot import a Mesh: input path has no file name");
+            return;
+        };
+        let project_dir = self.project_dir();
+        let target = project_dir.join(&file_name);
+        if target.exists() && !mesh_import::same_file(&input, &target) {
+            self.pending_mesh_overwrite = Some(PendingMeshOverwrite {
+                input,
+                target,
+                project_dir,
+            });
+            return;
+        }
+        let allow_overwrite = target.exists();
+        self.start_import_mesh(input, project_dir, allow_overwrite);
+    }
+
+    /// Resolve the overwrite confirmation for `request_import_mesh`.
+    pub fn resolve_mesh_overwrite(&mut self, overwrite: bool) {
+        let Some(pending) = self.pending_mesh_overwrite.take() else {
+            return;
+        };
+        if !overwrite {
+            self.push_info(format!(
+                "Mesh import cancelled: '{}' already exists",
+                pending.target.display()
+            ));
+            return;
+        }
+        self.start_import_mesh(pending.input, pending.project_dir, true);
+    }
+
+    fn project_dir(&self) -> PathBuf {
+        self.project
+            .as_ref()
+            .and_then(|project| project.case_path.parent())
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    }
+
+    fn start_import_mesh(&mut self, input: PathBuf, project_dir: PathBuf, allow_overwrite: bool) {
+        let Some(project) = self.project.as_ref() else {
+            self.push_error("Cannot import a Mesh: open or create an Analysis Case first");
+            return;
+        };
+        let case_path = project.case_path.clone();
+        let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
+            self.push_error("Cannot import a Mesh: input path has no file name");
+            return;
+        };
+        let target = project_dir.join(file_name);
+        let input_for_worker = input.clone();
+        let project_dir_for_worker = project_dir.clone();
+        let config = self.gmsh_config.clone();
+        let job_id = self.jobs.submit_custom(move |control, emit| {
+            let mut progress = |event: ImportProgress| match event {
+                ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
+                ImportProgress::Log(line) => emit(JobProgress::Log(line)),
+            };
+            let result = mesh_import::import_mesh(
+                &input_for_worker,
+                &project_dir_for_worker,
+                &config,
+                allow_overwrite,
+                &|| control.is_cancelled(),
+                &mut progress,
+            );
+            Box::new(result) as crate::jobs::JobPayload
+        });
+        self.pending_import = Some(PendingImport {
+            job_id,
+            case_path,
+            input: input.clone(),
+            target,
+        });
+        self.import_state = Some(ImportState {
+            stage: "Starting Mesh import…".into(),
+            logs: Vec::new(),
+            cancelling: false,
+        });
+        self.push_info(format!("Importing Mesh: {}", input.display()));
+    }
+
+    /// Request cancellation of the running Gmsh import job.
+    pub fn cancel_import_mesh(&mut self) {
+        let Some(pending) = &self.pending_import else {
+            return;
+        };
+        self.jobs.cancel(pending.job_id);
+        if !self
+            .import_state
+            .as_ref()
+            .is_some_and(|state| state.cancelling)
+        {
+            if let Some(state) = &mut self.import_state {
+                state.stage = "Cancelling Mesh import…".into();
+                state.cancelling = true;
+            }
+            self.push_info("Cancelling Mesh import…");
         }
     }
 
@@ -418,6 +628,11 @@ impl AppState {
         let case_path = case_path.into();
         self.dirty_prompt = None;
         self.pending_open = None;
+        if let Some(pending) = self.pending_import.take() {
+            self.jobs.cancel(pending.job_id);
+        }
+        self.pending_mesh_overwrite = None;
+        self.import_state = None;
         self.viewport.clear_mesh();
         self.project = Some(ProjectState {
             case_path: case_path.clone(),
@@ -461,6 +676,7 @@ impl AppState {
     pub fn open_case_at(&mut self, case_path: impl Into<PathBuf>) {
         let case_path = case_path.into();
         self.dirty_prompt = None;
+        self.pending_mesh_overwrite = None;
         let config = match project_io::load_config(&case_path) {
             Ok(config) => config,
             Err(error) => {
@@ -468,7 +684,22 @@ impl AppState {
                 return;
             }
         };
-        let job_id = self.jobs.submit_mesh_load(config.mesh_path.clone());
+        let input = config.mesh_path.clone();
+        let gmsh_config = self.gmsh_config.clone();
+        let job_id = self.jobs.submit_custom(move |control, emit| {
+            let mut progress = |event: ImportProgress| match event {
+                ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
+                ImportProgress::Log(line) => emit(JobProgress::Log(line)),
+            };
+            let result = mesh_import::load_mesh_for_open(
+                &input,
+                &gmsh_config,
+                &|| control.is_cancelled(),
+                &mut progress,
+            )
+            .map_err(|error| format!("failed to load Mesh '{}': {error}", input.display()));
+            Box::new(result) as crate::jobs::JobPayload
+        });
         self.pending_open = Some(PendingOpen {
             job_id,
             case_path: case_path.clone(),
@@ -485,49 +716,164 @@ impl AppState {
     }
 
     fn handle_job_event(&mut self, event: JobEvent) {
-        let matches_pending = self
+        if self
             .pending_open
             .as_ref()
-            .is_some_and(|pending| pending.job_id == event.id);
-        if !matches_pending {
+            .is_some_and(|pending| pending.job_id == event.id)
+        {
+            self.handle_open_job_event(event);
             return;
         }
+        if self
+            .pending_import
+            .as_ref()
+            .is_some_and(|pending| pending.job_id == event.id)
+        {
+            self.handle_import_job_event(event);
+        }
+    }
+
+    fn handle_open_job_event(&mut self, event: JobEvent) {
         let pending = self.pending_open.take().expect("matched pending open");
         match event.output {
-            JobOutput::MeshLoaded { path, result } => match result {
-                Ok(mesh) => {
-                    let mut config = pending.config;
-                    let mut normalized_body_force = false;
-                    if mesh.dim == 2 && config.body_force[2] != 0.0 {
-                        config.body_force[2] = 0.0;
-                        normalized_body_force = true;
-                    }
-                    let node_count = mesh.nodes.len();
-                    let element_count = mesh.domain_cells().len();
-                    self.material_editor = MaterialEditor::from_spec(&config.material);
-                    self.viewport.set_mesh(&mesh);
-                    self.project = Some(ProjectState {
-                        case_path: pending.case_path.clone(),
-                        config,
-                        mesh: Some(mesh),
-                        dirty: false,
-                    });
-                    self.selection = TreeSelection::Mesh;
-                    self.push_info(format!(
-                        "Opened Analysis Case: {}",
-                        pending.case_path.display()
-                    ));
-                    self.push_info(format!(
-                        "Mesh loaded from {}: {node_count} nodes, {element_count} domain elements",
-                        path.display()
-                    ));
-                    if normalized_body_force {
-                        self.push_warning("2D Mesh: body force z component hidden and forced to 0");
-                    }
-                }
+            JobOutput::MeshLoaded { result, .. } => match result {
+                Ok(mesh) => self.apply_opened_mesh(pending, mesh),
                 Err(error) => self.push_error(error),
             },
+            JobOutput::Progress(JobProgress::Stage(stage)) => {
+                self.pending_open = Some(pending);
+                self.push_info(format!("Mesh load stage: {stage}"));
+            }
+            JobOutput::Progress(JobProgress::Log(line)) => {
+                self.pending_open = Some(pending);
+                self.push_info(line);
+            }
+            JobOutput::Custom(payload) => {
+                let result = match payload.downcast::<Result<Mesh, String>>() {
+                    Ok(result) => *result,
+                    Err(_) => {
+                        self.push_error("Internal error: unexpected Mesh load job output");
+                        return;
+                    }
+                };
+                match result {
+                    Ok(mesh) => self.apply_opened_mesh(pending, mesh),
+                    Err(error) => self.push_error(error),
+                }
+            }
         }
+    }
+
+    fn apply_opened_mesh(&mut self, pending: PendingOpen, mesh: Mesh) {
+        let mut config = pending.config;
+        let mut normalized_body_force = false;
+        if mesh.dim == 2 && config.body_force[2] != 0.0 {
+            config.body_force[2] = 0.0;
+            normalized_body_force = true;
+        }
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.domain_cells().len();
+        let mesh_path = config.mesh_path.clone();
+        self.material_editor = MaterialEditor::from_spec(&config.material);
+        self.viewport.set_mesh(&mesh);
+        self.project = Some(ProjectState {
+            case_path: pending.case_path.clone(),
+            config,
+            mesh: Some(mesh),
+            dirty: false,
+        });
+        self.selection = TreeSelection::Mesh;
+        self.push_info(format!(
+            "Opened Analysis Case: {}",
+            pending.case_path.display()
+        ));
+        self.push_info(format!(
+            "Mesh loaded from {}: {node_count} nodes, {element_count} domain elements",
+            mesh_path.display()
+        ));
+        if normalized_body_force {
+            self.push_warning("2D Mesh: body force z component hidden and forced to 0");
+        }
+    }
+
+    fn handle_import_job_event(&mut self, event: JobEvent) {
+        match event.output {
+            JobOutput::Progress(JobProgress::Stage(stage)) => {
+                if let Some(state) = &mut self.import_state {
+                    state.stage = stage.clone();
+                }
+                self.push_info(format!("Mesh import stage: {stage}"));
+            }
+            JobOutput::Progress(JobProgress::Log(line)) => {
+                if let Some(state) = &mut self.import_state {
+                    state.logs.push(line.clone());
+                }
+                self.push_info(line);
+            }
+            JobOutput::Custom(payload) => {
+                let Some(pending) = self.pending_import.take() else {
+                    return;
+                };
+                self.import_state = None;
+                let result = match payload.downcast::<Result<ImportedMesh, GmshError>>() {
+                    Ok(result) => *result,
+                    Err(_) => {
+                        self.push_error("Mesh import failed: unexpected job output");
+                        return;
+                    }
+                };
+                match result {
+                    Ok(imported) => self.apply_imported_mesh(pending, imported),
+                    Err(GmshError::Cancelled) => {
+                        self.push_warning(format!(
+                            "Mesh import cancelled: {}",
+                            pending.input.display()
+                        ));
+                    }
+                    Err(error) => {
+                        self.push_error(format!("Mesh import failed: {error}"));
+                    }
+                }
+            }
+            JobOutput::MeshLoaded { .. } => {
+                self.pending_import = None;
+                self.import_state = None;
+                self.push_error("Mesh import failed: unexpected Mesh load job output");
+            }
+        }
+    }
+
+    fn apply_imported_mesh(&mut self, pending: PendingImport, imported: ImportedMesh) {
+        let mesh = imported.mesh;
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.domain_cells().len();
+        let Some(project) = self.project.as_mut() else {
+            self.push_warning("Mesh import finished after the Analysis Case was closed");
+            return;
+        };
+        if project.case_path != pending.case_path {
+            self.push_warning("Mesh import finished after the Analysis Case changed");
+            return;
+        }
+        self.viewport.set_mesh(&mesh);
+        project.config.mesh_path = pending.target.clone();
+        project.mesh = Some(mesh);
+        project.dirty = true;
+        self.selection = TreeSelection::Mesh;
+        self.push_info(format!(
+            "Mesh loaded: {node_count} nodes / {element_count} elements — run Check Model"
+        ));
+        if imported.converted {
+            self.push_info(format!(
+                "Converted Mesh '{}' to Gmsh 2.2 ASCII",
+                pending.input.display()
+            ));
+        }
+        self.push_info(format!(
+            "Imported Mesh '{}' saved to {}",
+            imported.relative_mesh_path.display(),
+            pending.target.display()
+        ));
     }
 
     pub fn set_youngs_modulus_text(&mut self, text: impl Into<String>) {

@@ -49,11 +49,12 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     right_inspector(app, ui);
     central_viewport(app, ui);
     dirty_modal(app, ui);
+    mesh_overwrite_modal(app, ui);
 
     if app.take_close_command() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
-    if app.is_loading_mesh() {
+    if app.is_loading_mesh() || app.is_importing_mesh() {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
 }
@@ -82,6 +83,18 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         ui.close();
                         if let Some(path) = pick_open_case_path() {
                             app.request_open_case(path);
+                        }
+                    }
+                    ui.separator();
+                    let import_hint = import_mesh_disabled_hint(app);
+                    if ui
+                        .add_enabled(app_can_import_mesh(app), Button::new("Import Mesh…"))
+                        .on_disabled_hover_text(import_hint)
+                        .clicked()
+                    {
+                        ui.close();
+                        if let Some(path) = pick_import_mesh_path() {
+                            app.request_import_mesh(path);
                         }
                     }
                     ui.separator();
@@ -144,6 +157,15 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             {
                 let _ = app.save_as(path);
             }
+            let import_hint = import_mesh_disabled_hint(app);
+            if ui
+                .add_enabled(app_can_import_mesh(app), Button::new("Import Mesh"))
+                .on_disabled_hover_text(import_hint)
+                .clicked()
+                && let Some(path) = pick_import_mesh_path()
+            {
+                app.request_import_mesh(path);
+            }
             ui.separator();
             ui.add_enabled(false, Button::new("Check Model"))
                 .on_disabled_hover_text("Analysis workflow is added in a later slice");
@@ -152,6 +174,18 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             ui.separator();
             if app.is_loading_mesh() {
                 ui.label("Loading Mesh…");
+            }
+            if let Some(import) = app.import_state() {
+                ui.spinner();
+                ui.label("Importing Mesh…");
+                ui.label(import.stage());
+                let cancel_enabled = !import.is_cancelling();
+                if ui
+                    .add_enabled(cancel_enabled, Button::new("Cancel Import"))
+                    .clicked()
+                {
+                    app.cancel_import_mesh();
+                }
             }
             if let Some(project) = app.project() {
                 let name = project
@@ -311,7 +345,25 @@ fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
     ui.label(format!("Nodes: {}", mesh.nodes.len()));
     ui.label(format!("Domain elements: {}", mesh.domain_cells().len()));
     ui.label(format!("Cells: {}", mesh.cells.len()));
+    if let Some(metrics) = app.mesh_metrics() {
+        ui.label(format!(
+            "Bounding box diagonal: {:.6} m",
+            metrics.bbox_diagonal
+        ));
+        ui.label(format!(
+            "Max element size: {:.6} m",
+            metrics.max_element_size
+        ));
+    }
     ui.label(format!("Physical Groups: {}", mesh.physical_groups.len()));
+    for group in &mesh.physical_groups {
+        ui.label(format!(
+            "  dim {} tag {} {}",
+            group.dimension,
+            group.tag,
+            group_display_name(group)
+        ));
+    }
 }
 
 fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
@@ -599,6 +651,50 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
     });
 }
 
+fn app_can_import_mesh(app: &AppState) -> bool {
+    app.project().is_some() && !app.is_loading_mesh() && !app.is_importing_mesh()
+}
+
+fn import_mesh_disabled_hint(app: &AppState) -> &'static str {
+    if app.project().is_none() {
+        "Open or create an Analysis Case before importing a Mesh"
+    } else {
+        "Wait for the current Mesh operation to finish"
+    }
+}
+
+fn mesh_overwrite_modal(app: &mut AppState, ui: &mut egui::Ui) {
+    let Some(prompt) = app.mesh_overwrite_prompt().cloned() else {
+        return;
+    };
+    let mut decision = None;
+    egui::Modal::new(egui::Id::unique("mesh_overwrite")).show(ui.ctx(), |ui| {
+        ui.set_min_width(360.0);
+        ui.heading("Mesh file already exists");
+        ui.label(format!(
+            "'{}' already exists in the Analysis Case directory.",
+            prompt
+                .target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| prompt.target.display().to_string())
+        ));
+        ui.label(format!("Overwrite '{}'?", prompt.target.display()));
+        ui.horizontal(|ui| {
+            if ui.button("Overwrite").clicked() {
+                decision = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                decision = Some(false);
+            }
+        });
+    });
+    if let Some(overwrite) = decision {
+        app.resolve_mesh_overwrite(overwrite);
+        ui.ctx().request_repaint();
+    }
+}
+
 fn dirty_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let Some(action) = app.dirty_prompt.clone() else {
         return;
@@ -646,6 +742,12 @@ fn pick_new_case_path() -> Option<PathBuf> {
 fn pick_open_case_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter("Analysis Case", &["json"])
+        .pick_file()
+}
+
+fn pick_import_mesh_path() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Gmsh Mesh", &["msh"])
         .pick_file()
 }
 
