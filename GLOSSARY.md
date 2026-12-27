@@ -1,0 +1,81 @@
+# rust-fem
+
+Rust 实现的 2D/3D 线性弹性有限元求解器及其桌面前后处理器。
+
+## Language
+
+**Pre/Post Processor（前后处理器）**：
+驱动 **rust-fem** 求解器的桌面 GUI 前端，覆盖几何与网格准备、材料与工况定义、求解驱动以及结果可视化。
+_Avoid_: 前端界面（未限定含义）、Web 前端、Nastran 前端
+
+**Gmsh Integration（Gmsh 集成）**：
+将 **Gmsh** 作为几何与网格能力内核纳入 **前后处理器**，用于 CAD 导入、网格生成与网格读写，而非仅在外部独立运行 Gmsh GUI。
+_Avoid_: Gmsh 插件、Gmsh 外部工具
+
+**Analysis Case（工况）**：
+一份 `case.json` 描述的单一线性静力分析输入，包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；首版一个项目目录对应一个 Analysis Case。
+_Avoid_: Project（作为独立领域对象）、Load Case、Subcase
+
+**Mesh（网格）**：
+由节点和拓扑 **Cell**（含 **Element**）组成的离散几何，附带用于绑定边界条件与载荷的 **Physical Group**；首版 GUI 中为只读快照，只能通过导入或 Gmsh 重新生成整体替换，替换后既有节点/物理组引用不自动映射，由校验报告指出失效项。
+_Avoid_: Geometry、Model（指代网格时）
+
+**Element（单元）**：
+属于域维度的有限元单元（`Tri3`、`Quad4`、`Tet4`、`Hex8`），参与刚度与载荷组装。
+_Avoid_: Cell（混用）
+
+**Cell（网格拓扑单元）**：
+**Mesh** 中的任意拓扑连接（`Point`、`Line2`、`Tri3`、`Quad4`、`Tet4`、`Hex8`），包括仅用于施加边界条件的边界单元。
+_Avoid_: Element（混用）
+
+**Physical Group（物理组）**：
+Gmsh 中按 `(dimension, tag)` 唯一的拓扑实体分组（可为命名或未命名），用于把 **Mesh** 的边界/点与 **Boundary Conditions**、**Loads** 绑定。
+_Avoid_: Entity Group、Boundary Name
+
+**Material（材料）**：
+各向同性线弹性模型，由杨氏模量、泊松比与 `ElasticityKind`（`PlaneStress`、`PlaneStrain`、`ThreeDimensional`）组成；首版每个 **Analysis Case** 只有一份全局材料。
+_Avoid_: 材料集、区域材料
+
+**Boundary Conditions（边界条件）**：
+施加在节点自由度上的固定或指定位移约束（solver 与 `case.json` 层称 `Dirichlet`），可按 **Physical Group** 或单个节点指定。
+_Avoid_: Constraint Set、BC Set
+
+**Loads（载荷）**：
+作用在模型上的外力集合，由 **Surface Traction**、**Nodal Force** 与 **Body Force** 组成。
+_Avoid_: Force Set、Load Set
+
+**Surface Traction（面载荷）**：
+作用在边界单元（2D `Line2`、3D `Tri3`/`Quad4`）上的常向量分布力，绑定到边界维度的 **Physical Group**。
+_Avoid_: Pressure（除非明确指均匀法向压力）
+
+**Nodal Force（节点力）**：
+作用于单个 **Mesh** 节点的集中力向量；节点采用 0-based 稠密索引。
+_Avoid_: Point Load
+
+**Body Force（体力）**：
+作用于所有域 **Element** 的单位体积力向量；2D 时 z 分量必须为 0。
+_Avoid_: Gravity（仅当其专指重力时）
+
+**Analysis Result（分析结果）**：
+一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力。
+_Avoid_: Output Set、Result File
+
+**Analysis Report（分析报告）**：
+求解后的汇总指标（节点/单元/自由度数量、相对残差、全局平衡相对误差、最大位移范数与反力和），用于收敛与平衡校验展示。
+_Avoid_: Report（指代 VTU/JSON 文件时）
+
+**Nodal von Mises（节点 von Mises 应力）**：
+按高斯点体积加权、先对节点应力张量分量做平均后再计算的 von Mises 等效应力（仅用于可视化，不用于收敛阶验证）。
+_Avoid_: Averaged Stress
+
+**Ad-hoc Build（临时构建）**：
+首版 v0.1 用于本地或小范围验证的 macOS `.app` + `.dmg` 产物，仅做 ad-hoc 签名、不公证，不用于公开下载分发。
+_Avoid_: Signed Release、Distribution Build
+
+**Public Release Gate（公开发布门禁）**：
+首次面向公众或外部分发前必须满足的发布检查集合：许可证补齐、Developer ID 签名、嵌套项逐个签名、`notarytool` 公证与 `stapler staple` 验证，以及公开渠道产物与校验值。
+_Avoid_: 发布流程、CI
+
+**Gmsh Prerequisite（Gmsh 外部前提）**：
+用户本机已安装且可执行的 Gmsh CLI（>= 4.0），通过 `RUST_FEM_GMSH`、`PATH` 或 Homebrew 路径发现，不随 `.app` 捆绑。
+_Avoid_: Gmsh 依赖（指代库时）、Bundled Gmsh
