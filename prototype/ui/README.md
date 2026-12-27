@@ -54,16 +54,20 @@ Verified in headless Google Chrome (Playwright, installed Chrome executable) on
   overly wide single-column C Results dock (replaced with a 3-column compact
   card grid). Final screenshots were re-taken for A, B, C and B inspector-open.
 
-## Candidate verdict (pending user confirmation)
+## Verdict (2026-12-27)
 
-**A — Classic CAE** is the safest baseline: it matches the already-decided
-four-zone layout, keeps edit forms and diagnostics permanently visible, and
-passes all interactions cleanly. Useful steals from the other variants:
+**User-selected winner: A — Classic CAE.**
 
-- from B: viewport legend/probe overlays could be added optionally while keeping
-  the persistent inspector; the node probe overlay is nice on narrow screens;
-- from C: the tabbed bottom dock's flat BC/load table is a strong option if
-  wide load tables become a primary workflow, but it costs viewport height.
+Why A: it matches the already-decided four-zone layout in ticket 07, keeps the
+single tree, context inspector and diagnostics permanently visible, and passed
+all 28 interaction checks cleanly. The viewport still gets the dominant area at
+1440×900, with the color legend as a small overlay.
 
-Final capture is recorded in ticket 10 after the human picks a winner (or a
-hybrid).
+Deferred steals (recorded, not part of the chosen first-version layout):
+
+- from B: floating node-probe card and overlay display controls could be added
+  later for narrow windows / results-heavy review;
+- from C: the flat BC/load table in a bottom dock is a strong option if wide
+  load tables become a primary workflow, but it costs viewport height.
+
+Final capture is recorded in ticket 10 (`.scratch/prepost-processor/issues/10-ui-prototype.md`).
