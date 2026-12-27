@@ -471,8 +471,10 @@ cd /Users/jiduobin/rust-fem && git status
    xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"
    ```
 2. **启动应用**：应看到经典 CAE 四区外壳、菜单栏/工具栏与空视口。
-3. **打开示例算例**：File → Open Case… → 选择仓库 `examples/cantilever_q4/case.json`，应显示 2D 悬臂梁网格、85 节点、材质与物理组；视口可旋转/平移/缩放并拾取物理组与节点。
-4. **材料编辑与校验**：修改 Young's modulus / Poisson's ratio，非法值应显示行内错误并阻止保存。
-5. **网格导入/生成**：File → Import Mesh… 导入 2.2 `.msh`（或 4.x/二进制经 Gmsh 转换）；File → Generate Mesh… 从 STEP/STP、BREP 或 `.geo` 生成网格（可选 `MeshSizeMax`，留空为 auto），生成后 Mesh 面板应显示 bbox 对角线、最大单元尺寸与物理组。
-6. **Gmsh 缺失提示**：在未安装 Gmsh 的机器上尝试转换/生成网格，应显示明确安装引导（`brew install gmsh` 或 `RUST_FEM_GMSH`），并保留原网格。
-7. **预览版范围**：边界条件/载荷编辑、Check Model/Solve、结果云图与节点探针/极值定位尚未在本预览版提供，待后续版本按功能票验收。
+3. **打开示例算例**：File → Open Case… → 选择仓库 `examples/cantilever_q4/case.json`，应显示 2D 悬臂梁网格、85 节点 / 64 域单元、材质与物理组；视口可旋转/平移/缩放并拾取物理组与节点。打开/导入/生成期间应显示不确定进度与阶段文本（如 `Loading mesh…`、`Computing mesh metrics…`、`Building picking index…`），不显示伪造百分比。
+4. **材料与边界条件/载荷编辑**：修改 Young's modulus / Poisson's ratio，非法值应显示行内错误并阻止保存；可新增/删除 Dirichlet、Surface Traction、Nodal Force 并填写分量/数值，或直接在视口拾取物理组/节点绑定到当前表单；保存前非法/非有限输入应阻止保存并显示行内错误。
+5. **网格导入/生成**：File → Import Mesh… 导入 2.2 `.msh`（或 4.x/二进制经 Gmsh 转换）；File → Generate Mesh… 从 STEP/STP、BREP 或 `.geo` 生成网格（可选 `MeshSizeMax`，留空为 auto），生成后 Mesh 面板应显示 bbox 对角线、最大单元尺寸与物理组。超大网格（超过 500,000 域单元或估算 GPU 数据超过 128 MiB）应产生非阻塞 `Large mesh` 警告诊断并继续显示。
+6. **Gmsh 缺失提示**：在未安装 Gmsh 的机器上尝试转换/生成网格，应显示明确安装引导（`brew install gmsh` 或 `RUST_FEM_GMSH`），并保留原网格；应用包内不捆绑 Gmsh。
+7. **Check Model / Solve**：Analysis → Check Model 校验模型并显示诊断；Analysis → Solve 在后台求解，显示 `Solving linear system…` / `Preparing result cache…` 阶段，成功后 Results 状态显示 `Analysis Result ready`；失败应显示 Solve 诊断并清除旧结果，模型修改后结果标记为 stale 且 `Check Model`/`Solve` 需重新执行。
+8. **结果云图、变形与探针**：选中 Results 树项，可切换 `Displacement Magnitude`、`Ux`、`Uy`、`Uz`（仅 3D）、`Nodal von Mises`，切换 Deformed/Undeformed、True/Auto/Custom 缩放与 Auto/Manual 色标范围；图例显示字段、单位与 min/max，Inspector 显示 Analysis Report。Results 视图点击节点或点击图例 `Min node`/`Max node` 应高亮节点并显示 0-based 节点探针（坐标、位移分量/幅值、Nodal von Mises、反力分量、当前字段值）；点击空白清除探针；过期/无结果状态禁用探针与极值定位。
+9. **文件边界**：上述求解/结果显示仅在内存中进行，GUI 不读取 `.vtu`/JSON 结果回退，也不自动写出 VTU/JSON；需要导出时使用 CLI 或显式输出配置。

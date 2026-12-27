@@ -85,12 +85,16 @@ ad-hoc 签名的应用在下载后会被 Gatekeeper 标记 quarantine，首次�
 - [x] `hdiutil verify` 显示 DMG checksum VALID；DMG 为 ad-hoc 签名且 `codesign --verify` 通过；只读挂载确认包含 `rust-fem Pre-Post.app`、`Applications -> /Applications` 链接与卷图标。
 - [x] 打包后的 `.app` 启动冒烟：`open -na dist/rust-fem Pre-Post.app` 成功启动，窗口标题 `rust-fem Pre/Post`；通过原生 Open 对话框打开 `examples/cantilever_q4/case.json`，显示 85 节点 / 64 domain elements、3D 视口网格、Mesh 面板物理组与 Material Inspector（200 GPa / 0.3 / PlaneStress）；点击工具栏 `Generate Mesh` 成功打开含 `MeshSizeMax` 与 IGES 提示的生成对话框。
 - [x] 基础材料编辑与校验、网格导入/生成等已实现交互由 `cargo test --workspace` 的 egui_kittest 测试覆盖；打包 `.app` 上材料字段逐键自动化受 macOS canvas accessibility 限制未录制（手工可用）。
-- [ ] Check Model/Solve、结果显示、节点探针、Gmsh 缺失提示在打包 `.app` 上的完整手工冒烟：v0.1.0 预览版尚未实现 Check/Solve/结果/节点探针 GUI 工作流（tickets 21–24 待完成），此部分门禁待功能落地后重新执行；Gmsh 缺失诊断暂由集成测试覆盖并确认应用包不含 Gmsh。
+- [x] 打包 `.app` 功能冒烟（更新版 v0.1.0，`CFBundleVersion=20261227.113646`）：启动 `dist/rust-fem Pre-Post.app`（及 `/Applications/rust-fem Pre-Post.app`）成功，窗口标题 `rust-fem Pre/Post`；通过原生 Open 对话框打开 `examples/cantilever_q4/case.json`，加载 85 节点 / 64 域单元并显示 2D 网格与物理组。
+- [x] 打包 `.app` 基础编辑与 Check/Solve：在 Material Inspector 将 Poisson ratio 从 `0.3` 改为 `0.31`，结果清除并显示 `No Analysis Result` / `Model changed — re-run Solve`；点击 `Check Model` 显示 `Check passed`；点击 `Solve` 在后台完成并显示 `Analysis Result ready`、`Solve succeeded: max displacement norm 1.312176e-3 m`。
+- [x] 打包 `.app` 结果显示与节点探针：Results 视图显示变形云图、色标 legend（Displacement Magnitude [m]，max `1.312176e-3 m`）与 Analysis Report；点击 `Max node: 1 (0-based)` 高亮变形后节点并显示 Node 1 探针（坐标、位移分量/幅值、Nodal von Mises、反力、当前字段值）；Results 视图适配 `Selection: Results`。
+- [x] 打包 `.app` Gmsh 缺失提示：使用 `RUST_FEM_GMSH=/nonexistent/gmsh` 重新启动应用并打开临时工程副本，Generate Mesh 选择 `.geo` 并确认覆盖后，诊断显示 `[ERROR] gmsh GMSH_NOT_FOUND: Mesh generation failed: Gmsh CLI not found. Install Gmsh (>= 4.0) with brew install gmsh ... or set RUST_FEM_GMSH ...`，原网格保留；应用包内仍无 Gmsh。
 
 ### 实际产物记录（v0.1.0）
 
-- App：`dist/rust-fem Pre-Post.app`（`Contents/MacOS/rust-fem-gui` 14 MB）
-- 本地 DMG：`dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`（5.3 MB）
-- GitHub Release v0.1.0 资产：`rust-fem-prepost_0.1.0_aarch64.dmg`（5,513,941 bytes）与 `rust-fem-prepost_0.1.0_aarch64.dmg.sha256`；下载后 `shasum -a 256 -c` 通过，`hdiutil verify` 显示 checksum VALID。
-- SHA-256：`b60cbed62fb258c38b2927425237ce9a40794788eada23689184558206da7934`
+- App：`dist/rust-fem Pre-Post.app`（`Contents/MacOS/rust-fem-gui` 15,238,272 bytes；已同步安装到 `/Applications/rust-fem Pre-Post.app`）
+- 本地 DMG：`dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`（5,979,711 bytes）
+- GitHub 上传别名：`dist/rust-fem-prepost_0.1.0_aarch64.dmg`（与本地 DMG 同一 SHA-256）与 `dist/rust-fem-prepost_0.1.0_aarch64.dmg.sha256`；本地 `shasum -a 256 -c` 通过与 `hdiutil verify` VALID。
+- 更新版 SHA-256：`0d62e6860c250c6133566ef08a011a06d473eb5a5ce579ffc2583ac9df80b406`（`CFBundleVersion=20261227.113646`；GitHub Release v0.1.0 远端资产尚未替换）
+- 上一版 v0.1.0 GitHub Release 资产 SHA-256：`b60cbed62fb258c38b2927425237ce9a40794788eada23689184558206da7934`（历史记录）
 - 验证环境：macOS 27.3 arm64，`cargo-packager 0.11.8`，Gmsh 5.0.0-git。

@@ -7,7 +7,7 @@
 - 21 — Boundary Conditions 与 Loads 编辑及视口选择绑定
 - 24 — 节点探针与 Max/Min 极值节点定位
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
