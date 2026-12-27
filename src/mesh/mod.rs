@@ -7,7 +7,7 @@ pub use gmsh::{read_gmsh_22, read_gmsh_22_str};
 use crate::error::FemError;
 
 /// Finite element cell topology.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CellType {
     Point,
     Line2,

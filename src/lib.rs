@@ -12,5 +12,6 @@ pub mod io;
 pub mod material;
 pub mod mesh;
 pub mod solver;
+pub mod validation;
 
 pub use error::{FemError, FemResult};

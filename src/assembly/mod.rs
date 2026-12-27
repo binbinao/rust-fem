@@ -57,7 +57,11 @@ fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), Fem
 }
 
 /// Shape functions and natural derivatives `[dN/dxi, dN/deta]` for 3D boundary faces.
-fn face_shape_and_derivs(cell_type: CellType, xi: f64, eta: f64) -> (Vec<f64>, Vec<[f64; 2]>) {
+pub(crate) fn face_shape_and_derivs(
+    cell_type: CellType,
+    xi: f64,
+    eta: f64,
+) -> (Vec<f64>, Vec<[f64; 2]>) {
     match cell_type {
         CellType::Tri3 => (
             vec![1.0 - xi - eta, xi, eta],
