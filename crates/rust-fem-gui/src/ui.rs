@@ -46,7 +46,7 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     bottom_diagnostics(app, ui);
     left_tree(app, ui);
     right_inspector(app, ui);
-    central_viewport(ui);
+    central_viewport(app, ui);
     dirty_modal(app, ui);
 
     if app.take_close_command() {
@@ -290,6 +290,7 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 TreeSelection::Material => material_inspector(app, ui),
                 TreeSelection::BodyForce => body_force_inspector(app, ui),
                 TreeSelection::PhysicalGroup(index) => physical_group_inspector(app, ui, index),
+                TreeSelection::Node(index) => node_inspector(app, ui, index),
             }
         });
 }
@@ -331,6 +332,23 @@ fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
     ));
     ui.label(format!("Dimension: {}", group.dimension));
     ui.label(format!("Tag: {}", group.tag));
+}
+
+fn node_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
+    ui.label(RichText::new("Node").heading());
+    let Some(node) = app
+        .project()
+        .and_then(|project| project.mesh())
+        .and_then(|mesh| mesh.nodes.get(index))
+    else {
+        ui.label("Node not available");
+        return;
+    };
+    ui.label(format!("Node index (0-based): {index}"));
+    ui.label("Coordinates (global):");
+    ui.label(format!("X: {:.6}", node[0]));
+    ui.label(format!("Y: {:.6}", node[1]));
+    ui.label(format!("Z: {:.6}", node[2]));
 }
 
 fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
@@ -476,17 +494,112 @@ fn bottom_diagnostics(app: &mut AppState, ui: &mut egui::Ui) {
         });
 }
 
-fn central_viewport(ui: &mut egui::Ui) {
+fn selection_summary(app: &AppState) -> String {
+    match app.selection() {
+        TreeSelection::Node(index) => format!("Node {index} (0-based)"),
+        TreeSelection::PhysicalGroup(index) => app
+            .project()
+            .and_then(|project| project.mesh())
+            .and_then(|mesh| mesh.physical_groups.get(index))
+            .map(|group| {
+                let name = group
+                    .name
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("tag {}", group.tag));
+                format!("Physical Group: {name}")
+            })
+            .unwrap_or_else(|| "Physical Group".to_string()),
+        TreeSelection::Mesh => "Mesh".to_string(),
+        TreeSelection::Material => "Material".to_string(),
+        TreeSelection::BodyForce => "Body Force".to_string(),
+    }
+}
+
+fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                ui.add_space(24.0);
-                ui.heading("3D Viewport");
-                ui.label(
-                    "Mesh rendering and viewport interaction are reserved for the viewport slice.",
-                );
+        let Some(mesh_dim) = app.mesh_dim() else {
+            ui.centered_and_justified(|ui| {
+                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                    ui.add_space(24.0);
+                    ui.heading("3D Viewport");
+                    ui.label("Open an Analysis Case with a Mesh to view it here.");
+                });
             });
+            return;
+        };
+
+        let mut fit_clicked = false;
+        ui.horizontal(|ui| {
+            ui.heading("3D Viewport");
+            ui.label(format!("{mesh_dim}D Mesh"));
+            if ui.button("Fit View").clicked() {
+                fit_clicked = true;
+            }
+            ui.label(format!("Selection: {}", selection_summary(app)));
         });
+        ui.label("Drag: orbit · Right/Middle drag: pan · Scroll: zoom · F / Fit View: fit");
+
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let viewport_size = [rect.width() as f64, rect.height() as f64];
+        if fit_clicked {
+            app.fit_view(viewport_size);
+        }
+        app.prepare_viewport_layout(viewport_size);
+
+        if response.hovered() && ui.input(|input| input.key_pressed(egui::Key::F)) {
+            app.fit_view(viewport_size);
+        }
+        if response.dragged_by(egui::PointerButton::Primary) {
+            let delta = response.drag_delta();
+            app.orbit_view(delta.x as f64, delta.y as f64);
+        }
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            let delta = response.drag_delta();
+            app.pan_view(delta.x as f64, delta.y as f64, viewport_size);
+        }
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll.abs() > f32::EPSILON {
+                app.zoom_view(scroll as f64);
+            }
+        }
+        if response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let local = [
+                (pointer.x - rect.min.x) as f64,
+                (pointer.y - rect.min.y) as f64,
+            ];
+            app.pick_viewport(local, viewport_size);
+        }
+
+        let background = Color32::from_rgb(22, 26, 32);
+        ui.painter().rect_filled(rect, 0.0, background);
+        let highlight = app.viewport_highlight();
+        app.viewport().paint(ui, rect, highlight);
+
+        if let TreeSelection::Node(index) = app.selection()
+            && let Some(screen) = app.viewport().project_node(index, viewport_size)
+        {
+            let position = rect.min + egui::vec2(screen[0] as f32, screen[1] as f32);
+            let painter = ui.painter_at(rect);
+            painter.circle_stroke(
+                position,
+                7.0,
+                egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 40)),
+            );
+            painter.text(
+                position + egui::vec2(10.0, -10.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Node {index}"),
+                egui::FontId::monospace(12.0),
+                Color32::from_rgb(255, 190, 120),
+            );
+        }
     });
 }
 

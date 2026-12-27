@@ -6,10 +6,12 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use rust_fem::io::CaseConfig;
 use rust_fem::material::ElasticityKind;
 use rust_fem_gui::app::{
-    AppState, DiagnosticSeverity, DirtyDecision, PendingAction, allowed_material_kinds,
+    AppState, DiagnosticSeverity, DirtyDecision, PendingAction, TreeSelection,
+    allowed_material_kinds,
 };
 use rust_fem_gui::jobs::InlineJobRunner;
 use rust_fem_gui::ui;
+use rust_fem_gui::viewport::{Highlight, ViewportEvent};
 
 fn new_state() -> AppState {
     AppState::with_job_runner(Box::new(InlineJobRunner))
@@ -519,5 +521,141 @@ fn dirty_prompt_can_save_and_continue_before_close() {
     assert!(!state.is_dirty());
     let saved = CaseConfig::from_file(&case_path).unwrap();
     assert_relative_eq!(saved.material.youngs_modulus, 203e9, max_relative = 1e-12);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn viewport_renders_fit_controls_in_headless_harness() {
+    let dir = temp_dir("viewport-ui");
+    let mut state = new_state();
+    open_example(&mut state, &dir);
+
+    let mut harness = ui_harness(state);
+    harness.run();
+    assert!(harness.query_by_label("Fit View").is_some());
+    assert!(
+        harness
+            .query_all_by_label_contains("2D Mesh")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Drag: orbit")
+            .next()
+            .is_some()
+    );
+    harness.get_by_label("Fit View").click();
+    harness.run();
+    assert_eq!(harness.state().viewport_highlight(), Highlight::None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn viewport_node_pick_updates_selection_and_shows_zero_based_index() {
+    let dir = temp_dir("viewport-node");
+    let mut state = new_state();
+    open_example(&mut state, &dir);
+    state.prepare_viewport_layout([800.0, 600.0]);
+    let node_screen = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
+
+    let event = state.pick_viewport(node_screen, [800.0, 600.0]);
+    assert_eq!(event, Some(ViewportEvent::SelectNode(0)));
+    assert_eq!(state.selection(), TreeSelection::Node(0));
+    assert_eq!(state.viewport_highlight(), Highlight::Node(0));
+
+    let mut harness = ui_harness(state);
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label_contains("Node index (0-based): 0")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Selection: Node 0 (0-based)")
+            .next()
+            .is_some()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn viewport_boundary_pick_maps_to_physical_group_and_highlights() {
+    let dir = temp_dir("viewport-group");
+    let mut state = new_state();
+    open_example(&mut state, &dir);
+    state.prepare_viewport_layout([800.0, 600.0]);
+    let a = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
+    let b = state.viewport().project_node(1, [800.0, 600.0]).unwrap();
+    let midpoint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+
+    let event = state.pick_viewport(midpoint, [800.0, 600.0]);
+    assert_eq!(event, Some(ViewportEvent::SelectPhysicalGroup(2)));
+    assert_eq!(
+        state.selection(),
+        TreeSelection::PhysicalGroup(2),
+        "bottom boundary group index in cantilever_q4"
+    );
+    assert_eq!(state.viewport_highlight(), Highlight::PhysicalGroup(2));
+
+    let mut harness = ui_harness(state);
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label_contains("Physical Group: bottom")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Name: bottom")
+            .next()
+            .is_some()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn viewport_enters_three_d_case_without_gpu_and_picks_node() {
+    let dir = temp_dir("viewport-3d");
+    let case_path = write_3d_case(&dir);
+    let mut state = new_state();
+    state.open_case_at(&case_path);
+    state.poll_jobs();
+    assert_eq!(state.mesh_dim(), Some(3));
+    assert!(state.viewport().has_scene());
+
+    state.prepare_viewport_layout([800.0, 600.0]);
+    let node_screen = state.viewport().project_node(0, [800.0, 600.0]).unwrap();
+    let event = state.pick_viewport(node_screen, [800.0, 600.0]);
+    assert_eq!(event, Some(ViewportEvent::SelectNode(0)));
+
+    let mut harness = ui_harness(state);
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label_contains("3D Mesh")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Node index (0-based): 0")
+            .next()
+            .is_some()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_case_clears_viewport_scene() {
+    let dir = temp_dir("viewport-clear");
+    let mut state = new_state();
+    open_example(&mut state, &dir);
+    assert!(state.viewport().has_scene());
+    state.new_case_at(dir.join("draft.json"));
+    assert!(!state.viewport().has_scene());
     let _ = std::fs::remove_dir_all(&dir);
 }

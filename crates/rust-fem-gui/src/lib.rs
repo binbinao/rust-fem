@@ -4,3 +4,4 @@ pub mod app;
 pub mod jobs;
 pub mod project_io;
 pub mod ui;
+pub mod viewport;

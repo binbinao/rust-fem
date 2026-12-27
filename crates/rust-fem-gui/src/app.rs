@@ -13,6 +13,7 @@ use rust_fem::mesh::Mesh;
 
 use crate::jobs::{JobEvent, JobOutput, JobRunner, Jobs, ThreadJobRunner};
 use crate::project_io;
+use crate::viewport::{Highlight, Viewport, ViewportEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeSelection {
@@ -20,6 +21,7 @@ pub enum TreeSelection {
     Material,
     BodyForce,
     PhysicalGroup(usize),
+    Node(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +234,7 @@ pub struct AppState {
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_expanded: bool,
     pub(crate) dirty_prompt: Option<PendingAction>,
+    viewport: Viewport,
     jobs: Jobs,
     pending_open: Option<PendingOpen>,
     close_approved: bool,
@@ -257,6 +260,7 @@ impl AppState {
             diagnostics: Vec::new(),
             diagnostics_expanded: true,
             dirty_prompt: None,
+            viewport: Viewport::new(),
             jobs: Jobs::with_runner(runner),
             pending_open: None,
             close_approved: false,
@@ -274,6 +278,76 @@ impl AppState {
 
     pub fn select(&mut self, selection: TreeSelection) {
         self.selection = selection;
+    }
+
+    /// Read-only access for viewport painting, projection, and math tests.
+    pub fn viewport(&self) -> &Viewport {
+        &self.viewport
+    }
+
+    pub fn viewport_highlight(&self) -> Highlight {
+        match self.selection {
+            TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
+            TreeSelection::Node(index) => Highlight::Node(index),
+            TreeSelection::Mesh | TreeSelection::Material | TreeSelection::BodyForce => {
+                Highlight::None
+            }
+        }
+    }
+
+    /// Fit the pending Mesh replacement once the viewport rect size is known.
+    pub fn prepare_viewport_layout(&mut self, viewport_size: [f64; 2]) {
+        if self.viewport.take_fit_request() {
+            self.viewport.fit_view(viewport_size);
+        }
+    }
+
+    pub fn fit_view(&mut self, viewport_size: [f64; 2]) {
+        self.viewport.fit_view(viewport_size);
+    }
+
+    pub fn orbit_view(&mut self, dx_px: f64, dy_px: f64) {
+        self.viewport.orbit(dx_px, dy_px);
+    }
+
+    pub fn pan_view(&mut self, dx_px: f64, dy_px: f64, viewport_size: [f64; 2]) {
+        self.viewport.pan(dx_px, dy_px, viewport_size);
+    }
+
+    pub fn zoom_view(&mut self, scroll_delta: f64) {
+        self.viewport.zoom(scroll_delta);
+    }
+
+    /// Pick in the viewport and apply the resulting selection to AppState.
+    pub fn pick_viewport(
+        &mut self,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+    ) -> Option<ViewportEvent> {
+        let event = self.viewport.pick(screen, viewport_size)?;
+        self.apply_viewport_event(event);
+        Some(event)
+    }
+
+    /// Apply a viewport selection event; invalid indices are ignored.
+    pub fn apply_viewport_event(&mut self, event: ViewportEvent) {
+        let Some((group_count, node_count)) = self
+            .project
+            .as_ref()
+            .and_then(|project| project.mesh.as_ref())
+            .map(|mesh| (mesh.physical_groups.len(), mesh.nodes.len()))
+        else {
+            return;
+        };
+        match event {
+            ViewportEvent::SelectPhysicalGroup(index) if index < group_count => {
+                self.selection = TreeSelection::PhysicalGroup(index);
+            }
+            ViewportEvent::SelectNode(index) if index < node_count => {
+                self.selection = TreeSelection::Node(index);
+            }
+            ViewportEvent::SelectPhysicalGroup(_) | ViewportEvent::SelectNode(_) => {}
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -363,6 +437,7 @@ impl AppState {
         let case_path = case_path.into();
         self.dirty_prompt = None;
         self.pending_open = None;
+        self.viewport.clear_mesh();
         self.project = Some(ProjectState {
             case_path: case_path.clone(),
             config: CaseConfig {
@@ -449,6 +524,7 @@ impl AppState {
                     let node_count = mesh.nodes.len();
                     let element_count = mesh.domain_cells().len();
                     self.material_editor = MaterialEditor::from_spec(&config.material);
+                    self.viewport.set_mesh(&mesh);
                     self.project = Some(ProjectState {
                         case_path: pending.case_path.clone(),
                         config,

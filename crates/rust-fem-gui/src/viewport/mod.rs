@@ -1,0 +1,265 @@
+//! Deep viewport module: mesh surface preparation, camera math, picking, and
+//! wgpu rendering behind a narrow CPU-facing interface.
+//!
+//! `AppState` owns `Viewport` and feeds it a read-only `Mesh` whenever the
+//! project mesh changes. UI code calls camera commands and paints the viewport;
+//! picking events are returned to `AppState`, which owns selection state.
+
+mod camera;
+mod render;
+mod scene;
+
+use std::sync::Arc;
+
+use rust_fem::mesh::Mesh;
+
+use camera::Camera;
+use scene::Scene;
+
+/// Selection highlight passed from `AppState` to the viewport renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Highlight {
+    #[default]
+    None,
+    PhysicalGroup(usize),
+    Node(usize),
+}
+
+/// Picking result emitted by the viewport for `AppState` to apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportEvent {
+    SelectPhysicalGroup(usize),
+    SelectNode(usize),
+}
+
+/// Install viewport GPU resources into the eframe render state.
+///
+/// Must be called once from the native app creation context. Headless tests
+/// never call this and never require a GPU.
+pub fn install_gpu(render_state: &eframe::egui_wgpu::RenderState) {
+    render::install_gpu(render_state);
+}
+
+pub struct Viewport {
+    scene: Option<Scene>,
+    camera: Camera,
+    revision: u64,
+    fit_requested: bool,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Viewport {
+    pub fn new() -> Self {
+        Self {
+            scene: None,
+            camera: Camera::default(),
+            revision: 0,
+            fit_requested: false,
+        }
+    }
+
+    pub fn has_scene(&self) -> bool {
+        self.scene.is_some()
+    }
+
+    /// Rebuild the reference surface triangulation and CPU BVH once for a
+    /// replaced Mesh, then request a fit on the next layout pass. 2D meshes
+    /// start in top view looking down `-Z`.
+    pub fn set_mesh(&mut self, mesh: &Mesh) {
+        let scene = Scene::from_mesh(mesh);
+        self.camera = Camera::initial(scene.bounds, mesh.dim, 16.0 / 9.0);
+        self.scene = Some(scene);
+        self.revision = self.revision.wrapping_add(1);
+        self.fit_requested = true;
+    }
+
+    pub fn clear_mesh(&mut self) {
+        self.scene = None;
+        self.camera = Camera::default();
+        self.revision = self.revision.wrapping_add(1);
+        self.fit_requested = false;
+    }
+
+    /// True once after a Mesh replacement until the viewport fits its bounds.
+    pub fn take_fit_request(&mut self) -> bool {
+        std::mem::take(&mut self.fit_requested)
+    }
+
+    pub fn fit_view(&mut self, viewport_size: [f64; 2]) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let aspect = if viewport_size[0] > 0.0 && viewport_size[1] > 0.0 {
+            viewport_size[0] / viewport_size[1]
+        } else {
+            16.0 / 9.0
+        };
+        self.camera.fit_bounds(&scene.bounds, aspect);
+        self.fit_requested = false;
+    }
+
+    pub fn orbit(&mut self, dx_px: f64, dy_px: f64) {
+        self.camera.orbit(dx_px, dy_px);
+    }
+
+    pub fn pan(&mut self, dx_px: f64, dy_px: f64, viewport_size: [f64; 2]) {
+        self.camera.pan(dx_px, dy_px, viewport_size);
+    }
+
+    pub fn zoom(&mut self, scroll_delta: f64) {
+        self.camera.zoom(scroll_delta);
+    }
+
+    /// Pick a node (screen tolerance) or physical group (boundary edge/face).
+    pub fn pick(&self, screen: [f64; 2], viewport_size: [f64; 2]) -> Option<ViewportEvent> {
+        if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        if let Some(node) = scene.pick_node(
+            &self.camera,
+            screen,
+            viewport_size,
+            scene::NODE_PICK_TOLERANCE_PX,
+        ) {
+            return Some(ViewportEvent::SelectNode(node));
+        }
+        scene
+            .pick_group(
+                &self.camera,
+                screen,
+                viewport_size,
+                scene::EDGE_PICK_TOLERANCE_PX,
+            )
+            .map(ViewportEvent::SelectPhysicalGroup)
+    }
+
+    /// Project a 0-based mesh node index to viewport point coordinates.
+    pub fn project_node(&self, node_index: usize, viewport_size: [f64; 2]) -> Option<[f64; 2]> {
+        let scene = self.scene.as_ref()?;
+        let point = *scene.vertices.get(node_index)?;
+        self.camera.project(point, viewport_size)
+    }
+
+    /// Add the wgpu paint callback to `ui` for `rect`.
+    pub fn paint(&self, ui: &mut egui::Ui, rect: egui::Rect, highlight: Highlight) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let aspect = (rect.width() as f64 / rect.height() as f64).max(1e-6);
+        let view_proj = self.camera.view_projection_matrix(aspect).to_cols_f32();
+        let callback = render::ViewportCallback {
+            revision: self.revision,
+            scene: Arc::clone(&scene.render),
+            view_proj,
+            highlight,
+        };
+        let paint_callback = eframe::egui_wgpu::Callback::new_paint_callback(rect, callback);
+        ui.painter().add(egui::Shape::Callback(paint_callback));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use approx::assert_relative_eq;
+    use rust_fem::mesh::{structured_hex, structured_quad};
+
+    use super::*;
+
+    #[test]
+    fn two_d_mesh_fits_xy_top_view_and_projects_corners() {
+        let mesh = structured_quad(2, 1, 4.0, 2.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        assert!(viewport.has_scene());
+        assert!(viewport.take_fit_request());
+        assert!(!viewport.take_fit_request());
+        viewport.fit_view([800.0, 600.0]);
+
+        let min = viewport.project_node(0, [800.0, 600.0]).unwrap();
+        let max = viewport.project_node(5, [800.0, 600.0]).unwrap();
+        assert!(min[0] > 0.0 && min[0] < max[0] && max[0] < 800.0);
+        assert!(max[1] > 0.0 && max[1] < min[1] && min[1] < 600.0);
+        assert_relative_eq!((min[0] + max[0]) * 0.5, 400.0, epsilon = 1e-6);
+        assert_relative_eq!((min[1] + max[1]) * 0.5, 300.0, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn node_pick_returns_node_event() {
+        let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        viewport.fit_view([800.0, 600.0]);
+        let pos = viewport.project_node(0, [800.0, 600.0]).unwrap();
+        assert_eq!(
+            viewport.pick(pos, [800.0, 600.0]),
+            Some(ViewportEvent::SelectNode(0))
+        );
+    }
+
+    #[test]
+    fn two_d_boundary_pick_returns_physical_group_event() {
+        let mesh = structured_quad(4, 4, 4.0, 4.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        viewport.fit_view([800.0, 600.0]);
+        let a = viewport.project_node(0, [800.0, 600.0]).unwrap();
+        let b = viewport.project_node(1, [800.0, 600.0]).unwrap();
+        let midpoint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        assert_eq!(
+            viewport.pick(midpoint, [800.0, 600.0]),
+            Some(ViewportEvent::SelectPhysicalGroup(0))
+        );
+    }
+
+    #[test]
+    fn three_d_top_view_picks_boundary_face_group() {
+        let mesh = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        // Replace the 3D default view with a top view through the same camera math.
+        viewport.camera.yaw = 0.0;
+        viewport.camera.pitch = std::f64::consts::FRAC_PI_2;
+        viewport.fit_view([800.0, 600.0]);
+        assert_eq!(
+            viewport.pick([400.0, 300.0], [800.0, 600.0]),
+            Some(ViewportEvent::SelectPhysicalGroup(5))
+        );
+    }
+
+    #[test]
+    fn replacing_mesh_rebuilds_scene_and_resets_view_fit() {
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&structured_quad(1, 1, 1.0, 1.0, false));
+        assert!(viewport.take_fit_request());
+        viewport.fit_view([800.0, 600.0]);
+        assert!(!viewport.take_fit_request());
+
+        viewport.set_mesh(&structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false));
+        assert!(viewport.take_fit_request());
+        assert!(
+            (viewport.camera.pitch - std::f64::consts::FRAC_PI_2).abs() > 1e-3,
+            "replacement 3D mesh should use the default perspective orbit view"
+        );
+        assert!(viewport.project_node(7, [800.0, 600.0]).is_some());
+    }
+
+    #[test]
+    fn clear_mesh_removes_scene_and_picking() {
+        let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        viewport.clear_mesh();
+        assert!(!viewport.has_scene());
+        assert_eq!(viewport.pick([400.0, 300.0], [800.0, 600.0]), None);
+        assert!(viewport.project_node(0, [800.0, 600.0]).is_none());
+    }
+}

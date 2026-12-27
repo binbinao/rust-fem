@@ -2,13 +2,17 @@ use eframe::egui;
 
 use rust_fem_gui::app::AppState;
 use rust_fem_gui::ui;
+use rust_fem_gui::viewport;
 
 struct PrePostApp {
     state: AppState,
 }
 
 impl PrePostApp {
-    fn new() -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        if let Some(render_state) = cc.wgpu_render_state.as_ref() {
+            viewport::install_gpu(render_state);
+        }
         Self {
             state: AppState::new(),
         }
@@ -36,11 +40,12 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 640.0]),
+        depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(
         "rust-fem Pre/Post",
         options,
-        Box::new(|_cc| Ok(Box::new(PrePostApp::new()))),
+        Box::new(|cc| Ok(Box::new(PrePostApp::new(cc)))),
     )
 }

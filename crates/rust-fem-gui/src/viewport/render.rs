@@ -1,0 +1,567 @@
+//! wgpu render callback and persistent GPU resources for the viewport.
+//!
+//! GPU resources live in `egui_wgpu::CallbackResources` and are installed once
+//! from the eframe creation context. `CallbackTrait::paint` draws in the same
+//! render pass as egui with `draw_indexed`; no indirect draws, LOD, frustum
+//! culling, or GPU ID-buffer picking are used.
+
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
+use eframe::wgpu;
+use eframe::wgpu::util::DeviceExt;
+use egui::epaint::PaintCallbackInfo;
+
+use super::Highlight;
+use super::scene::RenderScene;
+
+const VIEWPORT_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+
+struct VertexOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_position: vec3<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) position: vec3<f32>) -> VertexOut {
+    var out: VertexOut;
+    out.world_position = position;
+    out.clip_position = uniforms.view_proj * vec4<f32>(position, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_mesh(in: VertexOut) -> @location(0) vec4<f32> {
+    let face_normal = normalize(cross(dpdx(in.world_position), dpdy(in.world_position)));
+    let light_dir = normalize(vec3<f32>(0.35, -0.5, 0.8));
+    let diffuse = abs(dot(face_normal, light_dir));
+    let shaded = 0.32 + 0.68 * diffuse;
+    let base_color = vec3<f32>(0.36, 0.55, 0.78);
+    return vec4<f32>(base_color * shaded, 1.0);
+}
+
+@fragment
+fn fs_highlight(_in: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.55, 0.16, 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuVertex {
+    position: [f32; 3],
+}
+
+impl GpuVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+
+    const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &Self::ATTRIBUTES,
+    };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Uniforms {
+    view_proj: [[f32; 4]; 4],
+}
+
+/// Frame data carried by the egui paint callback. Cheap to clone: scene
+/// topology is shared through `Arc`, camera changes only replace the matrix.
+#[derive(Clone)]
+pub(crate) struct ViewportCallback {
+    pub revision: u64,
+    pub scene: Arc<RenderScene>,
+    pub view_proj: [[f32; 4]; 4],
+    pub highlight: Highlight,
+}
+
+impl CallbackTrait for ViewportCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen_descriptor: &ScreenDescriptor,
+        _egui_encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(gpu) = callback_resources.get_mut::<ViewportGpu>() {
+            gpu.sync(device, queue, self);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        info: PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &CallbackResources,
+    ) {
+        let Some(gpu) = callback_resources.get::<ViewportGpu>() else {
+            return;
+        };
+        let viewport = info.viewport_in_pixels();
+        let clip = info.clip_rect_in_pixels();
+        let screen_width = i32::try_from(info.screen_size_px[0]).unwrap_or(i32::MAX);
+        let screen_height = i32::try_from(info.screen_size_px[1]).unwrap_or(i32::MAX);
+        let left = viewport.left_px.max(clip.left_px).max(0);
+        let top = viewport.top_px.max(clip.top_px).max(0);
+        let right = (viewport.left_px + viewport.width_px)
+            .min(clip.left_px + clip.width_px)
+            .min(screen_width);
+        let bottom = (viewport.top_px + viewport.height_px)
+            .min(clip.top_px + clip.height_px)
+            .min(screen_height);
+        if right <= left || bottom <= top {
+            return;
+        }
+        render_pass.set_scissor_rect(
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        );
+        gpu.draw(render_pass);
+    }
+}
+
+pub(crate) struct ViewportGpu {
+    mesh_pipeline: wgpu::RenderPipeline,
+    highlight_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    vertex_buffer: Option<wgpu::Buffer>,
+    triangle_index_buffer: Option<wgpu::Buffer>,
+    triangle_index_count: u32,
+    highlight_triangle_buffer: Option<wgpu::Buffer>,
+    highlight_triangle_count: u32,
+    highlight_line_buffer: Option<wgpu::Buffer>,
+    highlight_line_count: u32,
+    loaded_revision: Option<u64>,
+    highlight_key: Option<(u64, Highlight)>,
+}
+
+impl ViewportGpu {
+    fn new(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        depth_format: Option<wgpu::TextureFormat>,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viewport_shader"),
+            source: wgpu::ShaderSource::Wgsl(VIEWPORT_SHADER.into()),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viewport_bind_group_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viewport_pipeline_layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport_uniforms"),
+            size: std::mem::size_of::<Uniforms>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viewport_bind_group"),
+            layout: &bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let create_pipeline = |label: &str,
+                               topology: wgpu::PrimitiveTopology,
+                               fragment_entry: &str,
+                               depth_write: bool,
+                               depth_compare: wgpu::CompareFunction,
+                               bias: wgpu::DepthBiasState|
+         -> wgpu::RenderPipeline {
+            let depth_stencil = depth_format.map(|format| wgpu::DepthStencilState {
+                format,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(depth_compare),
+                stencil: wgpu::StencilState::default(),
+                bias,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(GpuVertex::LAYOUT)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let mesh_pipeline = create_pipeline(
+            "viewport_mesh_pipeline",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_mesh",
+            true,
+            wgpu::CompareFunction::Less,
+            wgpu::DepthBiasState::default(),
+        );
+        let highlight_pipeline = create_pipeline(
+            "viewport_highlight_pipeline",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_highlight",
+            false,
+            wgpu::CompareFunction::LessEqual,
+            wgpu::DepthBiasState {
+                constant: -1,
+                slope_scale: -1.0,
+                clamp: 0.0,
+            },
+        );
+        let line_pipeline = create_pipeline(
+            "viewport_line_pipeline",
+            wgpu::PrimitiveTopology::LineList,
+            "fs_highlight",
+            false,
+            wgpu::CompareFunction::LessEqual,
+            wgpu::DepthBiasState::default(),
+        );
+
+        Self {
+            mesh_pipeline,
+            highlight_pipeline,
+            line_pipeline,
+            uniform_buffer,
+            bind_group,
+            vertex_buffer: None,
+            triangle_index_buffer: None,
+            triangle_index_count: 0,
+            highlight_triangle_buffer: None,
+            highlight_triangle_count: 0,
+            highlight_line_buffer: None,
+            highlight_line_count: 0,
+            loaded_revision: None,
+            highlight_key: None,
+        }
+    }
+
+    fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &ViewportCallback) {
+        queue.write_buffer(
+            &self.uniform_buffer,
+            0,
+            bytemuck::bytes_of(&Uniforms {
+                view_proj: frame.view_proj,
+            }),
+        );
+
+        if self.loaded_revision != Some(frame.revision) {
+            self.vertex_buffer = if frame.scene.positions.is_empty() {
+                None
+            } else {
+                Some(
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("viewport_positions"),
+                        contents: bytemuck::cast_slice(&frame.scene.positions),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    }),
+                )
+            };
+            self.triangle_index_buffer = create_index_buffer(
+                device,
+                "viewport_triangle_indices",
+                &frame.scene.triangle_indices,
+            );
+            self.triangle_index_count =
+                u32::try_from(frame.scene.triangle_indices.len()).unwrap_or(u32::MAX);
+            self.loaded_revision = Some(frame.revision);
+            self.highlight_key = None;
+        }
+
+        let highlight_key = (frame.revision, frame.highlight);
+        if self.highlight_key != Some(highlight_key) {
+            let (triangles, lines): (&[u32], &[u32]) = match frame.highlight {
+                Highlight::PhysicalGroup(index) => (
+                    frame
+                        .scene
+                        .group_triangles
+                        .get(index)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]),
+                    frame
+                        .scene
+                        .group_lines
+                        .get(index)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]),
+                ),
+                Highlight::None | Highlight::Node(_) => (&[], &[]),
+            };
+            self.highlight_triangle_buffer =
+                create_index_buffer(device, "viewport_highlight_triangles", triangles);
+            self.highlight_triangle_count = u32::try_from(triangles.len()).unwrap_or(u32::MAX);
+            self.highlight_line_buffer =
+                create_index_buffer(device, "viewport_highlight_lines", lines);
+            self.highlight_line_count = u32::try_from(lines.len()).unwrap_or(u32::MAX);
+            self.highlight_key = Some(highlight_key);
+        }
+    }
+
+    fn draw(&self, render_pass: &mut wgpu::RenderPass<'static>) {
+        render_pass.set_bind_group(0, &self.bind_group, &[]);
+        let Some(vertex_buffer) = &self.vertex_buffer else {
+            return;
+        };
+        if let Some(index_buffer) = &self.triangle_index_buffer
+            && self.triangle_index_count > 0
+        {
+            render_pass.set_pipeline(&self.mesh_pipeline);
+            render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            render_pass.draw_indexed(0..self.triangle_index_count, 0, 0..1);
+        }
+        if let Some(index_buffer) = &self.highlight_triangle_buffer
+            && self.highlight_triangle_count > 0
+        {
+            render_pass.set_pipeline(&self.highlight_pipeline);
+            render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            render_pass.draw_indexed(0..self.highlight_triangle_count, 0, 0..1);
+        }
+        if let Some(index_buffer) = &self.highlight_line_buffer
+            && self.highlight_line_count > 0
+        {
+            render_pass.set_pipeline(&self.line_pipeline);
+            render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            render_pass.draw_indexed(0..self.highlight_line_count, 0, 0..1);
+        }
+    }
+}
+
+fn create_index_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    indices: &[u32],
+) -> Option<wgpu::Buffer> {
+    if indices.is_empty() {
+        return None;
+    }
+    Some(
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        }),
+    )
+}
+
+/// Install GPU resources into the eframe render state. Called once from the
+/// native application creation context; keeps wgpu details out of `main`.
+pub(crate) fn install_gpu(render_state: &RenderState) {
+    let depth_format = egui_wgpu::depth_format_from_bits(24, 0);
+    let gpu = ViewportGpu::new(
+        &render_state.device,
+        render_state.target_format,
+        depth_format,
+    );
+    render_state
+        .renderer
+        .write()
+        .callback_resources
+        .insert::<ViewportGpu>(gpu);
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_fem::mesh::structured_quad;
+
+    use super::super::camera::Camera;
+    use super::super::scene::Scene;
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a GPU adapter; run with cargo test -p rust-fem-gui --offline -- --ignored viewport_gpu_draws_mesh_offscreen"]
+    fn viewport_gpu_draws_mesh_offscreen() {
+        use std::time::Duration;
+
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("wgpu adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("wgpu device");
+
+        let target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let depth_format = wgpu::TextureFormat::Depth24Plus;
+        let mut gpu = ViewportGpu::new(&device, target_format, Some(depth_format));
+
+        let mesh = structured_quad(1, 1, 1.0, 1.0, true);
+        let scene = Scene::from_mesh(&mesh);
+        let camera = Camera::initial(scene.bounds, 2, 1.0);
+        let frame = ViewportCallback {
+            revision: 1,
+            scene: Arc::clone(&scene.render),
+            view_proj: camera.view_projection_matrix(1.0).to_cols_f32(),
+            highlight: Highlight::PhysicalGroup(4),
+        };
+        gpu.sync(&device, &queue, &frame);
+
+        let width = 256u32;
+        let height = 256u32;
+        let color_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport_smoke_color"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport_smoke_depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: depth_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("viewport_smoke_encoder"),
+        });
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("viewport_smoke_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &color_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            gpu.draw(&mut pass);
+        }
+
+        let bytes_per_row = width * 4;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport_smoke_readback"),
+            size: (bytes_per_row * height) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &color_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("map callback")
+            .expect("map ok");
+        let pixels = slice.get_mapped_range().expect("mapped range");
+        let any_lit = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0);
+        assert!(any_lit, "viewport render should produce non-black pixels");
+    }
+}
