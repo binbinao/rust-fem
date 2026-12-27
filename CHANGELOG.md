@@ -2,6 +2,22 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.2.1 - 2026-12-27
+
+### Features
+- Added a runnable 3D Hex8 cantilever beam example (`examples/cantilever_3d/`): 4 m × 1 m × 1 m structured 12 × 4 × 4 mesh, `ThreeDimensional` material, fixed left face, downward right-face traction, committed Gmsh 2.2 mesh and CLI verification values.
+- Added a top-level `examples/README.md` index linking all runnable cases.
+
+### Documentation
+- Added per-case Chinese operation guides (`操作说明.md`) for `cantilever_q4` and `cantilever_3d` covering GUI workflow (open case, Check Model, Solve, Results visualization, node probe/extrema), CLI execution with expected reports, and mesh regeneration commands.
+- Linked the operation guides from each example README and the root README.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo` generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.2.1 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `v0.2.1` macOS release asset SHA-256 `80b66c340aa9a5973e76dd38f6b759098bc7d7c8af6db64cef0bd95f8b46fd8a` (`CFBundleVersion=20261227.120928`).
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.2.0 - 2026-12-27
 
 ### Features

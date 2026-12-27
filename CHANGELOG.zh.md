@@ -2,6 +2,22 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.2.1 - 2026-12-27
+
+### 新功能
+- 新增可运行的 3D Hex8 悬臂梁示例（`examples/cantilever_3d/`）：4 m × 1 m × 1 m、12 × 4 × 4 结构化网格、`ThreeDimensional` 材料、左端面全约束、右端面向下载荷，附已提交 Gmsh 2.2 网格与 CLI 验证结果。
+- 新增顶层 `examples/README.md` 案例索引。
+
+### 文档
+- 为 `cantilever_q4` 与 `cantilever_3d` 各新增中文逐步操作说明（`操作说明.md`），覆盖 GUI 流程（打开案例、Check Model、Solve、结果显示、节点探针/极值）、CLI 运行与预期报告、网格重新生成命令。
+- 从各示例 README 与根 README 链接到操作说明。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo` 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.2.1 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新版产物**：`v0.2.1` macOS 发布资产 SHA-256 `80b66c340aa9a5973e76dd38f6b759098bc7d7c8af6db64cef0bd95f8b46fd8a`（`CFBundleVersion=20261227.120928`）。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.2.0 - 2026-12-27
 
 ### 新功能
