@@ -20,14 +20,15 @@ use crate::diagnostics;
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
 use crate::mesh_generate;
-use crate::mesh_import::{self, ImportProgress, ImportedMesh};
+use crate::mesh_import::{self, ImportProgress};
 use crate::mesh_metrics::{self, MeshMetrics};
+use crate::mesh_prepare::{self, PreparedMesh};
 use crate::project_io;
 use crate::results::{
     RangeMode, ResultCache, ResultDisplayState, ResultField, ResultProbe, ScaleMode,
     effective_scale, parse_custom_scale, parse_manual_range, validate_result,
 };
-use crate::viewport::{Highlight, Viewport, ViewportEvent};
+use crate::viewport::{GpuBufferError, Highlight, Viewport, ViewportEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeSelection {
@@ -284,9 +285,20 @@ struct PendingOpen {
 }
 
 enum OpenMeshOutcome {
-    Loaded(Mesh),
+    Loaded(Box<PreparedMesh>),
     Cancelled,
     Failed { error: GmshError, message: String },
+}
+
+struct PreparedImportedMesh {
+    prepared: PreparedMesh,
+    relative_mesh_path: PathBuf,
+    converted: bool,
+}
+
+struct PreparedSolveOutcome {
+    result: Result<AnalysisResult, FemError>,
+    cache: Option<ResultCache>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +389,7 @@ pub struct AppState {
     pub(crate) probed_result_node: Option<usize>,
     result_revision: u64,
     field_revision: u64,
+    last_gpu_error: Option<GpuBufferError>,
     viewport: Viewport,
     jobs: Jobs,
     gmsh_config: GmshConfig,
@@ -385,6 +398,7 @@ pub struct AppState {
     pending_mesh_overwrite: Option<PendingMeshOverwrite>,
     pending_solve_job: Option<PendingSolveJob>,
     mesh_task_state: Option<MeshTaskState>,
+    open_mesh_stage: Option<String>,
     solve_task_state: Option<SolveTaskState>,
     generate_dialog_open: bool,
     generate_max_size_text: String,
@@ -423,6 +437,7 @@ impl AppState {
             probed_result_node: None,
             result_revision: 0,
             field_revision: 0,
+            last_gpu_error: None,
             viewport: Viewport::new(),
             jobs: Jobs::with_runner(runner),
             gmsh_config,
@@ -431,6 +446,7 @@ impl AppState {
             pending_mesh_overwrite: None,
             pending_solve_job: None,
             mesh_task_state: None,
+            open_mesh_stage: None,
             solve_task_state: None,
             generate_dialog_open: false,
             generate_max_size_text: String::new(),
@@ -609,7 +625,11 @@ impl AppState {
         );
     }
 
-    fn install_solve_result(&mut self, result: AnalysisResult) -> Result<(), String> {
+    fn install_solve_result(
+        &mut self,
+        result: AnalysisResult,
+        prepared_cache: Option<ResultCache>,
+    ) -> Result<(), String> {
         let mesh_dim = {
             let project = self.project.as_ref().ok_or_else(|| {
                 "AnalysisResult arrived without an open Analysis Case".to_string()
@@ -621,7 +641,9 @@ impl AppState {
             validate_result(mesh, &result)?;
             mesh.dim
         };
-        let cache = ResultCache::new(mesh_dim, &result);
+        let cache = prepared_cache
+            .filter(|cache| cache.mesh_dim == mesh_dim)
+            .unwrap_or_else(|| ResultCache::new(mesh_dim, &result));
         self.result_revision = self.result_revision.wrapping_add(1);
         self.field_revision = self.field_revision.wrapping_add(1);
         self.result_display.reset_for_dim(mesh_dim);
@@ -935,8 +957,25 @@ impl AppState {
         self.clear_result_view();
         let job_id = self.jobs.submit_custom(move |_control, emit| {
             emit(JobProgress::Stage("Solving linear system…".into()));
-            let result = LinearStaticAnalysis::solve(&mesh, &config);
-            Box::new(result) as crate::jobs::JobPayload
+            let outcome = match LinearStaticAnalysis::solve(&mesh, &config) {
+                Ok(result) => {
+                    let cache = if validate_result(&mesh, &result).is_ok() {
+                        emit(JobProgress::Stage("Preparing result cache…".into()));
+                        Some(ResultCache::prepare_all(mesh.dim, &result))
+                    } else {
+                        None
+                    };
+                    PreparedSolveOutcome {
+                        result: Ok(result),
+                        cache,
+                    }
+                }
+                Err(error) => PreparedSolveOutcome {
+                    result: Err(error),
+                    cache: None,
+                },
+            };
+            Box::new(outcome) as crate::jobs::JobPayload
         });
         self.pending_solve_job = Some(PendingSolveJob { job_id, case_path });
         self.solve_task_state = Some(SolveTaskState {
@@ -961,6 +1000,10 @@ impl AppState {
 
     pub fn mesh_task_state(&self) -> Option<&MeshTaskState> {
         self.mesh_task_state.as_ref()
+    }
+
+    pub fn open_mesh_stage(&self) -> Option<&str> {
+        self.open_mesh_stage.as_deref()
     }
 
     pub fn import_state(&self) -> Option<&MeshTaskState> {
@@ -1226,12 +1269,18 @@ impl AppState {
                     return;
                 };
                 self.solve_task_state = None;
-                let result = match payload.downcast::<Result<AnalysisResult, FemError>>() {
-                    Ok(result) => *result,
-                    Err(_) => {
-                        self.push_error("Solve failed: unexpected job output");
-                        return;
+                let (result, prepared_cache) = match payload.downcast::<PreparedSolveOutcome>() {
+                    Ok(outcome) => {
+                        let outcome = *outcome;
+                        (outcome.result, outcome.cache)
                     }
+                    Err(payload) => match payload.downcast::<Result<AnalysisResult, FemError>>() {
+                        Ok(result) => (*result, None),
+                        Err(_) => {
+                            self.push_error("Solve failed: unexpected job output");
+                            return;
+                        }
+                    },
                 };
                 if self
                     .project
@@ -1242,7 +1291,7 @@ impl AppState {
                     return;
                 }
                 match result {
-                    Ok(result) => match self.install_solve_result(result) {
+                    Ok(result) => match self.install_solve_result(result, prepared_cache) {
                         Ok(()) => {
                             let max_displacement = self
                                 .project
@@ -1488,7 +1537,16 @@ impl AppState {
                 allow_overwrite,
                 &|| control.is_cancelled(),
                 &mut progress,
-            );
+            )
+            .map(|imported| {
+                let mut stage = |stage: &str| emit(JobProgress::Stage(stage.to_string()));
+                let prepared = mesh_prepare::prepare_mesh_view(imported.mesh, &mut stage);
+                PreparedImportedMesh {
+                    prepared,
+                    relative_mesh_path: imported.relative_mesh_path,
+                    converted: imported.converted,
+                }
+            });
             Box::new(result) as crate::jobs::JobPayload
         });
         self.pending_mesh_job = Some(PendingMeshJob {
@@ -1542,7 +1600,16 @@ impl AppState {
                 allow_overwrite,
                 &|| control.is_cancelled(),
                 &mut progress,
-            );
+            )
+            .map(|imported| {
+                let mut stage = |stage: &str| emit(JobProgress::Stage(stage.to_string()));
+                let prepared = mesh_prepare::prepare_mesh_view(imported.mesh, &mut stage);
+                PreparedImportedMesh {
+                    prepared,
+                    relative_mesh_path: imported.relative_mesh_path,
+                    converted: imported.converted,
+                }
+            });
             Box::new(result) as crate::jobs::JobPayload
         });
         self.pending_mesh_job = Some(PendingMeshJob {
@@ -1614,6 +1681,7 @@ impl AppState {
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
         self.open_cancelling = false;
+        self.open_mesh_stage = None;
         self.last_validation = None;
         self.result_display = ResultDisplayState::new(2);
         self.clear_result_view();
@@ -1670,6 +1738,7 @@ impl AppState {
         }
         self.pending_mesh_overwrite = None;
         self.mesh_task_state = None;
+        self.open_mesh_stage = None;
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
         let config = match project_io::load_config(&case_path) {
@@ -1682,6 +1751,7 @@ impl AppState {
         let input = config.mesh_path.clone();
         let gmsh_config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {
+            emit(JobProgress::Stage("Loading mesh…".into()));
             let mut progress = |event: ImportProgress| {
                 emit_import_progress(&mut *emit, event);
             };
@@ -1691,7 +1761,11 @@ impl AppState {
                 &|| control.is_cancelled(),
                 &mut progress,
             ) {
-                Ok(mesh) => OpenMeshOutcome::Loaded(mesh),
+                Ok(mesh) => {
+                    let mut stage = |stage: &str| emit(JobProgress::Stage(stage.to_string()));
+                    let prepared = mesh_prepare::prepare_mesh_view(mesh, &mut stage);
+                    OpenMeshOutcome::Loaded(Box::new(prepared))
+                }
                 Err(GmshError::Cancelled) => OpenMeshOutcome::Cancelled,
                 Err(error) => {
                     let message = format!("failed to load Mesh '{}': {error}", input.display());
@@ -1700,6 +1774,7 @@ impl AppState {
             };
             Box::new(outcome) as crate::jobs::JobPayload
         });
+        self.open_mesh_stage = Some("Loading mesh…".into());
         self.pending_open = Some(PendingOpen {
             job_id,
             case_path: case_path.clone(),
@@ -1714,6 +1789,25 @@ impl AppState {
         for event in self.jobs.poll() {
             self.handle_job_event(event);
         }
+        self.poll_gpu_errors();
+    }
+
+    fn poll_gpu_errors(&mut self) {
+        let current = self.viewport.gpu_error();
+        if current == self.last_gpu_error {
+            return;
+        }
+        if let Some(error) = &current {
+            self.diagnostics.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                phase: DiagnosticPhase::General,
+                code: Some(error.code().into()),
+                message: error.message(),
+                target: None,
+                detail: None,
+            });
+        }
+        self.last_gpu_error = current;
     }
 
     fn handle_job_event(&mut self, event: JobEvent) {
@@ -1747,6 +1841,7 @@ impl AppState {
         match event.output {
             JobOutput::Progress(JobProgress::Stage(stage)) => {
                 self.pending_open = Some(pending);
+                self.open_mesh_stage = Some(stage.clone());
                 self.push_info(format!("Mesh load stage: {stage}"));
             }
             JobOutput::Progress(JobProgress::Log(line)) => {
@@ -1755,6 +1850,7 @@ impl AppState {
             }
             JobOutput::Custom(payload) => {
                 self.open_cancelling = false;
+                self.open_mesh_stage = None;
                 let outcome = match payload.downcast::<OpenMeshOutcome>() {
                     Ok(outcome) => *outcome,
                     Err(_) => {
@@ -1763,7 +1859,7 @@ impl AppState {
                     }
                 };
                 match outcome {
-                    OpenMeshOutcome::Loaded(mesh) => self.apply_opened_mesh(pending, mesh),
+                    OpenMeshOutcome::Loaded(prepared) => self.apply_opened_mesh(pending, *prepared),
                     OpenMeshOutcome::Cancelled => {
                         let message = format!(
                             "Mesh load cancelled: {}",
@@ -1789,7 +1885,13 @@ impl AppState {
         }
     }
 
-    fn apply_opened_mesh(&mut self, pending: PendingOpen, mesh: Mesh) {
+    fn apply_opened_mesh(&mut self, pending: PendingOpen, prepared: PreparedMesh) {
+        let PreparedMesh {
+            mesh,
+            metrics,
+            scene,
+            warnings,
+        } = prepared;
         let mut config = pending.config;
         let mut normalized_body_force = false;
         let mut normalized_loads = false;
@@ -1818,15 +1920,16 @@ impl AppState {
                 }
             }
         }
+        let mesh_dim = mesh.dim;
         let node_count = mesh.nodes.len();
-        let element_count = mesh.domain_cells().len();
-        let metrics = Some(mesh_metrics::mesh_metrics(&mesh));
+        let element_count = metrics.domain_element_count;
+        let metrics = Some(metrics);
         let mesh_path = config.mesh_path.clone();
         self.material_editor = MaterialEditor::from_spec(&config.material);
         self.last_validation = None;
-        self.result_display = ResultDisplayState::new(mesh.dim);
+        self.result_display = ResultDisplayState::new(mesh_dim);
         self.clear_result_view();
-        self.viewport.set_mesh(&mesh);
+        self.viewport.set_prepared_mesh(mesh_dim, scene);
         self.project = Some(ProjectState {
             case_path: pending.case_path.clone(),
             config,
@@ -1836,6 +1939,7 @@ impl AppState {
             analysis_result: None,
             result_stale: false,
         });
+        self.push_mesh_preparation_warnings(&warnings);
         self.select(TreeSelection::Mesh);
         self.push_info(format!(
             "Opened Analysis Case: {}",
@@ -1877,7 +1981,7 @@ impl AppState {
                 };
                 self.mesh_task_state = None;
                 let operation = operation_label(pending.kind);
-                let result = match payload.downcast::<Result<ImportedMesh, GmshError>>() {
+                let result = match payload.downcast::<Result<PreparedImportedMesh, GmshError>>() {
                     Ok(result) => *result,
                     Err(_) => {
                         self.push_error(format!("Mesh {operation} failed: unexpected job output"));
@@ -1908,12 +2012,22 @@ impl AppState {
         }
     }
 
-    fn apply_mesh_job_result(&mut self, pending: PendingMeshJob, imported: ImportedMesh) {
-        let mesh = imported.mesh;
+    fn apply_mesh_job_result(&mut self, pending: PendingMeshJob, imported: PreparedImportedMesh) {
+        let PreparedImportedMesh {
+            prepared,
+            relative_mesh_path,
+            converted,
+        } = imported;
+        let PreparedMesh {
+            mesh,
+            metrics,
+            scene,
+            warnings,
+        } = prepared;
         let mesh_dim = mesh.dim;
         let node_count = mesh.nodes.len();
-        let element_count = mesh.domain_cells().len();
-        let metrics = Some(mesh_metrics::mesh_metrics(&mesh));
+        let element_count = metrics.domain_element_count;
+        let metrics = Some(metrics);
         let operation = operation_label(pending.kind);
         let Some(project) = self.project.as_mut() else {
             self.push_warning(format!(
@@ -1927,7 +2041,7 @@ impl AppState {
             ));
             return;
         }
-        self.viewport.set_mesh(&mesh);
+        self.viewport.set_prepared_mesh(mesh_dim, scene);
         if !self.material_editor.defined()
             && let Some(&kind) = allowed_material_kinds(mesh_dim).first()
         {
@@ -1937,11 +2051,12 @@ impl AppState {
         project.mesh = Some(mesh);
         project.metrics = metrics;
         self.result_display.reset_for_dim(mesh_dim);
+        self.push_mesh_preparation_warnings(&warnings);
         self.notify_model_changed();
         self.select(TreeSelection::Mesh);
         match pending.kind {
             MeshJobKind::Import => {
-                if imported.converted {
+                if converted {
                     self.push_info(format!(
                         "Converted Mesh '{}' to Gmsh 2.2 ASCII",
                         pending.input.display()
@@ -1949,7 +2064,7 @@ impl AppState {
                 }
                 self.push_info(format!(
                     "Imported Mesh '{}' saved to {}",
-                    imported.relative_mesh_path.display(),
+                    relative_mesh_path.display(),
                     pending.target.display()
                 ));
             }
@@ -1957,7 +2072,7 @@ impl AppState {
                 self.push_info(format!(
                     "Generated Mesh from {} ({}) saved to {}",
                     pending.input.display(),
-                    imported.relative_mesh_path.display(),
+                    relative_mesh_path.display(),
                     pending.target.display()
                 ));
             }
@@ -2194,6 +2309,19 @@ impl AppState {
         self.push_phase_diagnostic(diagnostic);
     }
 
+    fn push_mesh_preparation_warnings(&mut self, warnings: &[String]) {
+        for message in warnings {
+            self.diagnostics.push(Diagnostic {
+                severity: DiagnosticSeverity::Warning,
+                phase: DiagnosticPhase::General,
+                code: Some("LARGE_MESH".into()),
+                message: message.clone(),
+                target: None,
+                detail: None,
+            });
+        }
+    }
+
     pub(crate) fn push_gmsh_message(
         &mut self,
         severity: DiagnosticSeverity,
@@ -2222,5 +2350,69 @@ fn operation_label(kind: MeshJobKind) -> &'static str {
     match kind {
         MeshJobKind::Import => "import",
         MeshJobKind::Generate => "generation",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::InlineJobRunner;
+
+    #[test]
+    fn large_mesh_warnings_become_non_blocking_warning_diagnostics() {
+        let mut state = AppState::with_job_runner_and_gmsh(
+            Box::new(InlineJobRunner),
+            GmshConfig::without_gmsh(),
+        );
+        state.push_mesh_preparation_warnings(&[
+            "Large mesh: 500001 domain elements exceeds the 500000 soft limit; rendering continues"
+                .to_string(),
+        ]);
+        assert_eq!(state.diagnostics.len(), 1);
+        let diagnostic = &state.diagnostics[0];
+        assert_eq!(diagnostic.severity, DiagnosticSeverity::Warning);
+        assert_eq!(diagnostic.phase, DiagnosticPhase::General);
+        assert_eq!(diagnostic.code.as_deref(), Some("LARGE_MESH"));
+        assert!(diagnostic.message.contains("rendering continues"));
+        assert!(diagnostic.target.is_none());
+    }
+
+    #[test]
+    fn gpu_buffer_errors_become_one_structured_diagnostic_per_failure() {
+        let mut state = AppState::with_job_runner_and_gmsh(
+            Box::new(InlineJobRunner),
+            GmshConfig::without_gmsh(),
+        );
+        let error = GpuBufferError::BufferLimit {
+            resource: "positions",
+            required_bytes: 1024,
+            limit_bytes: 512,
+        };
+        state.viewport.set_gpu_error_for_test(Some(error.clone()));
+        state.poll_jobs();
+        state.poll_jobs();
+        let errors: Vec<_> = state
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.as_deref() == Some("GPU_BUFFER_LIMIT"))
+            .collect();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(errors[0].phase, DiagnosticPhase::General);
+        assert!(errors[0].message.contains("positions"));
+        assert!(errors[0].message.contains("1024"));
+
+        state.viewport.set_gpu_error_for_test(None);
+        state.poll_jobs();
+        state.viewport.set_gpu_error_for_test(Some(error));
+        state.poll_jobs();
+        assert_eq!(
+            state
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code.as_deref() == Some("GPU_BUFFER_LIMIT"))
+                .count(),
+            2
+        );
     }
 }

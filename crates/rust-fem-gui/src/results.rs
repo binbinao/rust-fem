@@ -137,7 +137,7 @@ pub fn validate_result(mesh: &Mesh, result: &AnalysisResult) -> Result<(), Strin
         ));
     }
     let n_nodes = mesh.nodes.len();
-    let n_elements = mesh.domain_cells().len();
+    let n_elements = crate::mesh_metrics::domain_cell_count(mesh);
     let dof = n_nodes * mesh.dim;
     if result.report.n_nodes != n_nodes {
         return Err(format!(
@@ -298,6 +298,19 @@ impl ResultCache {
         }
     }
 
+    /// Precompute displacement and every field allowed for `mesh_dim`.
+    ///
+    /// Called from the background Solve job so field switches on the UI thread
+    /// only look up cached buffers and never compute cloud fields.
+    pub fn prepare_all(mesh_dim: usize, result: &AnalysisResult) -> Self {
+        let mut cache = Self::new(mesh_dim, result);
+        for field in ResultField::fields_for_dim(mesh_dim) {
+            let cached = build_cached_field(mesh_dim, result, field);
+            cache.fields.insert(field, cached);
+        }
+        cache
+    }
+
     pub fn cached(&self, field: ResultField) -> Option<&CachedField> {
         self.fields.get(&field)
     }
@@ -311,40 +324,46 @@ impl ResultCache {
         if let Some(cached) = self.fields.get(&field) {
             return cached.clone();
         }
-        let values_f64 = compute_field_values_f64(mesh_dim, result, field);
-        let (min, max, min_node, max_node) = if values_f64.is_empty() {
-            (0.0, 0.0, 0, 0)
-        } else {
-            let mut min = f64::INFINITY;
-            let mut max = f64::NEG_INFINITY;
-            let mut min_node = 0;
-            let mut max_node = 0;
-            for (node, &value) in values_f64.iter().enumerate() {
-                if value < min {
-                    min = value;
-                    min_node = node;
-                }
-                if value > max {
-                    max = value;
-                    max_node = node;
-                }
-            }
-            (min, max, min_node, max_node)
-        };
-        let values_f64 = Arc::new(values_f64);
-        let values: Vec<f32> = values_f64.iter().map(|&value| value as f32).collect();
-        let cached = CachedField {
-            values: Arc::new(values),
-            values_f64,
-            min,
-            max,
-            min_node,
-            max_node,
-        };
+        let cached = build_cached_field(mesh_dim, result, field);
         self.fields.insert(field, cached.clone());
         cached
     }
+}
 
+fn build_cached_field(mesh_dim: usize, result: &AnalysisResult, field: ResultField) -> CachedField {
+    let values_f64 = compute_field_values_f64(mesh_dim, result, field);
+    let (min, max, min_node, max_node) = if values_f64.is_empty() {
+        (0.0, 0.0, 0, 0)
+    } else {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        let mut min_node = 0;
+        let mut max_node = 0;
+        for (node, &value) in values_f64.iter().enumerate() {
+            if value < min {
+                min = value;
+                min_node = node;
+            }
+            if value > max {
+                max = value;
+                max_node = node;
+            }
+        }
+        (min, max, min_node, max_node)
+    };
+    let values_f64 = Arc::new(values_f64);
+    let values: Vec<f32> = values_f64.iter().map(|&value| value as f32).collect();
+    CachedField {
+        values: Arc::new(values),
+        values_f64,
+        min,
+        max,
+        min_node,
+        max_node,
+    }
+}
+
+impl ResultCache {
     pub fn extrema(&self, field: ResultField) -> Option<(usize, usize)> {
         self.fields
             .get(&field)
@@ -606,6 +625,26 @@ mod tests {
         assert!((contour_color(0.5)[1] - 1.0).abs() < 1e-6);
         assert_eq!(contour_color(1.0), [1.0, 0.0, 0.0]);
         assert_eq!(format_result_value(0.0), "0");
+    }
+
+    #[test]
+    fn prepare_all_caches_every_allowed_field_for_background_use() {
+        let mesh2 = structured_quad(1, 1, 1.0, 1.0, false);
+        let result2 = sample_result(&mesh2);
+        let cache2 = ResultCache::prepare_all(2, &result2);
+        for field in ResultField::fields_for_dim(2) {
+            assert!(cache2.cached(field).is_some(), "missing 2D field {field:?}");
+        }
+        assert!(cache2.cached(ResultField::Uz).is_none());
+        assert!(cache2.extrema(ResultField::NodalVonMises).is_some());
+
+        let mesh3 = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+        let result3 = sample_result(&mesh3);
+        let cache3 = ResultCache::prepare_all(3, &result3);
+        for field in ResultField::fields_for_dim(3) {
+            assert!(cache3.cached(field).is_some(), "missing 3D field {field:?}");
+        }
+        assert!(cache3.cached(ResultField::Uz).is_some());
     }
 
     #[test]

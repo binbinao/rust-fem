@@ -6,18 +6,32 @@ use rust_fem::mesh::{CellType, Mesh};
 pub(crate) struct MeshMetrics {
     pub bbox_diagonal: f64,
     pub max_element_size: f64,
+    pub domain_element_count: usize,
+}
+
+pub(crate) fn domain_cell_count(mesh: &Mesh) -> usize {
+    mesh.cells
+        .iter()
+        .filter(|cell| cell.cell_type.dim() == mesh.dim)
+        .count()
 }
 
 pub(crate) fn mesh_metrics(mesh: &Mesh) -> MeshMetrics {
     let bbox_diagonal = bbox_diagonal(&mesh.nodes);
-    let max_element_size = mesh
-        .domain_cells()
-        .into_iter()
-        .map(|cell| max_cell_edge_length(mesh, &cell.nodes, cell.cell_type))
-        .fold(0.0_f64, f64::max);
+    let mut max_element_size = 0.0_f64;
+    let mut domain_element_count = 0usize;
+    for cell in &mesh.cells {
+        if cell.cell_type.dim() != mesh.dim {
+            continue;
+        }
+        domain_element_count += 1;
+        max_element_size =
+            max_element_size.max(max_cell_edge_length(mesh, &cell.nodes, cell.cell_type));
+    }
     MeshMetrics {
         bbox_diagonal,
         max_element_size,
+        domain_element_count,
     }
 }
 
@@ -97,6 +111,7 @@ mod tests {
         let metrics = mesh_metrics(&mesh);
         assert_relative_eq!(metrics.bbox_diagonal, 5.0_f64.sqrt(), max_relative = 1e-12);
         assert_relative_eq!(metrics.max_element_size, 1.0, max_relative = 1e-12);
+        assert_eq!(metrics.domain_element_count, 2);
     }
 
     #[test]
@@ -109,6 +124,7 @@ mod tests {
             max_relative = 1e-12
         );
         assert_relative_eq!(metrics.max_element_size, 2.0, max_relative = 1e-12);
+        assert_eq!(metrics.domain_element_count, 1);
     }
 
     #[test]
@@ -122,5 +138,6 @@ mod tests {
         let metrics = mesh_metrics(&mesh);
         assert_relative_eq!(metrics.bbox_diagonal, 0.0, epsilon = 1e-15);
         assert_relative_eq!(metrics.max_element_size, 0.0, epsilon = 1e-15);
+        assert_eq!(metrics.domain_element_count, 0);
     }
 }

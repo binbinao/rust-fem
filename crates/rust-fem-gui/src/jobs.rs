@@ -296,6 +296,43 @@ mod tests {
     }
 
     #[test]
+    fn real_thread_mesh_preparation_reports_stage_text_while_blocked() {
+        use std::sync::{Arc, Barrier};
+
+        let release = Arc::new(Barrier::new(2));
+        let worker_release = Arc::clone(&release);
+        let mut jobs = Jobs::new();
+        let id = jobs.submit_custom(move |_control, emit| {
+            emit(JobProgress::Stage("Loading mesh…".into()));
+            emit(JobProgress::Stage("Building picking index…".into()));
+            worker_release.wait();
+            Box::new(())
+        });
+        let first = jobs
+            .wait_event(Duration::from_secs(10))
+            .expect("worker should report loading stage");
+        assert_eq!(first.id, id);
+        assert!(matches!(
+            &first.output,
+            JobOutput::Progress(JobProgress::Stage(stage)) if stage == "Loading mesh…"
+        ));
+        let second = jobs
+            .wait_event(Duration::from_secs(10))
+            .expect("worker should report picking index stage");
+        assert_eq!(second.id, id);
+        assert!(matches!(
+            &second.output,
+            JobOutput::Progress(JobProgress::Stage(stage)) if stage == "Building picking index…"
+        ));
+        assert!(jobs.is_busy(), "worker is blocked on the test barrier");
+
+        release.wait();
+        let (events, _payload) = wait_terminal(&mut jobs, id, Duration::from_secs(10));
+        assert!(events.is_empty());
+        assert!(!jobs.is_busy());
+    }
+
+    #[test]
     fn real_thread_job_reports_progress_while_blocked_then_terminal_without_sleep() {
         use std::sync::{Arc, Barrier};
 

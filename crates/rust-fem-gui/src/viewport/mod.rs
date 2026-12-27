@@ -9,12 +9,14 @@ mod camera;
 mod render;
 mod scene;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rust_fem::mesh::Mesh;
 
 use camera::Camera;
-use scene::Scene;
+
+pub(crate) use render::GpuBufferError;
+pub(crate) use scene::Scene;
 
 /// Selection highlight passed from `AppState` to the viewport renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,6 +55,7 @@ pub struct Viewport {
     revision: u64,
     fit_requested: bool,
     result: Option<render::ResultRenderData>,
+    gpu_error: Arc<Mutex<Option<GpuBufferError>>>,
 }
 
 impl Default for Viewport {
@@ -69,6 +72,7 @@ impl Viewport {
             revision: 0,
             fit_requested: false,
             result: None,
+            gpu_error: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -81,11 +85,23 @@ impl Viewport {
     /// start in top view looking down `-Z`.
     pub fn set_mesh(&mut self, mesh: &Mesh) {
         let scene = Scene::from_mesh(mesh);
-        self.camera = Camera::initial(scene.bounds, mesh.dim, 16.0 / 9.0);
+        self.install_scene(mesh.dim, scene);
+    }
+
+    /// Install CPU-prepared scene data produced by a background mesh job.
+    pub(crate) fn set_prepared_mesh(&mut self, dim: usize, scene: Scene) {
+        self.install_scene(dim, scene);
+    }
+
+    fn install_scene(&mut self, dim: usize, scene: Scene) {
+        self.camera = Camera::initial(scene.bounds, dim, 16.0 / 9.0);
         self.scene = Some(scene);
         self.revision = self.revision.wrapping_add(1);
         self.fit_requested = true;
         self.result = None;
+        if let Ok(mut slot) = self.gpu_error.lock() {
+            *slot = None;
+        }
     }
 
     pub fn clear_mesh(&mut self) {
@@ -94,6 +110,9 @@ impl Viewport {
         self.revision = self.revision.wrapping_add(1);
         self.fit_requested = false;
         self.result = None;
+        if let Ok(mut slot) = self.gpu_error.lock() {
+            *slot = None;
+        }
     }
 
     /// Set CPU-cached result buffers for rendering. Revisions let the GPU
@@ -124,6 +143,17 @@ impl Viewport {
 
     pub fn has_result(&self) -> bool {
         self.result.is_some()
+    }
+
+    pub(crate) fn gpu_error(&self) -> Option<GpuBufferError> {
+        self.gpu_error.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gpu_error_for_test(&mut self, error: Option<GpuBufferError>) {
+        if let Ok(mut slot) = self.gpu_error.lock() {
+            *slot = error;
+        }
     }
 
     /// True once after a Mesh replacement until the viewport fits its bounds.
@@ -223,12 +253,14 @@ impl Viewport {
         }
         let scene = self.scene.as_ref()?;
         let tolerance_sq = scene::NODE_PICK_TOLERANCE_PX * scene::NODE_PICK_TOLERANCE_PX;
+        let basis = self.camera.basis();
         let mut best: Option<(f64, usize)> = None;
         for &index in scene.pickable_nodes() {
             let Some(point) = self.result_display_position(index) else {
                 continue;
             };
-            let Some(projected) = self.camera.project(point, viewport_size) else {
+            let Some(projected) = self.camera.project_with_basis(&basis, point, viewport_size)
+            else {
                 continue;
             };
             let dx = projected[0] - screen[0];
@@ -265,6 +297,7 @@ impl Viewport {
             view_proj,
             highlight,
             result: self.result.clone(),
+            gpu_error: Arc::clone(&self.gpu_error),
         };
         let paint_callback = eframe::egui_wgpu::Callback::new_paint_callback(rect, callback);
         ui.painter().add(egui::Shape::Callback(paint_callback));

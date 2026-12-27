@@ -279,6 +279,9 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
                 } else {
                     "Loading Mesh…"
                 });
+                if let Some(stage) = app.open_mesh_stage() {
+                    ui.label(stage);
+                }
                 let cancel_enabled = !app.is_cancelling_mesh_load();
                 if ui
                     .add_enabled(cancel_enabled, Button::new("Cancel Load"))
@@ -373,6 +376,9 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                     });
                 } else if app.is_loading_mesh() {
                     ui.label("Loading Mesh…");
+                    if let Some(stage) = app.open_mesh_stage() {
+                        ui.label(stage);
+                    }
                 }
                 tree_row(app, ui, TreeSelection::Material, "Material");
                 validation_marker(app, ui, TreeSelection::Material);
@@ -466,6 +472,9 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
             if let Some(project) = app.project() {
                 if app.is_loading_mesh() {
                     ui.label("Loading Mesh…");
+                    if let Some(stage) = app.open_mesh_stage() {
+                        ui.label(stage);
+                    }
                 } else if app.is_solving() {
                     ui.label("Solving…");
                     if let Some(stage) = app.solve_stage() {
@@ -486,7 +495,11 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 }
                 if let Some(mesh) = project.mesh() {
                     ui.label(format!("Nodes: {}", mesh.nodes.len()));
-                    ui.label(format!("Domain elements: {}", mesh.domain_cells().len()));
+                    let domain_elements = project
+                        .mesh_metrics()
+                        .map(|metrics| metrics.domain_element_count)
+                        .unwrap_or(0);
+                    ui.label(format!("Domain elements: {domain_elements}"));
                 }
             } else {
                 ui.label("No Analysis Case");
@@ -580,9 +593,15 @@ fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
     ));
     ui.label(format!("Dimension: {}D", mesh.dim));
     ui.label(format!("Nodes: {}", mesh.nodes.len()));
-    ui.label(format!("Domain elements: {}", mesh.domain_cells().len()));
+    let metrics = app.mesh_metrics();
+    ui.label(format!(
+        "Domain elements: {}",
+        metrics
+            .map(|metrics| metrics.domain_element_count)
+            .unwrap_or(0)
+    ));
     ui.label(format!("Cells: {}", mesh.cells.len()));
-    if let Some(metrics) = app.mesh_metrics() {
+    if let Some(metrics) = metrics {
         ui.label(format!(
             "Bounding box diagonal: {:.6} m",
             metrics.bbox_diagonal

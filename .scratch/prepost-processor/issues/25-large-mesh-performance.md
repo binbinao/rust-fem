@@ -7,7 +7,7 @@
 - 23 — Results 云图与变形显示（字段、缩放、色标、报告、完整性守卫）
 - 24 — 节点探针与 Max/Min 极值节点定位
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
@@ -17,3 +17,20 @@
 - [ ] BVH 仍在 Mesh 替换时按参考表面一次性构建，字段切换/变形缩放/deformed 开关不重建；Results 节点拾取保持屏幕空间最近节点扫描；不新增 LOD、视锥裁剪、单元隐藏、网格简化、分块流式加载或异步着色器编译优化。
 - [ ] 在 Apple M1 Pro 32 GB / macOS 27 arm64 上用合成 100,000 域单元网格执行本地/release 基准：旋转/平移/缩放 60 fps 目标（最低 ≥30 fps）、字段切换/缩放变更 ≤100 ms、节点拾取 ≤50 ms、BVH 构建 ≤500 ms；基准作为显式 local/release 运行项记录，不进入默认 `cargo test --workspace`。
 - [ ] 默认 L1/L2 测试继续不依赖 GPU/Gmsh；后台准备/状态机有真实线程 L1 测试；软警告、分块与超限错误路径有纯逻辑测试；实现不逐帧分配内存、不阻塞 UI 线程。
+
+## Benchmark record
+
+- Hardware/environment: Apple M1 Pro, 32 GB RAM, arm64, macOS 27.3 (Build 26C62).
+- Synthetic mesh: `structured_quad(316, 317)` → 100,172 domain cells, 100,806 nodes, 200,344 triangles; 2D result over all nodes.
+- Explicit local/release command (not part of default `cargo test --workspace`):
+  `cargo test -p rust-fem-gui --release --offline large_mesh_benchmark -- --ignored --nocapture`
+- Release measurements:
+  - View preparation + reference BVH build (`prep_ms`): 72.31 ms (target ≤500 ms)
+  - Background result cache preparation (`cache_ms`): 1.32 ms
+  - Field switch (`field_switch_ms`): 0.000 ms (target ≤100 ms)
+  - Deformation scale change (`scale_ms`): 0.000 ms (target ≤100 ms)
+  - Results node pick (`pick_ms`, 20-run average): 0.842 ms (target ≤50 ms)
+  - Orbit/pan/zoom render loop at 1280×800 (`fps`, 30 frames): 1110.7 fps (target 60 fps, minimum ≥30 fps)
+- Opt-in GPU buffer-path tests (also ignored by default):
+  - `viewport_gpu_draws_mesh_offscreen`
+  - `viewport_gpu_chunked_and_packed_paths_offscreen` (packed vertex batches, index-chunk `draw_indexed`, and preserved scene after failed sync)
