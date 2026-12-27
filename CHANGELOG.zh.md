@@ -8,10 +8,15 @@
 - 线性弹性 2D/3D 有限元求解器：Tri3、Quad4、Tet4、Hex8 单元，稀疏 Cholesky 求解、自由度消去 Dirichlet 约束、体力、面力与节点力。
 - 支持 JSON `case.json` 输入及 JSON/VTU 结果输出（节点位移与 von Mises 应力）。
 - 验证体系：刚体模态、分片测试、解析基准、MMS 收敛阶以及独立 Python 参考求解器交叉验证。
-- macOS 桌面 Pre/Post Processor：Analysis Case 创建/打开、材料编辑与校验、后台任务，以及支持旋转/平移/缩放、物理组拾取和节点拾取高亮的 wgpu 3D 视口。
+- macOS 桌面 Pre/Post Processor：Analysis Case 创建/打开、材料编辑与校验、后台任务，以及支持旋转/平移/缩放、物理组/节点拾取与高亮的 wgpu 3D 视口。
+- 边界条件与载荷编辑（Dirichlet、Surface Traction、Nodal Force、体力）：行内校验、非有限输入阻止保存、视口物理组/节点拾取绑定。
+- Check Model、后台 Solve（阶段进度与结构化诊断）、模型修改后结果失效以及失败恢复。
+- 结果后处理：位移幅值/Ux/Uy/Uz/节点 von Mises 云图、Deformed/Undeformed 变形显示、True/Auto/Custom 缩放、自动/手动色标范围、图例、完整 Analysis Report 摘要，以及拒绝损坏结果的完整性守卫。
+- 节点探针与 Max/Min 极值定位：按当前显示位置拾取节点、显示 0-based 节点信息（坐标、位移、von Mises、反力、当前字段值）、图例 Min/Max 点击定位及空白点击清除。
+- 大网格支持：后台网格解析/视图/BVH 准备与结果字段缓存（含阶段文本）、64 MiB GPU 缓冲分块、非阻塞 `Large mesh` 软警告，以及保留原场景的 GPU 超限/分配失败结构化诊断。
 - 通过外部 Gmsh CLI 导入 MSH 2.2 ASCII 网格，自动转换 4.x/二进制格式，支持取消、覆盖确认与原子落盘。
 - 通过外部 Gmsh CLI 从 STEP/STP、BREP 和 `.geo` 生成网格：自动判定 2D Tri3 / 3D Tet4，可选全局 `MeshSizeMax`，自动创建 `curve_<tag>` / `surface_<tag>` 边界物理组与 `domain` 域组，拒绝 IGES/IGS，支持取消与原子落盘。
-- 通过 `cargo-packager` 提供 macOS arm64 的 `rust-fem Pre-Post.app` 与 `.dmg`（ad-hoc 签名、最低 macOS 11.0、不捆绑 Gmsh）。
+- 通过 `cargo-packager` 提供 macOS arm64 的 `rust-fem Pre-Post.app` 与 `.dmg`（ad-hoc 签名、最低 macOS 11.0、不捆绑 Gmsh），并附带发布门禁与 quarantine 文档。
 - 项目许可证采用 `MIT OR Apache-2.0`。
 
 ### 修复
@@ -19,7 +24,8 @@
 - 修复并行任务下临时文件/暂存文件名可能冲突的问题。
 
 ### 说明
-- **v0.1.0 为预览版**：当前桌面端覆盖应用外壳、Analysis Case/材料编辑、视口交互以及网格导入/生成；GUI 的边界条件/载荷编辑、Check Model/Solve、结果显示与节点探针/极值定位将在后续版本提供。
+- **v0.1.0 为预览版**：当前桌面端覆盖完整线性弹性预览工作流：Analysis Case 与网格导入/生成、材料与边界条件/载荷编辑、Check Model/后台 Solve、结果显示与节点探针/极值定位。非线性/接触求解、单元探针/坏单元高亮、GUI 自动写 VTU/JSON 以及公开分发所需的 Developer ID 签名/公证不在本版本范围内。
+- **更新版产物**：发布资产已更新为完整桌面工作流构建（`CFBundleVersion=20261227.113646`，DMG SHA-256 `0d62e6860c250c6133566ef08a011a06d473eb5a5ce579ffc2583ac9df80b406`）。
 - **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换与 CAD/`.geo` 网格生成需用户自行安装 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
 - **ad-hoc 签名**：v0.1.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
 - 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。

@@ -95,6 +95,7 @@ ad-hoc 签名的应用在下载后会被 Gatekeeper 标记 quarantine，首次�
 - App：`dist/rust-fem Pre-Post.app`（`Contents/MacOS/rust-fem-gui` 15,238,272 bytes；已同步安装到 `/Applications/rust-fem Pre-Post.app`）
 - 本地 DMG：`dist/rust-fem Pre-Post_0.1.0_aarch64.dmg`（5,979,711 bytes）
 - GitHub 上传别名：`dist/rust-fem-prepost_0.1.0_aarch64.dmg`（与本地 DMG 同一 SHA-256）与 `dist/rust-fem-prepost_0.1.0_aarch64.dmg.sha256`；本地 `shasum -a 256 -c` 通过与 `hdiutil verify` VALID。
-- 更新版 SHA-256：`0d62e6860c250c6133566ef08a011a06d473eb5a5ce579ffc2583ac9df80b406`（`CFBundleVersion=20261227.113646`；GitHub Release v0.1.0 远端资产尚未替换）
+- 更新版 SHA-256：`0d62e6860c250c6133566ef08a011a06d473eb5a5ce579ffc2583ac9df80b406`（`CFBundleVersion=20261227.113646`；GitHub Release v0.1.0 已替换为同名校验资产）
+- GitHub Release：`https://github.com/binbinao/rust-fem/releases/tag/v0.1.0` 资产 `rust-fem-prepost_0.1.0_aarch64.dmg`（5,979,711 bytes）与 `.sha256` 已上传；下载复核 `shasum -a 256 -c` 通过。
 - 上一版 v0.1.0 GitHub Release 资产 SHA-256：`b60cbed62fb258c38b2927425237ce9a40794788eada23689184558206da7934`（历史记录）
 - 验证环境：macOS 27.3 arm64，`cargo-packager 0.11.8`，Gmsh 5.0.0-git。
