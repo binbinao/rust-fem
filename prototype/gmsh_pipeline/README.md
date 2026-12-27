@@ -72,8 +72,8 @@ Gmsh CLI (`gmsh -0 <geo> -format <fmt> -o <file>`).
 3. **IGES is surface-only in this pipeline.** `box.iges` exported by Gmsh/OCC
    re-imports as 6 surfaces + 24 curves and **no volume**; auto-detection
    classifies it as 2D (dim 2), and meshing/solving a solid workflow fails.
-   Recommend dropping IGES/IGS from first-version CAD support (keep STEP/STP,
-   BREP, `.geo`), or explicitly restricting it to surface-only 2D geometry.
+   **Decision (2026-12-27): drop IGES/IGS from first-version CAD support**;
+   keep STEP/STP, BREP, and `.geo`.
 4. **MSH2 duplicate-domain risk is real.** 4.2 → 2.2 multi-group conversion
    produced 1800 Tet4 with 900 duplicate connectivities; existing parser loads
    them silently (would double-count stiffness). The duplicate-domain check in
