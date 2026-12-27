@@ -1,0 +1,36 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "youngs_modulus": 200000000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "ThreeDimensional"
+  },
+  "dirichlet": [
+    {
+      "group": "left",
+      "components": [
+        0,
+        1,
+        2
+      ]
+    }
+  ],
+  "surface_tractions": [
+    {
+      "group": "right",
+      "traction": [
+        0.0,
+        -1000000.0,
+        0.0
+      ]
+    }
+  ],
+  "nodal_forces": [],
+  "body_force": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "output_vtu": "cantilever_3d_out.vtu",
+  "output_json": null
+}

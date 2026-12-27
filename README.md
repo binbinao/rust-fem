@@ -63,7 +63,7 @@ Notes:
 - The solver expects SI/metre-scale geometry consistent with the `det_j > 1e-14` Jacobian guard: micro- or nano-scale meshes expressed in metres (where element Jacobian determinants fall below `1e-14`) should be scaled to micrometres or similar length units.
 - `output_json` (optional) writes `{ "u_full": [...], "reaction_sum": [...], "n_free_dof": ... }` with node-interleaved full displacement vector `u_full` of length `n_nodes * dim`.
 
-See `examples/cantilever_q4/` for a runnable cantilever beam case with a committed `mesh.msh`.
+See `examples/cantilever_q4/` for a runnable 2D Quad4 cantilever beam case and `examples/cantilever_3d/` for a runnable 3D Hex8 cantilever beam case; both include a committed `mesh.msh` and `case.json`.
 
 ## Testing & Cross-Oracle Verification
 
