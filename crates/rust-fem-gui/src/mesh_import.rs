@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rust_fem::error::FemError;
-use rust_fem::mesh::{Mesh, read_gmsh_22};
+use rust_fem::mesh::Mesh;
 
 use crate::gmsh::{self, GmshConfig, GmshError};
+use crate::project_io;
 
 const HEADER_PROBE_BYTES: u64 = 64 * 1024;
 
@@ -195,7 +196,7 @@ fn prepare_mesh(
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
             }
-            let mesh = read_gmsh_22(input).map_err(GmshError::MeshParse)?;
+            let mesh = project_io::read_mesh_22(input).map_err(GmshError::MeshParse)?;
             structural_check(&mesh).map_err(GmshError::MeshParse)?;
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
@@ -225,7 +226,7 @@ fn prepare_mesh(
                 return Err(GmshError::Cancelled);
             }
             on_progress(ImportProgress::Stage("Parsing converted Mesh…".into()));
-            let mesh = read_gmsh_22(&converted_path).map_err(GmshError::MeshParse)?;
+            let mesh = project_io::read_mesh_22(&converted_path).map_err(GmshError::MeshParse)?;
             structural_check(&mesh).map_err(GmshError::MeshParse)?;
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
@@ -249,6 +250,9 @@ pub(crate) fn load_mesh_for_open(
     on_progress: &mut dyn FnMut(ImportProgress),
 ) -> Result<Mesh, GmshError> {
     let prepared = prepare_mesh(input, gmsh_config, is_cancelled, on_progress)?;
+    if is_cancelled() {
+        return Err(GmshError::Cancelled);
+    }
     Ok(prepared.mesh)
 }
 
@@ -272,12 +276,16 @@ pub(crate) fn import_mesh(
     let relative_mesh_path = PathBuf::from(file_name);
     let target = project_dir.join(file_name);
     let prepared = prepare_mesh(input, gmsh_config, is_cancelled, on_progress)?;
+    if is_cancelled() {
+        return Err(GmshError::Cancelled);
+    }
     on_progress(ImportProgress::Stage("Saving Mesh to project…".into()));
     stage_copy(
         &prepared.stage_source,
         project_dir,
         &target,
         allow_overwrite,
+        is_cancelled,
     )?;
     Ok(ImportedMesh {
         mesh: prepared.mesh,
@@ -291,7 +299,11 @@ fn stage_copy(
     project_dir: &Path,
     target: &Path,
     allow_overwrite: bool,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<(), GmshError> {
+    if is_cancelled() {
+        return Err(GmshError::Cancelled);
+    }
     if same_file(source, target) {
         return Ok(());
     }
@@ -323,6 +335,10 @@ fn stage_copy(
             "failed to stage Mesh '{}': {error}",
             target.display()
         )));
+    }
+    if is_cancelled() {
+        let _ = fs::remove_file(&staging);
+        return Err(GmshError::Cancelled);
     }
     if let Err(error) = fs::rename(&staging, target) {
         let _ = fs::remove_file(&staging);
@@ -544,6 +560,31 @@ $EndElements
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
             "old target contents"
+        );
+        assert_eq!(std::fs::read_dir(&project_dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_cancel_before_rename_preserves_target_and_removes_temp_file() {
+        let dir = temp_dir("stage-cancel");
+        let project_dir = dir.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let source = dir.join("source.msh");
+        std::fs::write(&source, "new mesh bytes").unwrap();
+        let target = project_dir.join("mesh.msh");
+        std::fs::write(&target, "old target bytes").unwrap();
+        let checks = std::cell::Cell::new(0usize);
+        let is_cancelled = || {
+            let current = checks.get();
+            checks.set(current + 1);
+            current >= 1
+        };
+        let result = stage_copy(&source, &project_dir, &target, true, &is_cancelled);
+        assert!(matches!(result, Err(GmshError::Cancelled)));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "old target bytes"
         );
         assert_eq!(std::fs::read_dir(&project_dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);

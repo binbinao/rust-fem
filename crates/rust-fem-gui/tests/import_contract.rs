@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use rust_fem_gui::app::{AppState, DiagnosticSeverity, TreeSelection};
 use rust_fem_gui::gmsh::GmshConfig;
-use rust_fem_gui::jobs::{InlineJobRunner, JobEvent, JobKind, JobRunner};
+use rust_fem_gui::jobs::{CustomJob, InlineJobRunner, JobEvent, JobRunner};
 use rust_fem_gui::ui;
 
 const SIMPLE_2D_MSH: &str = r#"$MeshFormat
@@ -158,7 +158,7 @@ impl JobRunner for HoldingRunner {
     fn submit(
         &mut self,
         _id: u64,
-        _kind: JobKind,
+        _job: CustomJob,
         _events: Sender<JobEvent>,
         cancel: Arc<AtomicBool>,
     ) {
@@ -229,6 +229,12 @@ fn import_2_2_ascii_without_gmsh_updates_project_persistence_and_ui() {
     assert!(
         harness
             .query_all_by_label_contains("Max element size:")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Assumes consistent SI units")
             .next()
             .is_some()
     );
@@ -663,6 +669,90 @@ fn import_requires_open_case_and_button_is_disabled_without_project() {
     harness.run();
     let import = harness.get_by_label("Import Mesh");
     assert!(import.accesskit_node().is_disabled());
+}
+
+#[test]
+fn open_case_progress_ui_exposes_cancel_load() {
+    let dir = temp_dir("open-progress-ui");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let mesh = write_file(&project, "mesh.msh", SIMPLE_2D_MSH);
+    let case_path = project.join("case.json");
+    std::fs::write(
+        &case_path,
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStress" },
+            "dirichlet": [],
+            "surface_tractions": [],
+            "nodal_forces": [],
+            "body_force": [0.0, 0.0, 0.0]
+        }"#,
+    )
+    .unwrap();
+    assert!(mesh.exists());
+    let (runner, cancels) = HoldingRunner::new();
+    let mut state =
+        AppState::with_job_runner_and_gmsh(Box::new(runner), GmshConfig::without_gmsh());
+    state.open_case_at(&case_path);
+    assert!(state.is_loading_mesh());
+    assert!(!state.is_cancelling_mesh_load());
+    assert_eq!(cancels.lock().unwrap().len(), 1);
+
+    let mut harness = ui_harness(state);
+    harness.step();
+    assert!(harness.query_by_label("Loading Mesh…").is_some());
+    assert!(harness.query_by_label("Cancel Load").is_some());
+    harness.get_by_label("Cancel Load").click();
+    harness.step();
+    assert!(harness.state().is_cancelling_mesh_load());
+    harness.step();
+    assert!(harness.query_by_label("Cancelling Mesh load…").is_some());
+    assert!(cancels.lock().unwrap()[0].load(Ordering::Acquire));
+    let cancel = harness.get_by_label("Cancel Load");
+    assert!(cancel.accesskit_node().is_disabled());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_into_draft_preselects_material_kind_for_3d_mesh() {
+    const SIMPLE_3D_MSH: &str = r#"$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+1
+3 10 "domain"
+$EndPhysicalNames
+$Nodes
+4
+1 0 0 0
+2 1 0 0
+3 0 1 0
+4 0 0 1
+$EndNodes
+$Elements
+1
+1 4 2 10 1 1 2 3 4
+$EndElements
+"#;
+    let dir = temp_dir("draft-kind");
+    let project = dir.join("project");
+    let source_dir = dir.join("source");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&source_dir).unwrap();
+    let mut state = inline_state(GmshConfig::without_gmsh());
+    state.new_case_at(project.join("case.json"));
+    assert!(!state.material_editor().defined());
+    let input = write_file(&source_dir, "tet.msh", SIMPLE_3D_MSH);
+    state.request_import_mesh(&input);
+    state.poll_jobs();
+    assert_eq!(state.mesh_dim(), Some(3));
+    assert!(!state.material_editor().defined());
+    assert_eq!(
+        state.material_editor().kind(),
+        rust_fem::material::ElasticityKind::ThreeDimensional
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

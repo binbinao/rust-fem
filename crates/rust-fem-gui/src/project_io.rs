@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use rust_fem::error::FemError;
 use rust_fem::io::CaseConfig;
 use rust_fem::mesh::{Mesh, read_gmsh_22};
 
@@ -16,6 +17,6 @@ pub fn save_config(config: &CaseConfig, path: &Path) -> Result<(), String> {
         .map_err(|error| format!("failed to save Analysis Case '{}': {error}", path.display()))
 }
 
-pub fn load_mesh(path: &Path) -> Result<Mesh, String> {
-    read_gmsh_22(path).map_err(|error| format!("failed to load Mesh '{}': {error}", path.display()))
+pub fn read_mesh_22(path: &Path) -> Result<Mesh, FemError> {
+    read_gmsh_22(path)
 }

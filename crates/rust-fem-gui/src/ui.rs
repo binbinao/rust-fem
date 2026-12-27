@@ -173,7 +173,19 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
                 .on_disabled_hover_text("Analysis workflow is added in a later slice");
             ui.separator();
             if app.is_loading_mesh() {
-                ui.label("Loading Mesh…");
+                ui.spinner();
+                ui.label(if app.is_cancelling_mesh_load() {
+                    "Cancelling Mesh load…"
+                } else {
+                    "Loading Mesh…"
+                });
+                let cancel_enabled = !app.is_cancelling_mesh_load();
+                if ui
+                    .add_enabled(cancel_enabled, Button::new("Cancel Load"))
+                    .clicked()
+                {
+                    app.cancel_mesh_load();
+                }
             }
             if let Some(import) = app.import_state() {
                 ui.spinner();
@@ -354,6 +366,11 @@ fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
             "Max element size: {:.6} m",
             metrics.max_element_size
         ));
+        ui.label(
+            RichText::new("Assumes consistent SI units (metres).")
+                .small()
+                .weak(),
+        );
     }
     ui.label(format!("Physical Groups: {}", mesh.physical_groups.len()));
     for group in &mesh.physical_groups {

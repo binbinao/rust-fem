@@ -7,3 +7,7 @@
 - 在根 crate 增加 GUI binary（`src/bin` 或同 crate）：代码更少，但 GUI 依赖污染 core/CLI，且 core 会暴露非领域依赖。
 - 现在就拆 `rust-fem-core` + `rust-fem-gui` 两 crate 并移动现有源码：边界更清晰，但引入无收益的迁移成本；首版保留根 crate 作为 core，后续需要时再拆。
 - 扁平单 crate 的 GUI 模块：简单但难以强制 `ui`/`viewport`/`gmsh` 的依赖边界。
+
+## 修订：mesh_import 与 mesh_metrics（2026-12-27）
+
+实现 `.msh` 导入后，模块划分补充两个模块：`mesh_import`（编排 `.msh` 格式探测、Gmsh 临时转换、结构检查、覆盖确认后的原子持久化；2.2 读取委托 `project_io`）与 `mesh_metrics`（纯 Mesh 摘要度量：bbox 对角线与最大单元尺寸）。`gmsh` 仍只负责外部 CLI adapter，`jobs` 保持通用后台执行/进度/取消，`ui` 仍只调用 `app` 与 `viewport`，不直接触达 Gmsh 或文件 IO；本修订不改变 `ui`/`viewport`/`gmsh` 的核心边界。

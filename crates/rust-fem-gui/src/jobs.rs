@@ -8,14 +8,9 @@
 use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-
-use rust_fem::mesh::Mesh;
-
-use crate::project_io;
 
 pub type JobPayload = Box<dyn Any + Send>;
 
@@ -27,34 +22,20 @@ pub enum JobProgress {
 
 pub type CustomJob = Box<dyn FnOnce(&JobControl, &mut dyn FnMut(JobProgress)) -> JobPayload + Send>;
 
-pub enum JobKind {
-    LoadMesh { path: PathBuf },
-    Custom(CustomJob),
-}
-
 pub enum JobOutput {
-    MeshLoaded {
-        path: PathBuf,
-        result: Result<Mesh, String>,
-    },
     Progress(JobProgress),
     Custom(JobPayload),
 }
 
 impl JobOutput {
     pub fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Progress(_))
+        matches!(self, Self::Custom(_))
     }
 }
 
 impl fmt::Debug for JobOutput {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MeshLoaded { path, result } => formatter
-                .debug_struct("MeshLoaded")
-                .field("path", path)
-                .field("result", result)
-                .finish(),
             Self::Progress(progress) => formatter.debug_tuple("Progress").field(progress).finish(),
             Self::Custom(_) => formatter.write_str("Custom(..)"),
         }
@@ -79,7 +60,13 @@ impl JobControl {
 }
 
 pub trait JobRunner {
-    fn submit(&mut self, id: u64, kind: JobKind, events: Sender<JobEvent>, cancel: Arc<AtomicBool>);
+    fn submit(
+        &mut self,
+        id: u64,
+        job: CustomJob,
+        events: Sender<JobEvent>,
+        cancel: Arc<AtomicBool>,
+    );
 }
 
 /// Deterministic runner that executes jobs inline on the caller's thread.
@@ -92,11 +79,11 @@ impl JobRunner for InlineJobRunner {
     fn submit(
         &mut self,
         id: u64,
-        kind: JobKind,
+        job: CustomJob,
         events: Sender<JobEvent>,
         cancel: Arc<AtomicBool>,
     ) {
-        let output = execute_job(id, kind, &events, cancel);
+        let output = execute_job(id, job, &events, cancel);
         let _ = events.send(JobEvent { id, output });
     }
 }
@@ -108,43 +95,31 @@ impl JobRunner for ThreadJobRunner {
     fn submit(
         &mut self,
         id: u64,
-        kind: JobKind,
+        job: CustomJob,
         events: Sender<JobEvent>,
         cancel: Arc<AtomicBool>,
     ) {
         std::thread::spawn(move || {
-            let output = execute_job(id, kind, &events, cancel);
+            let output = execute_job(id, job, &events, cancel);
             let _ = events.send(JobEvent { id, output });
         });
     }
 }
 
-/// Execute a job synchronously on the caller's thread.
-///
-/// The threaded runner runs this on a worker thread; tests can inject a
-/// deterministic [`JobRunner`] that executes jobs inline.
 fn execute_job(
     id: u64,
-    kind: JobKind,
+    job: CustomJob,
     events: &Sender<JobEvent>,
     cancel: Arc<AtomicBool>,
 ) -> JobOutput {
-    match kind {
-        JobKind::LoadMesh { path } => {
-            let result = project_io::load_mesh(&path);
-            JobOutput::MeshLoaded { path, result }
-        }
-        JobKind::Custom(run) => {
-            let control = JobControl { cancelled: cancel };
-            let mut progress = |progress| {
-                let _ = events.send(JobEvent {
-                    id,
-                    output: JobOutput::Progress(progress),
-                });
-            };
-            JobOutput::Custom(run(&control, &mut progress))
-        }
-    }
+    let control = JobControl { cancelled: cancel };
+    let mut progress = |progress| {
+        let _ = events.send(JobEvent {
+            id,
+            output: JobOutput::Progress(progress),
+        });
+    };
+    JobOutput::Custom(job(&control, &mut progress))
 }
 
 pub struct Jobs {
@@ -179,29 +154,17 @@ impl Jobs {
         }
     }
 
-    fn next_job(&mut self) -> (u64, Arc<AtomicBool>) {
+    pub(crate) fn submit_custom<F>(&mut self, run: F) -> u64
+    where
+        F: FnOnce(&JobControl, &mut dyn FnMut(JobProgress)) -> JobPayload + Send + 'static,
+    {
         let id = self.next_id;
         self.next_id += 1;
         self.in_flight.insert(id);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancels.insert(id, Arc::clone(&cancel));
-        (id, cancel)
-    }
-
-    pub fn submit_mesh_load(&mut self, path: PathBuf) -> u64 {
-        let (id, cancel) = self.next_job();
         self.runner
-            .submit(id, JobKind::LoadMesh { path }, self.tx.clone(), cancel);
-        id
-    }
-
-    pub(crate) fn submit_custom<F>(&mut self, run: F) -> u64
-    where
-        F: FnOnce(&JobControl, &mut dyn FnMut(JobProgress)) -> JobPayload + Send + 'static,
-    {
-        let (id, cancel) = self.next_job();
-        self.runner
-            .submit(id, JobKind::Custom(Box::new(run)), self.tx.clone(), cancel);
+            .submit(id, Box::new(run), self.tx.clone(), cancel);
         id
     }
 
@@ -246,80 +209,27 @@ mod tests {
 
     use super::*;
 
-    fn temp_file(tag: &str, content: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "rust-fem-jobs-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::write(&path, content).unwrap();
-        path
-    }
-
-    #[test]
-    fn inline_runner_events_are_drained_by_poll() {
-        let mut jobs = Jobs::with_runner(Box::new(InlineJobRunner));
-        let id = jobs.submit_mesh_load(PathBuf::from("missing.msh"));
-        assert!(jobs.is_busy());
-
-        let events = jobs.poll();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].id, id);
-        assert!(matches!(
-            &events[0].output,
-            JobOutput::MeshLoaded { result: Err(_), .. }
-        ));
-        assert!(!jobs.is_busy());
-    }
-
-    #[test]
-    fn thread_runner_reports_mesh_load_success_and_failure() {
-        let mesh_path = temp_file(
-            "lame",
-            include_str!("../../../tests/fixtures/lame_cylinder.msh"),
-        );
-        let mut jobs = Jobs::new();
-        let id = jobs.submit_mesh_load(mesh_path.clone());
-        let event = jobs
-            .wait_event(Duration::from_secs(10))
-            .expect("mesh load job should finish");
-        assert_eq!(event.id, id);
-        match event.output {
-            JobOutput::MeshLoaded {
-                path,
-                result: Ok(mesh),
-            } => {
-                assert_eq!(path, mesh_path);
-                assert!(!mesh.nodes.is_empty());
+    fn wait_terminal(jobs: &mut Jobs, id: u64, timeout: Duration) -> (Vec<JobEvent>, JobPayload) {
+        let started = std::time::Instant::now();
+        let mut events = Vec::new();
+        loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let event = jobs
+                .wait_event(remaining)
+                .expect("job should emit terminal event before timeout");
+            assert_eq!(event.id, id);
+            match event.output {
+                JobOutput::Custom(payload) => return (events, payload),
+                JobOutput::Progress(progress) => events.push(JobEvent {
+                    id,
+                    output: JobOutput::Progress(progress),
+                }),
             }
-            other => panic!("unexpected job output: {other:?}"),
         }
-        assert!(!jobs.is_busy());
-        let _ = std::fs::remove_file(&mesh_path);
-
-        let missing =
-            std::env::temp_dir().join(format!("rust-fem-jobs-missing-{}.msh", std::process::id()));
-        let mut jobs = Jobs::new();
-        let id = jobs.submit_mesh_load(missing);
-        let event = jobs
-            .wait_event(Duration::from_secs(10))
-            .expect("mesh load failure should report");
-        assert_eq!(event.id, id);
-        match event.output {
-            JobOutput::MeshLoaded {
-                result: Err(message),
-                ..
-            } => assert!(message.contains("failed to load Mesh")),
-            other => panic!("unexpected job output: {other:?}"),
-        }
-        assert!(!jobs.is_busy());
     }
 
     #[test]
-    fn custom_job_emits_progress_before_terminal_payload() {
+    fn inline_runner_emits_progress_before_terminal_payload() {
         let mut jobs = Jobs::with_runner(Box::new(InlineJobRunner));
         let id = jobs.submit_custom(|control, emit| {
             assert!(!control.is_cancelled());
@@ -345,6 +255,43 @@ mod tests {
             other => panic!("expected custom terminal output, got {other:?}"),
         }
         assert_eq!(events[2].id, id);
+        assert!(!jobs.is_busy());
+    }
+
+    #[test]
+    fn thread_runner_reports_custom_success_and_failure() {
+        let mut jobs = Jobs::new();
+        let id = jobs.submit_custom(|control, emit| {
+            assert!(!control.is_cancelled());
+            emit(JobProgress::Stage("loading".into()));
+            Box::new(Ok::<usize, String>(7))
+        });
+        let (events, payload) = wait_terminal(&mut jobs, id, Duration::from_secs(10));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0].output,
+            JobOutput::Progress(JobProgress::Stage(stage)) if stage == "loading"
+        ));
+        assert_eq!(
+            payload.downcast_ref::<Result<usize, String>>(),
+            Some(&Ok(7))
+        );
+        assert!(!jobs.is_busy());
+
+        let id = jobs.submit_custom(|_, emit| {
+            emit(JobProgress::Log("failing".into()));
+            Box::new(Err::<usize, String>("failed to load".into()))
+        });
+        let (events, payload) = wait_terminal(&mut jobs, id, Duration::from_secs(10));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0].output,
+            JobOutput::Progress(JobProgress::Log(line)) if line == "failing"
+        ));
+        assert_eq!(
+            payload.downcast_ref::<Result<usize, String>>(),
+            Some(&Err("failed to load".to_string()))
+        );
         assert!(!jobs.is_busy());
     }
 

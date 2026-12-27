@@ -203,6 +203,7 @@ pub struct ProjectState {
     pub(crate) case_path: PathBuf,
     pub(crate) config: CaseConfig,
     pub(crate) mesh: Option<Mesh>,
+    pub(crate) metrics: Option<MeshMetrics>,
     pub(crate) dirty: bool,
 }
 
@@ -222,12 +223,22 @@ impl ProjectState {
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
+
+    pub(crate) fn mesh_metrics(&self) -> Option<MeshMetrics> {
+        self.metrics
+    }
 }
 
 struct PendingOpen {
     job_id: u64,
     case_path: PathBuf,
     config: CaseConfig,
+}
+
+enum OpenMeshOutcome {
+    Loaded(Mesh),
+    Cancelled,
+    Failed(String),
 }
 
 /// Overwrite confirmation for an imported Mesh whose file name already exists
@@ -282,6 +293,7 @@ pub struct AppState {
     pending_import: Option<PendingImport>,
     pending_mesh_overwrite: Option<PendingMeshOverwrite>,
     import_state: Option<ImportState>,
+    open_cancelling: bool,
     close_approved: bool,
     should_close: bool,
 }
@@ -316,6 +328,7 @@ impl AppState {
             pending_import: None,
             pending_mesh_overwrite: None,
             import_state: None,
+            open_cancelling: false,
             close_approved: false,
             should_close: false,
         }
@@ -343,10 +356,7 @@ impl AppState {
     }
 
     pub(crate) fn mesh_metrics(&self) -> Option<MeshMetrics> {
-        self.project
-            .as_ref()
-            .and_then(|project| project.mesh.as_ref())
-            .map(mesh_metrics::mesh_metrics)
+        self.project.as_ref().and_then(ProjectState::mesh_metrics)
     }
 
     pub fn import_state(&self) -> Option<&ImportState> {
@@ -359,6 +369,23 @@ impl AppState {
 
     pub fn is_importing_mesh(&self) -> bool {
         self.pending_import.is_some()
+    }
+
+    pub fn is_cancelling_mesh_load(&self) -> bool {
+        self.open_cancelling
+    }
+
+    /// Request cancellation of the running open-case Mesh job (including a
+    /// Gmsh 4.x/binary conversion subprocess).
+    pub fn cancel_mesh_load(&mut self) {
+        let Some(pending) = &self.pending_open else {
+            return;
+        };
+        if !self.open_cancelling {
+            self.jobs.cancel(pending.job_id);
+            self.open_cancelling = true;
+            self.push_info("Cancelling Mesh load…");
+        }
     }
 
     pub fn viewport_highlight(&self) -> Highlight {
@@ -560,9 +587,8 @@ impl AppState {
         let project_dir_for_worker = project_dir.clone();
         let config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {
-            let mut progress = |event: ImportProgress| match event {
-                ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
-                ImportProgress::Log(line) => emit(JobProgress::Log(line)),
+            let mut progress = |event: ImportProgress| {
+                emit_import_progress(&mut *emit, event);
             };
             let result = mesh_import::import_mesh(
                 &input_for_worker,
@@ -633,6 +659,7 @@ impl AppState {
         }
         self.pending_mesh_overwrite = None;
         self.import_state = None;
+        self.open_cancelling = false;
         self.viewport.clear_mesh();
         self.project = Some(ProjectState {
             case_path: case_path.clone(),
@@ -651,6 +678,7 @@ impl AppState {
                 output_json: None,
             },
             mesh: None,
+            metrics: None,
             dirty: true,
         });
         self.material_editor = MaterialEditor::draft();
@@ -687,24 +715,30 @@ impl AppState {
         let input = config.mesh_path.clone();
         let gmsh_config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {
-            let mut progress = |event: ImportProgress| match event {
-                ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
-                ImportProgress::Log(line) => emit(JobProgress::Log(line)),
+            let mut progress = |event: ImportProgress| {
+                emit_import_progress(&mut *emit, event);
             };
-            let result = mesh_import::load_mesh_for_open(
+            let outcome = match mesh_import::load_mesh_for_open(
                 &input,
                 &gmsh_config,
                 &|| control.is_cancelled(),
                 &mut progress,
-            )
-            .map_err(|error| format!("failed to load Mesh '{}': {error}", input.display()));
-            Box::new(result) as crate::jobs::JobPayload
+            ) {
+                Ok(mesh) => OpenMeshOutcome::Loaded(mesh),
+                Err(GmshError::Cancelled) => OpenMeshOutcome::Cancelled,
+                Err(error) => OpenMeshOutcome::Failed(format!(
+                    "failed to load Mesh '{}': {error}",
+                    input.display()
+                )),
+            };
+            Box::new(outcome) as crate::jobs::JobPayload
         });
         self.pending_open = Some(PendingOpen {
             job_id,
             case_path: case_path.clone(),
             config,
         });
+        self.open_cancelling = false;
         self.push_info(format!("Opening Analysis Case: {}", case_path.display()));
     }
 
@@ -736,10 +770,6 @@ impl AppState {
     fn handle_open_job_event(&mut self, event: JobEvent) {
         let pending = self.pending_open.take().expect("matched pending open");
         match event.output {
-            JobOutput::MeshLoaded { result, .. } => match result {
-                Ok(mesh) => self.apply_opened_mesh(pending, mesh),
-                Err(error) => self.push_error(error),
-            },
             JobOutput::Progress(JobProgress::Stage(stage)) => {
                 self.pending_open = Some(pending);
                 self.push_info(format!("Mesh load stage: {stage}"));
@@ -749,16 +779,23 @@ impl AppState {
                 self.push_info(line);
             }
             JobOutput::Custom(payload) => {
-                let result = match payload.downcast::<Result<Mesh, String>>() {
-                    Ok(result) => *result,
+                self.open_cancelling = false;
+                let outcome = match payload.downcast::<OpenMeshOutcome>() {
+                    Ok(outcome) => *outcome,
                     Err(_) => {
                         self.push_error("Internal error: unexpected Mesh load job output");
                         return;
                     }
                 };
-                match result {
-                    Ok(mesh) => self.apply_opened_mesh(pending, mesh),
-                    Err(error) => self.push_error(error),
+                match outcome {
+                    OpenMeshOutcome::Loaded(mesh) => self.apply_opened_mesh(pending, mesh),
+                    OpenMeshOutcome::Cancelled => {
+                        self.push_warning(format!(
+                            "Mesh load cancelled: {}",
+                            pending.config.mesh_path.display()
+                        ));
+                    }
+                    OpenMeshOutcome::Failed(error) => self.push_error(error),
                 }
             }
         }
@@ -773,6 +810,7 @@ impl AppState {
         }
         let node_count = mesh.nodes.len();
         let element_count = mesh.domain_cells().len();
+        let metrics = Some(mesh_metrics::mesh_metrics(&mesh));
         let mesh_path = config.mesh_path.clone();
         self.material_editor = MaterialEditor::from_spec(&config.material);
         self.viewport.set_mesh(&mesh);
@@ -780,6 +818,7 @@ impl AppState {
             case_path: pending.case_path.clone(),
             config,
             mesh: Some(mesh),
+            metrics,
             dirty: false,
         });
         self.selection = TreeSelection::Mesh;
@@ -835,18 +874,15 @@ impl AppState {
                     }
                 }
             }
-            JobOutput::MeshLoaded { .. } => {
-                self.pending_import = None;
-                self.import_state = None;
-                self.push_error("Mesh import failed: unexpected Mesh load job output");
-            }
         }
     }
 
     fn apply_imported_mesh(&mut self, pending: PendingImport, imported: ImportedMesh) {
         let mesh = imported.mesh;
+        let mesh_dim = mesh.dim;
         let node_count = mesh.nodes.len();
         let element_count = mesh.domain_cells().len();
+        let metrics = Some(mesh_metrics::mesh_metrics(&mesh));
         let Some(project) = self.project.as_mut() else {
             self.push_warning("Mesh import finished after the Analysis Case was closed");
             return;
@@ -856,8 +892,14 @@ impl AppState {
             return;
         }
         self.viewport.set_mesh(&mesh);
+        if !self.material_editor.defined()
+            && let Some(&kind) = allowed_material_kinds(mesh_dim).first()
+        {
+            self.material_editor.kind = kind;
+        }
         project.config.mesh_path = pending.target.clone();
         project.mesh = Some(mesh);
+        project.metrics = metrics;
         project.dirty = true;
         self.selection = TreeSelection::Mesh;
         self.push_info(format!(
@@ -1059,5 +1101,12 @@ impl AppState {
             severity,
             message: message.into(),
         });
+    }
+}
+
+fn emit_import_progress(emit: &mut dyn FnMut(JobProgress), event: ImportProgress) {
+    match event {
+        ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
+        ImportProgress::Log(line) => emit(JobProgress::Log(line)),
     }
 }
