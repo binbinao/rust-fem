@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::FemError;
+use crate::io::fs::write_text_file;
 use crate::material::{ElasticityKind, LinearElastic};
 
 fn default_zero3() -> [f64; 3] {
@@ -132,19 +133,32 @@ impl CaseConfig {
         })?;
         let mut cfg: Self = serde_json::from_str(&text)
             .map_err(|e| FemError::Config(format!("invalid JSON in '{}': {e}", path.display())))?;
-        let base = path.parent().unwrap_or_else(|| Path::new("."));
-        if cfg.mesh_path.is_relative() {
-            cfg.mesh_path = base.join(&cfg.mesh_path);
+        let base = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let base = normalize_lexical(base);
+        let resolved_mesh = if cfg.mesh_path.is_relative() {
+            base.join(&cfg.mesh_path)
+        } else {
+            cfg.mesh_path.clone()
+        };
+        cfg.mesh_path = normalize_lexical(&resolved_mesh);
+        if let Some(out) = &mut cfg.output_vtu {
+            let resolved = if out.is_relative() {
+                base.join(&*out)
+            } else {
+                out.clone()
+            };
+            *out = normalize_lexical(&resolved);
         }
-        if let Some(out) = &mut cfg.output_vtu
-            && out.is_relative()
-        {
-            *out = base.join(&*out);
-        }
-        if let Some(out) = &mut cfg.output_json
-            && out.is_relative()
-        {
-            *out = base.join(&*out);
+        if let Some(out) = &mut cfg.output_json {
+            let resolved = if out.is_relative() {
+                base.join(&*out)
+            } else {
+                out.clone()
+            };
+            *out = normalize_lexical(&resolved);
         }
         Ok(cfg)
     }
@@ -180,17 +194,7 @@ impl CaseConfig {
 
         let text = serde_json::to_string_pretty(&rebased)
             .map_err(|e| FemError::Config(format!("failed to serialize config: {e}")))?;
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, text).map_err(|e| {
-            FemError::Io(std::io::Error::new(
-                e.kind(),
-                format!("failed to write '{}': {e}", path.display()),
-            ))
-        })?;
+        write_text_file(path, &text)?;
         Ok(())
     }
 }

@@ -1,19 +1,8 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use rust_fem::io::CaseConfig;
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "rust-fem-config-contract-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn write_case(dir: &Path, name: &str, json: &str) -> PathBuf {
     let path = dir.join(name);
@@ -37,7 +26,7 @@ const FULL_CASE: &str = r#"{
 
 #[test]
 fn config_serializes_round_trips_and_saves_relative_paths() {
-    let dir = temp_dir("roundtrip");
+    let dir = common::temp_dir("config-contract-roundtrip");
     let case_path = write_case(&dir, "case.json", FULL_CASE);
 
     let cfg = CaseConfig::from_file(&case_path).unwrap();
@@ -65,6 +54,8 @@ fn config_serializes_round_trips_and_saves_relative_paths() {
     assert_eq!(saved_nested["mesh_path"], "../../mesh.msh");
     assert_eq!(saved_nested["output_vtu"], "../../out/result.vtu");
     assert_eq!(saved_nested["output_json"], "../../out/result.json");
+    let nested_reloaded = CaseConfig::from_file(&nested_save).unwrap();
+    assert_eq!(nested_reloaded, cfg);
     // Original config is not mutated by saving.
     assert_eq!(cfg.mesh_path, dir.join("mesh.msh"));
 
@@ -73,7 +64,7 @@ fn config_serializes_round_trips_and_saves_relative_paths() {
 
 #[test]
 fn config_defaults_optional_fields_and_ignores_unknown_fields() {
-    let dir = temp_dir("defaults");
+    let dir = common::temp_dir("config-contract-defaults");
     let case_path = write_case(
         &dir,
         "minimal.json",

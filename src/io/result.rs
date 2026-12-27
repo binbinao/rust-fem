@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::analysis::AnalysisResult;
 use crate::error::FemError;
+use crate::io::fs::write_text_file;
 use crate::io::vtu::write_vtu;
 use crate::mesh::Mesh;
 
@@ -32,17 +33,7 @@ pub fn write_json_result(path: &Path, result: &AnalysisResult) -> Result<(), Fem
     };
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, text).map_err(|e| {
-        FemError::Io(std::io::Error::new(
-            e.kind(),
-            format!("failed to write '{}': {e}", path.display()),
-        ))
-    })?;
+    write_text_file(path, &text)?;
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::error::FemError;
+use crate::io::fs::write_text_file;
 use crate::mesh::{CellType, Mesh};
 
 fn vtk_cell_type(ct: CellType) -> u8 {
@@ -42,12 +43,6 @@ pub fn write_vtu(
             "nodal_von_mises length {} does not match n_nodes = {n_nodes}",
             vm.len()
         )));
-    }
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
     }
 
     let domain_cells = mesh.domain_cells();
@@ -128,7 +123,7 @@ pub fn write_vtu(
     out.push_str("      </Cells>\n");
 
     out.push_str("    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n");
-    std::fs::write(path, out)?;
+    write_text_file(path, &out)?;
     Ok(())
 }
 

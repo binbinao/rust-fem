@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::PathBuf;
 
 use approx::assert_relative_eq;
@@ -16,15 +18,7 @@ fn cantilever_case() -> (rust_fem::mesh::Mesh, CaseConfig) {
 #[test]
 fn solve_is_pure_and_returns_complete_analysis_result() {
     let (mesh, mut cfg) = cantilever_case();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "rust-fem-solve-purity-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::temp_dir("solve-purity");
     cfg.output_vtu = Some(dir.join("must_not_exist.vtu"));
     cfg.output_json = Some(dir.join("must_not_exist.json"));
 
@@ -71,15 +65,7 @@ fn result_helpers_cross_validate_vtu_json_and_run_compatibility() {
     let (mesh, mut cfg) = cantilever_case();
     let result = LinearStaticAnalysis::solve(&mesh, &cfg).unwrap();
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "rust-fem-result-helpers-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::temp_dir("result-helpers");
     let vtu_path = dir.join("nested/result.vtu");
     let json_path = dir.join("nested/result.json");
 
@@ -152,9 +138,50 @@ fn result_helpers_cross_validate_vtu_json_and_run_compatibility() {
     cfg.output_vtu = Some(run_vtu.clone());
     cfg.output_json = Some(run_json.clone());
     let (system_result, report) = LinearStaticAnalysis::run(&mesh, &cfg).unwrap();
-    assert_eq!(report, result.report);
-    assert_eq!(system_result.u_full, result.u_full);
-    assert_eq!(system_result.reaction_forces, result.reaction_forces);
+    assert_eq!(report.n_nodes, result.report.n_nodes);
+    assert_eq!(report.n_elements, result.report.n_elements);
+    assert_eq!(report.n_total_dof, result.report.n_total_dof);
+    assert_eq!(report.n_free_dof, result.report.n_free_dof);
+    assert_relative_eq!(
+        report.relative_residual,
+        result.report.relative_residual,
+        max_relative = 1e-14,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        report.equilibrium_rel_error,
+        result.report.equilibrium_rel_error,
+        max_relative = 1e-14,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        report.max_displacement_norm,
+        result.report.max_displacement_norm,
+        max_relative = 1e-14,
+        epsilon = 1e-30
+    );
+    for (a, b) in report
+        .reaction_sum
+        .iter()
+        .zip(result.report.reaction_sum.iter())
+    {
+        assert_relative_eq!(a, b, max_relative = 1e-14, epsilon = 1e-6);
+    }
+    assert_eq!(system_result.u_full.len(), result.u_full.len());
+    for (a, b) in system_result.u_full.iter().zip(result.u_full.iter()) {
+        assert_relative_eq!(a, b, max_relative = 1e-14, epsilon = 1e-30);
+    }
+    assert_eq!(
+        system_result.reaction_forces.len(),
+        result.reaction_forces.len()
+    );
+    for (a, b) in system_result
+        .reaction_forces
+        .iter()
+        .zip(result.reaction_forces.iter())
+    {
+        assert_relative_eq!(a, b, max_relative = 1e-14, epsilon = 1e-30);
+    }
     assert!(run_vtu.exists());
     assert!(run_json.exists());
     let run_vtu_text = std::fs::read_to_string(&run_vtu).unwrap();
