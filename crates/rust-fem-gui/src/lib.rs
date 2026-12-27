@@ -3,8 +3,10 @@
 pub mod app;
 pub mod gmsh;
 pub mod jobs;
+pub(crate) mod mesh_generate;
 pub(crate) mod mesh_import;
 pub(crate) mod mesh_metrics;
 pub mod project_io;
+pub(crate) mod temp;
 pub mod ui;
 pub mod viewport;

@@ -50,11 +50,12 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     central_viewport(app, ui);
     dirty_modal(app, ui);
     mesh_overwrite_modal(app, ui);
+    generate_mesh_modal(app, ui);
 
     if app.take_close_command() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
-    if app.is_loading_mesh() || app.is_importing_mesh() {
+    if app.is_loading_mesh() || app.is_mesh_job_running() {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
 }
@@ -96,6 +97,15 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         if let Some(path) = pick_import_mesh_path() {
                             app.request_import_mesh(path);
                         }
+                    }
+                    let generate_hint = generate_mesh_disabled_hint(app);
+                    if ui
+                        .add_enabled(app_can_generate_mesh(app), Button::new("Generate Mesh…"))
+                        .on_disabled_hover_text(generate_hint)
+                        .clicked()
+                    {
+                        ui.close();
+                        app.open_generate_dialog();
                     }
                     ui.separator();
                     let save_hint = "Save requires a loaded Mesh and a valid Material";
@@ -166,6 +176,14 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             {
                 app.request_import_mesh(path);
             }
+            let generate_hint = generate_mesh_disabled_hint(app);
+            if ui
+                .add_enabled(app_can_generate_mesh(app), Button::new("Generate Mesh"))
+                .on_disabled_hover_text(generate_hint)
+                .clicked()
+            {
+                app.open_generate_dialog();
+            }
             ui.separator();
             ui.add_enabled(false, Button::new("Check Model"))
                 .on_disabled_hover_text("Analysis workflow is added in a later slice");
@@ -187,16 +205,32 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
                     app.cancel_mesh_load();
                 }
             }
-            if let Some(import) = app.import_state() {
+            if let Some(task) = app.mesh_task_state() {
                 ui.spinner();
-                ui.label("Importing Mesh…");
-                ui.label(import.stage());
-                let cancel_enabled = !import.is_cancelling();
+                let (running, cancelling, cancel_label) = match task.kind() {
+                    crate::app::MeshJobKind::Import => (
+                        "Importing Mesh…",
+                        "Cancelling Mesh import…",
+                        "Cancel Import",
+                    ),
+                    crate::app::MeshJobKind::Generate => (
+                        "Generating Mesh…",
+                        "Cancelling Mesh generation…",
+                        "Cancel Generate",
+                    ),
+                };
+                ui.label(if task.is_cancelling() {
+                    cancelling
+                } else {
+                    running
+                });
+                ui.label(task.stage());
+                let cancel_enabled = !task.is_cancelling();
                 if ui
-                    .add_enabled(cancel_enabled, Button::new("Cancel Import"))
+                    .add_enabled(cancel_enabled, Button::new(cancel_label))
                     .clicked()
                 {
-                    app.cancel_import_mesh();
+                    app.cancel_mesh_job();
                 }
             }
             if let Some(project) = app.project() {
@@ -669,7 +703,11 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn app_can_import_mesh(app: &AppState) -> bool {
-    app.project().is_some() && !app.is_loading_mesh() && !app.is_importing_mesh()
+    app.project().is_some() && !app.is_loading_mesh() && !app.is_mesh_job_running()
+}
+
+fn app_can_generate_mesh(app: &AppState) -> bool {
+    app.project().is_some() && !app.is_loading_mesh() && !app.is_mesh_job_running()
 }
 
 fn import_mesh_disabled_hint(app: &AppState) -> &'static str {
@@ -678,6 +716,69 @@ fn import_mesh_disabled_hint(app: &AppState) -> &'static str {
     } else {
         "Wait for the current Mesh operation to finish"
     }
+}
+
+fn generate_mesh_disabled_hint(app: &AppState) -> &'static str {
+    if app.project().is_none() {
+        "Open or create an Analysis Case before generating a Mesh"
+    } else {
+        "Wait for the current Mesh operation to finish"
+    }
+}
+
+fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
+    if !app.generate_dialog_open() {
+        return;
+    }
+    let mut choose_geometry = false;
+    let mut close = false;
+    egui::Modal::new(egui::Id::unique("generate_mesh")).show(ui.ctx(), |ui| {
+        ui.set_min_width(420.0);
+        ui.heading("Generate Mesh");
+        ui.label("Create a 2D Tri3 or 3D Tet4 Mesh from STEP/STP, BREP, or .geo.");
+        let label = ui.label("Max element size (MeshSizeMax)");
+        let mut text = app.generate_max_size_text().to_string();
+        let response = ui
+            .add(TextEdit::singleline(&mut text).hint_text("Leave empty for Gmsh auto"))
+            .labelled_by(label.id);
+        if response.changed() {
+            app.set_generate_max_size_text(text);
+        }
+        if let Some(error) = app.generate_max_size_error() {
+            ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+        }
+        ui.label("Only a global maximum element size is supported.");
+        ui.label("IGES/IGS is not supported (Gmsh/OCC imports it as surface-only geometry).");
+        ui.horizontal(|ui| {
+            let valid = app.generate_max_size_error().is_none();
+            if ui
+                .add_enabled(valid, Button::new("Choose Geometry and Generate"))
+                .on_disabled_hover_text("Fix the max element size first")
+                .clicked()
+            {
+                choose_geometry = true;
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close {
+        app.close_generate_dialog();
+    }
+    if choose_geometry && let Some(path) = pick_generate_geometry_path() {
+        app.close_generate_dialog();
+        app.request_generate_mesh(path);
+    }
+}
+
+fn pick_generate_geometry_path() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(
+            "Gmsh Geometry (STEP/STP, BREP, GEO)",
+            &["step", "stp", "brep", "geo"],
+        )
+        .pick_file()
 }
 
 fn mesh_overwrite_modal(app: &mut AppState, ui: &mut egui::Ui) {

@@ -4,6 +4,7 @@
 //! libgmsh or uses FFI; all exchanges happen through files, command-line
 //! arguments, and captured stdout/stderr text.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
@@ -14,6 +15,8 @@ use std::thread;
 use std::time::Duration;
 
 use rust_fem::error::FemError;
+
+use crate::temp::TempDir;
 
 pub const MIN_GMSH_VERSION: &str = "4.0";
 
@@ -74,6 +77,7 @@ impl GmshConfig {
 pub enum GmshStage {
     Probe,
     Convert,
+    Generate,
 }
 
 impl fmt::Display for GmshStage {
@@ -81,8 +85,34 @@ impl fmt::Display for GmshStage {
         match self {
             Self::Probe => formatter.write_str("probe"),
             Self::Convert => formatter.write_str("convert"),
+            Self::Generate => formatter.write_str("generate"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeometryKind {
+    Step,
+    Brep,
+    Geo,
+}
+
+impl GeometryKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Step => "STEP/STP",
+            Self::Brep => "BREP",
+            Self::Geo => ".geo",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedMeshInfo {
+    pub geometry_kind: GeometryKind,
+    pub dim: usize,
+    pub domain_entities: usize,
+    pub boundary_entities: usize,
 }
 
 #[derive(Debug)]
@@ -103,6 +133,9 @@ pub enum GmshError {
     },
     MeshParse(FemError),
     Cancelled,
+    InvalidParameter(String),
+    UnsupportedGeometry(String),
+    Geometry(String),
     Io(String),
 }
 
@@ -142,6 +175,13 @@ impl fmt::Display for GmshError {
             }
             Self::MeshParse(error) => write!(formatter, "failed to parse Mesh: {error}"),
             Self::Cancelled => formatter.write_str("Gmsh operation cancelled"),
+            Self::InvalidParameter(message) => {
+                write!(formatter, "invalid mesh generation parameter: {message}")
+            }
+            Self::UnsupportedGeometry(message) => {
+                write!(formatter, "unsupported geometry input: {message}")
+            }
+            Self::Geometry(message) => write!(formatter, "invalid geometry: {message}"),
             Self::Io(message) => write!(formatter, "Gmsh I/O error: {message}"),
         }
     }
@@ -251,6 +291,348 @@ pub fn convert_to_msh22(
         on_log,
     )?;
     Ok(())
+}
+
+/// Classify a supported geometry input by its file extension.
+///
+/// IGES/IGS is rejected explicitly: Gmsh/OCC imports it as surface-only
+/// geometry with no solid volumes, so 3D solid meshing is not possible.
+pub fn classify_geometry(path: &Path) -> Result<GeometryKind, GmshError> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let Some(extension) = extension else {
+        return Err(GmshError::UnsupportedGeometry(
+            "geometry input has no file extension; supported formats are STEP/STP, BREP, and .geo"
+                .into(),
+        ));
+    };
+    match extension.as_str() {
+        "step" | "stp" => Ok(GeometryKind::Step),
+        "brep" => Ok(GeometryKind::Brep),
+        "geo" => Ok(GeometryKind::Geo),
+        "iges" | "igs" => Err(GmshError::UnsupportedGeometry(
+            "IGES/IGS is not supported: Gmsh/OCC imports IGES as surface-only geometry (no volumes), so 3D solid meshing cannot work. Use STEP/STP, BREP, or .geo instead."
+                .into(),
+        )),
+        other => Err(GmshError::UnsupportedGeometry(format!(
+            "unsupported geometry format '.{other}': supported formats are STEP/STP, BREP, and .geo"
+        ))),
+    }
+}
+
+/// Generate a 2D Tri3 or 3D Tet4 mesh in MSH 2.2 ASCII through the Gmsh CLI.
+///
+/// STEP/STP and BREP use the two-phase flow: `gmsh -0` probe script prints
+/// dimension and entity tags via the `PROTO` protocol, then a generated `.geo`
+/// with literal physical-group names is meshed with `gmsh -2`/`-3`. `.geo`
+/// inputs are meshed directly so their own physical groups pass through.
+pub fn generate_mesh(
+    config: &GmshConfig,
+    input: &Path,
+    max_element_size: Option<f64>,
+    output_path: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<GeneratedMeshInfo, GmshError> {
+    if let Some(size) = max_element_size
+        && (!size.is_finite() || size <= 0.0)
+    {
+        return Err(GmshError::InvalidParameter(format!(
+            "max element size must be finite and greater than 0, got {size}"
+        )));
+    }
+    let geometry_kind = classify_geometry(input)?;
+    if !input.is_file() {
+        return Err(GmshError::Io(format!(
+            "geometry file '{}' does not exist or is not a regular file",
+            input.display()
+        )));
+    }
+    let info = probe_gmsh(config)?;
+    on_log(&format!(
+        "Using Gmsh {} ({})",
+        info.version,
+        info.program.display()
+    ));
+    if is_cancelled() {
+        return Err(GmshError::Cancelled);
+    }
+
+    let work_dir = temp_dir("gmsh-generate")?;
+    let probe_script = work_dir.path().join("probe.geo");
+    std::fs::write(&probe_script, build_probe_script(input, geometry_kind)).map_err(|error| {
+        GmshError::Io(format!(
+            "failed to write geometry probe script '{}': {error}",
+            probe_script.display()
+        ))
+    })?;
+    let probe_args = vec![
+        OsString::from("-0"),
+        probe_script.as_os_str().to_os_string(),
+        OsString::from("-nopopup"),
+        OsString::from("-v"),
+        OsString::from("3"),
+    ];
+    let probe_output = run_command(
+        &info.program,
+        &probe_args,
+        GmshStage::Probe,
+        is_cancelled,
+        &mut |_| {},
+    )?;
+    let probe = parse_probe_output(&probe_output.stdout, geometry_kind != GeometryKind::Geo)?;
+    if is_cancelled() {
+        return Err(GmshError::Cancelled);
+    }
+
+    match geometry_kind {
+        GeometryKind::Geo => {
+            let mut args = vec![
+                OsString::from(format!("-{}", probe.dim)),
+                input.as_os_str().to_os_string(),
+                OsString::from("-format"),
+                OsString::from("msh22"),
+                OsString::from("-o"),
+                output_path.as_os_str().to_os_string(),
+            ];
+            if let Some(size) = max_element_size {
+                args.push(OsString::from("-clmax"));
+                args.push(OsString::from(size.to_string()));
+            }
+            args.extend([
+                OsString::from("-nopopup"),
+                OsString::from("-v"),
+                OsString::from("2"),
+            ]);
+            run_command(
+                &info.program,
+                &args,
+                GmshStage::Generate,
+                is_cancelled,
+                on_log,
+            )?;
+        }
+        GeometryKind::Step | GeometryKind::Brep => {
+            let mesh_script = work_dir.path().join("mesh.geo");
+            let script_text = build_cad_mesh_script(input, &probe, max_element_size);
+            std::fs::write(&mesh_script, script_text).map_err(|error| {
+                GmshError::Io(format!(
+                    "failed to write mesh generation script '{}': {error}",
+                    mesh_script.display()
+                ))
+            })?;
+            if is_cancelled() {
+                return Err(GmshError::Cancelled);
+            }
+            let args = vec![
+                OsString::from(format!("-{}", probe.dim)),
+                mesh_script.as_os_str().to_os_string(),
+                OsString::from("-o"),
+                output_path.as_os_str().to_os_string(),
+                OsString::from("-nopopup"),
+                OsString::from("-v"),
+                OsString::from("2"),
+            ];
+            run_command(
+                &info.program,
+                &args,
+                GmshStage::Generate,
+                is_cancelled,
+                on_log,
+            )?;
+        }
+    }
+    if is_cancelled() {
+        return Err(GmshError::Cancelled);
+    }
+    if !output_path.is_file() {
+        return Err(GmshError::Geometry(
+            "Gmsh finished without writing the output Mesh file".into(),
+        ));
+    }
+    Ok(GeneratedMeshInfo {
+        geometry_kind,
+        dim: probe.dim,
+        domain_entities: probe.domain_entities.len(),
+        boundary_entities: probe.boundary_entities.len(),
+    })
+}
+
+#[derive(Debug)]
+struct GeometryProbe {
+    dim: usize,
+    domain_entities: Vec<u32>,
+    boundary_entities: Vec<u32>,
+}
+
+fn temp_dir(tag: &str) -> Result<TempDir, GmshError> {
+    TempDir::new(tag)
+        .map_err(|error| GmshError::Io(format!("failed to create temporary directory: {error}")))
+}
+
+fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> String {
+    let quoted = gmsh_quote(input);
+    match geometry_kind {
+        GeometryKind::Step | GeometryKind::Brep => format!(
+            "SetFactory(\"OpenCASCADE\");\n\
+             Merge {quoted};\n\
+             vols() = Volume{{:}};\n\
+             surfs() = Surface{{:}};\n\
+             Printf(\"PROTO counts %g %g\", #vols(), #surfs());\n\
+             For i In {{0:#vols()-1}}\n\
+               Printf(\"PROTO V %g\", vols(i));\n\
+             EndFor\n\
+             For i In {{0:#surfs()-1}}\n\
+               Printf(\"PROTO S %g\", surfs(i));\n\
+             EndFor\n\
+             If (#vols() > 0)\n\
+               b() = Boundary{{ Volume{{:}}; }};\n\
+               Printf(\"PROTO dim 3\");\n\
+               For i In {{0:#b()-1}}\n\
+                 Printf(\"PROTO B %g\", b(i));\n\
+               EndFor\n\
+             Else\n\
+               c() = Boundary{{ Surface{{:}}; }};\n\
+               Printf(\"PROTO dim 2\");\n\
+               For i In {{0:#c()-1}}\n\
+                 Printf(\"PROTO B %g\", c(i));\n\
+               EndFor\n\
+             EndIf\n"
+        ),
+        GeometryKind::Geo => format!(
+            "Include {quoted};\n\
+             vols() = Volume{{:}};\n\
+             surfs() = Surface{{:}};\n\
+             Printf(\"PROTO counts %g %g\", #vols(), #surfs());\n\
+             For i In {{0:#vols()-1}}\n\
+               Printf(\"PROTO V %g\", vols(i));\n\
+             EndFor\n\
+             For i In {{0:#surfs()-1}}\n\
+               Printf(\"PROTO S %g\", surfs(i));\n\
+             EndFor\n\
+             If (#vols() > 0)\n\
+               Printf(\"PROTO dim 3\");\n\
+             Else\n\
+               If (#surfs() > 0)\n\
+                 Printf(\"PROTO dim 2\");\n\
+               Else\n\
+                 Printf(\"PROTO dim 0\");\n\
+               EndIf\n\
+             EndIf\n"
+        ),
+    }
+}
+
+fn parse_probe_output(stdout: &str, require_boundary: bool) -> Result<GeometryProbe, GmshError> {
+    let mut dim = None;
+    let mut volumes = BTreeSet::new();
+    let mut surfaces = BTreeSet::new();
+    let mut boundary = BTreeSet::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("PROTO dim ")
+            && let Ok(value) = rest.trim().parse::<usize>()
+        {
+            dim = Some(value);
+        } else if let Some(rest) = trimmed.strip_prefix("PROTO V ")
+            && let Ok(value) = rest.trim().parse::<u32>()
+        {
+            volumes.insert(value);
+        } else if let Some(rest) = trimmed.strip_prefix("PROTO S ")
+            && let Ok(value) = rest.trim().parse::<u32>()
+        {
+            surfaces.insert(value);
+        } else if let Some(rest) = trimmed.strip_prefix("PROTO B ")
+            && let Ok(value) = rest.trim().parse::<u32>()
+        {
+            boundary.insert(value);
+        }
+    }
+    let Some(dim) = dim else {
+        return Err(GmshError::Geometry(format!(
+            "no dimension found in geometry probe output: {}",
+            tail(stdout.trim(), 512)
+        )));
+    };
+    if dim != 2 && dim != 3 {
+        return Err(GmshError::Geometry(format!(
+            "unsupported geometry dimension {dim}; expected 2D surfaces or 3D volumes"
+        )));
+    }
+    let domain_entities: Vec<u32> = if dim == 3 {
+        volumes.into_iter().collect()
+    } else {
+        surfaces.into_iter().collect()
+    };
+    let boundary_entities: Vec<u32> = boundary.into_iter().collect();
+    if domain_entities.is_empty() {
+        return Err(GmshError::Geometry(format!(
+            "geometry contains no {dim}D domain entities"
+        )));
+    }
+    if require_boundary && boundary_entities.is_empty() {
+        return Err(GmshError::Geometry(format!(
+            "geometry contains no boundary entities for its {dim}D domain"
+        )));
+    }
+    Ok(GeometryProbe {
+        dim,
+        domain_entities,
+        boundary_entities,
+    })
+}
+
+fn build_cad_mesh_script(
+    input: &Path,
+    probe: &GeometryProbe,
+    max_element_size: Option<f64>,
+) -> String {
+    let mut text = String::new();
+    text.push_str("SetFactory(\"OpenCASCADE\");\n");
+    text.push_str(&format!("Merge {};\n", gmsh_quote(input)));
+    text.push_str("Mesh.MshFileVersion = 2.2;\n");
+    text.push_str("Mesh.Binary = 0;\n");
+    text.push_str("Mesh.SaveAll = 0;\n");
+    text.push_str("Mesh.ElementOrder = 1;\n");
+    text.push_str("Mesh.RecombineAll = 0;\n");
+    if let Some(max_size) = max_element_size {
+        text.push_str(&format!("Mesh.MeshSizeMax = {max_size};\n"));
+    }
+    for &tag in &probe.boundary_entities {
+        if probe.dim == 2 {
+            text.push_str(&format!("Physical Curve(\"curve_{tag}\") = {{{tag}}};\n"));
+        } else {
+            text.push_str(&format!(
+                "Physical Surface(\"surface_{tag}\") = {{{tag}}};\n"
+            ));
+        }
+    }
+    let domain_list = probe
+        .domain_entities
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if probe.dim == 2 {
+        text.push_str(&format!(
+            "Physical Surface(\"domain\") = {{{domain_list}}};\n"
+        ));
+    } else {
+        text.push_str(&format!(
+            "Physical Volume(\"domain\") = {{{domain_list}}};\n"
+        ));
+    }
+    text
+}
+
+fn gmsh_quote(path: &Path) -> String {
+    let escaped = path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }
 
 /// Parse a version token (e.g. `5.0.0-git` or `4.13.1`) from `gmsh --version`.
@@ -687,6 +1069,405 @@ exec sleep 60"#,
                 .recv_timeout(Duration::from_secs(10))
                 .expect("worker should log conversion start");
             if line.contains("conversion started") {
+                break;
+            }
+        }
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
+        let result = worker.join().expect("worker should join cleanly");
+        assert!(matches!(result, Err(GmshError::Cancelled)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifies_geometry_extensions_and_rejects_iges() {
+        assert_eq!(
+            classify_geometry(Path::new("plate.step")).unwrap(),
+            GeometryKind::Step
+        );
+        assert_eq!(
+            classify_geometry(Path::new("plate.STP")).unwrap(),
+            GeometryKind::Step
+        );
+        assert_eq!(
+            classify_geometry(Path::new("box.BREP")).unwrap(),
+            GeometryKind::Brep
+        );
+        assert_eq!(
+            classify_geometry(Path::new("lame.geo")).unwrap(),
+            GeometryKind::Geo
+        );
+
+        let iges = classify_geometry(Path::new("box.iges")).unwrap_err();
+        assert!(matches!(iges, GmshError::UnsupportedGeometry(_)));
+        let message = iges.to_string();
+        assert!(message.contains("IGES"), "got: {message}");
+        assert!(message.contains("surface-only"), "got: {message}");
+        assert!(matches!(
+            classify_geometry(Path::new("box.igs")),
+            Err(GmshError::UnsupportedGeometry(_))
+        ));
+        assert!(matches!(
+            classify_geometry(Path::new("model.stl")),
+            Err(GmshError::UnsupportedGeometry(_))
+        ));
+        assert!(matches!(
+            classify_geometry(Path::new("no_extension")),
+            Err(GmshError::UnsupportedGeometry(_))
+        ));
+    }
+
+    #[test]
+    fn generate_mesh_rejects_invalid_max_size_before_spawning() {
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let error = generate_mesh(
+                &GmshConfig::without_gmsh(),
+                Path::new("/tmp/plate.step"),
+                Some(bad),
+                Path::new("/tmp/out.msh"),
+                &|| false,
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, GmshError::InvalidParameter(_)),
+                "max size {bad} should be invalid, got {error:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cad_generation_3d_uses_two_phase_protocol_and_literal_physical_groups() {
+        let dir = temp_dir("generate-3d");
+        let fixture = dir.join("fixture.msh");
+        std::fs::write(&fixture, "2.2 mesh fixture\n").unwrap();
+        let input = dir.join("box.step");
+        std::fs::write(&input, "ISO-10303-21;").unwrap();
+        let output = dir.join("out.msh");
+        let probe_capture = dir.join("probe.geo");
+        let script_capture = dir.join("mesh.geo");
+        let args_log = dir.join("args.log");
+        let body = format!(
+            r#"if [ "$1" = "--version" ]; then echo "5.0.0-fake"; exit 0; fi
+if [ "$1" = "-0" ]; then
+  cp "$2" '{probe_capture}'
+  printf '%s\n' "$@" > '{probe_args_log}'
+  printf 'PROTO counts 1 6\nPROTO V 10\nPROTO S 1\nPROTO S 2\nPROTO S 3\nPROTO S 4\nPROTO S 5\nPROTO S 6\nPROTO dim 3\nPROTO B 1\nPROTO B 2\nPROTO B 3\nPROTO B 4\nPROTO B 5\nPROTO B 6\n'
+  exit 0
+fi
+cp "$2" '{script_capture}'
+printf '%s\n' "$@" > '{args_log}'
+echo "meshing 3d"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then cp '{fixture}' "$arg"; fi
+  prev="$arg"
+done
+exit 0"#,
+            probe_capture = probe_capture.display(),
+            probe_args_log = dir.join("probe_args.log").display(),
+            script_capture = script_capture.display(),
+            args_log = args_log.display(),
+            fixture = fixture.display(),
+        );
+        let fake = write_fake_gmsh(&dir, "fake-gmsh", &body);
+        let mut logs = Vec::new();
+        let info = generate_mesh(
+            &GmshConfig::with_program(fake),
+            &input,
+            Some(0.25),
+            &output,
+            &|| false,
+            &mut |line| logs.push(line.to_string()),
+        )
+        .expect("3D CAD generation should succeed");
+        assert_eq!(
+            info,
+            GeneratedMeshInfo {
+                geometry_kind: GeometryKind::Step,
+                dim: 3,
+                domain_entities: 1,
+                boundary_entities: 6,
+            }
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("Using Gmsh 5.0.0-fake"))
+        );
+        assert!(logs.iter().any(|line| line.contains("meshing 3d")));
+
+        let probe_text = std::fs::read_to_string(&probe_capture).unwrap();
+        assert!(probe_text.contains("SetFactory(\"OpenCASCADE\");"));
+        assert!(probe_text.contains(&format!("Merge \"{}\";", input.display())));
+        let probe_args = std::fs::read_to_string(dir.join("probe_args.log")).unwrap();
+        let probe_args: Vec<&str> = probe_args.lines().collect();
+        assert_eq!(probe_args[0], "-0");
+        assert_eq!(probe_args[2..], ["-nopopup", "-v", "3"]);
+
+        let script = std::fs::read_to_string(&script_capture).unwrap();
+        for required in [
+            "Mesh.MshFileVersion = 2.2;",
+            "Mesh.Binary = 0;",
+            "Mesh.SaveAll = 0;",
+            "Mesh.ElementOrder = 1;",
+            "Mesh.RecombineAll = 0;",
+            "Mesh.MeshSizeMax = 0.25;",
+            "Physical Surface(\"surface_1\") = {1};",
+            "Physical Surface(\"surface_2\") = {2};",
+            "Physical Surface(\"surface_3\") = {3};",
+            "Physical Surface(\"surface_4\") = {4};",
+            "Physical Surface(\"surface_5\") = {5};",
+            "Physical Surface(\"surface_6\") = {6};",
+            "Physical Volume(\"domain\") = {10};",
+        ] {
+            assert!(
+                script.contains(required),
+                "missing '{required}' in:\n{script}"
+            );
+        }
+        assert!(!script.contains("Mesh.SaveAll = 1"));
+        assert!(!script.contains("Physical Curve"));
+        assert!(!script.contains("Physical Point"));
+        assert!(!script.contains("Sprintf"));
+
+        let mesh_args = std::fs::read_to_string(&args_log).unwrap();
+        let mesh_args: Vec<&str> = mesh_args.lines().collect();
+        assert_eq!(mesh_args[0], "-3");
+        assert!(mesh_args[1].ends_with("mesh.geo"));
+        assert_eq!(
+            mesh_args[2..],
+            ["-o", output.to_str().unwrap(), "-nopopup", "-v", "2"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cad_generation_2d_creates_curve_groups_and_auto_size_omits_mesh_size_max() {
+        let dir = temp_dir("generate-2d");
+        let fixture = dir.join("fixture.msh");
+        std::fs::write(&fixture, "2.2 mesh fixture\n").unwrap();
+        let input = dir.join("plate.brep");
+        std::fs::write(&input, "DBRep_DrawableShape").unwrap();
+        let output = dir.join("out.msh");
+        let script_capture = dir.join("mesh.geo");
+        let args_log = dir.join("args.log");
+        let body = format!(
+            r#"if [ "$1" = "--version" ]; then echo "5.0.0-fake"; exit 0; fi
+if [ "$1" = "-0" ]; then
+  printf 'PROTO counts 0 1\nPROTO S 5\nPROTO dim 2\nPROTO B 1\nPROTO B 2\nPROTO B 3\nPROTO B 4\n'
+  exit 0
+fi
+cp "$2" '{script_capture}'
+printf '%s\n' "$@" > '{args_log}'
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then cp '{fixture}' "$arg"; fi
+  prev="$arg"
+done
+exit 0"#,
+            script_capture = script_capture.display(),
+            args_log = args_log.display(),
+            fixture = fixture.display(),
+        );
+        let fake = write_fake_gmsh(&dir, "fake-gmsh", &body);
+        let info = generate_mesh(
+            &GmshConfig::with_program(fake),
+            &input,
+            None,
+            &output,
+            &|| false,
+            &mut |_| {},
+        )
+        .expect("2D CAD generation should succeed");
+        assert_eq!(
+            info,
+            GeneratedMeshInfo {
+                geometry_kind: GeometryKind::Brep,
+                dim: 2,
+                domain_entities: 1,
+                boundary_entities: 4,
+            }
+        );
+        let script = std::fs::read_to_string(&script_capture).unwrap();
+        assert!(script.contains("Physical Curve(\"curve_1\") = {1};"));
+        assert!(script.contains("Physical Curve(\"curve_4\") = {4};"));
+        assert!(script.contains("Physical Surface(\"domain\") = {5};"));
+        assert!(!script.contains("Mesh.MeshSizeMax"));
+        assert!(!script.contains("Physical Surface(\"surface_"));
+        let mesh_args = std::fs::read_to_string(&args_log).unwrap();
+        assert_eq!(mesh_args.lines().next(), Some("-2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn geo_generation_passes_through_script_and_clmax() {
+        let dir = temp_dir("generate-geo");
+        let fixture = dir.join("fixture.msh");
+        std::fs::write(&fixture, "2.2 mesh fixture\n").unwrap();
+        let input = dir.join("lame.geo");
+        std::fs::write(&input, "// native geo script\n").unwrap();
+        let output = dir.join("out.msh");
+        let probe_capture = dir.join("probe.geo");
+        let args_log = dir.join("args.log");
+        let body = format!(
+            r#"if [ "$1" = "--version" ]; then echo "5.0.0-fake"; exit 0; fi
+if [ "$1" = "-0" ]; then
+  cp "$2" '{probe_capture}'
+  printf 'PROTO counts 0 1\nPROTO S 10\nPROTO dim 2\n'
+  exit 0
+fi
+printf '%s\n' "$@" > '{args_log}'
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then cp '{fixture}' "$arg"; fi
+  prev="$arg"
+done
+exit 0"#,
+            probe_capture = probe_capture.display(),
+            args_log = args_log.display(),
+            fixture = fixture.display(),
+        );
+        let fake = write_fake_gmsh(&dir, "fake-gmsh", &body);
+        let info = generate_mesh(
+            &GmshConfig::with_program(fake),
+            &input,
+            Some(0.5),
+            &output,
+            &|| false,
+            &mut |_| {},
+        )
+        .expect(".geo passthrough should succeed");
+        assert_eq!(info.geometry_kind, GeometryKind::Geo);
+        assert_eq!(info.dim, 2);
+        let probe_text = std::fs::read_to_string(&probe_capture).unwrap();
+        assert!(probe_text.contains(&format!("Include \"{}\";", input.display())));
+        let args = std::fs::read_to_string(&args_log).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            args,
+            [
+                "-2",
+                input.to_str().unwrap(),
+                "-format",
+                "msh22",
+                "-o",
+                output.to_str().unwrap(),
+                "-clmax",
+                "0.5",
+                "-nopopup",
+                "-v",
+                "2",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generation_probe_errors_are_structured() {
+        let dir = temp_dir("generate-probe-error");
+        let input = dir.join("box.step");
+        std::fs::write(&input, "ISO-10303-21;").unwrap();
+        let output = dir.join("out.msh");
+        let fake = write_fake_gmsh(
+            &dir,
+            "fake-gmsh",
+            r#"if [ "$1" = "--version" ]; then echo "5.0.0"; exit 0; fi
+if [ "$1" = "-0" ]; then echo "PROTO counts 0 0"; exit 0; fi
+exit 1"#,
+        );
+        let error = generate_mesh(
+            &GmshConfig::with_program(fake),
+            &input,
+            None,
+            &output,
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, GmshError::Geometry(_)));
+        assert!(error.to_string().contains("no dimension found"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generation_nonzero_exit_reports_generate_stage() {
+        let dir = temp_dir("generate-fail");
+        let input = dir.join("box.step");
+        std::fs::write(&input, "ISO-10303-21;").unwrap();
+        let output = dir.join("out.msh");
+        let fake = write_fake_gmsh(
+            &dir,
+            "fake-gmsh",
+            r#"if [ "$1" = "--version" ]; then echo "5.0.0"; exit 0; fi
+if [ "$1" = "-0" ]; then printf 'PROTO dim 3\nPROTO V 1\nPROTO B 1\n'; exit 0; fi
+echo "stderr generation boom" >&2
+exit 7"#,
+        );
+        let error = generate_mesh(
+            &GmshConfig::with_program(fake),
+            &input,
+            None,
+            &output,
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        match error {
+            GmshError::GmshNonZeroExit {
+                stage,
+                exit_code,
+                log_tail,
+            } => {
+                assert_eq!(stage, GmshStage::Generate);
+                assert_eq!(exit_code, Some(7));
+                assert!(log_tail.contains("stderr generation boom"));
+            }
+            other => panic!("expected generate non-zero exit, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generation_cancellation_kills_child_process() {
+        let dir = temp_dir("generate-cancel");
+        let input = dir.join("box.step");
+        std::fs::write(&input, "ISO-10303-21;").unwrap();
+        let output = dir.join("out.msh");
+        let fake = write_fake_gmsh(
+            &dir,
+            "fake-gmsh",
+            r#"if [ "$1" = "--version" ]; then echo "5.0.0"; exit 0; fi
+if [ "$1" = "-0" ]; then printf 'PROTO dim 3\nPROTO V 1\nPROTO B 1\n'; exit 0; fi
+echo "generation started"
+exec sleep 60"#,
+        );
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = thread::spawn({
+            let cancelled = std::sync::Arc::clone(&cancelled);
+            move || {
+                generate_mesh(
+                    &GmshConfig::with_program(fake),
+                    &input,
+                    None,
+                    &output,
+                    &move || cancelled.load(std::sync::atomic::Ordering::Acquire),
+                    &mut |line| {
+                        let _ = log_tx.send(line.to_string());
+                    },
+                )
+            }
+        });
+        loop {
+            let line = log_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("worker should log generation start");
+            if line.contains("generation started") {
                 break;
             }
         }

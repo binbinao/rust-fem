@@ -11,8 +11,9 @@ use rust_fem::io::{CaseConfig, MaterialSpec};
 use rust_fem::material::{ElasticityKind, LinearElastic};
 use rust_fem::mesh::Mesh;
 
-use crate::gmsh::{GmshConfig, GmshError};
+use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
+use crate::mesh_generate;
 use crate::mesh_import::{self, ImportProgress, ImportedMesh};
 use crate::mesh_metrics::{self, MeshMetrics};
 use crate::project_io;
@@ -241,24 +242,42 @@ enum OpenMeshOutcome {
     Failed(String),
 }
 
-/// Overwrite confirmation for an imported Mesh whose file name already exists
-/// in the Analysis Case directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshJobKind {
+    Import,
+    Generate,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum PendingOverwriteAction {
+    Import,
+    Generate { max_element_size: Option<f64> },
+}
+
+/// Overwrite confirmation for an imported or generated Mesh whose file name
+/// already exists in the Analysis Case directory.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingMeshOverwrite {
     pub input: PathBuf,
     pub target: PathBuf,
     project_dir: PathBuf,
+    action: PendingOverwriteAction,
 }
 
-/// Non-blocking import progress shown while a background import job runs.
+/// Non-blocking progress shown while a background Mesh import/generation job runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportState {
+pub struct MeshTaskState {
+    kind: MeshJobKind,
     stage: String,
     logs: Vec<String>,
     cancelling: bool,
 }
 
-impl ImportState {
+impl MeshTaskState {
+    pub fn kind(&self) -> MeshJobKind {
+        self.kind
+    }
+
     pub fn stage(&self) -> &str {
         &self.stage
     }
@@ -272,9 +291,10 @@ impl ImportState {
     }
 }
 
-struct PendingImport {
+struct PendingMeshJob {
     job_id: u64,
     case_path: PathBuf,
+    kind: MeshJobKind,
     input: PathBuf,
     target: PathBuf,
 }
@@ -290,9 +310,11 @@ pub struct AppState {
     jobs: Jobs,
     gmsh_config: GmshConfig,
     pending_open: Option<PendingOpen>,
-    pending_import: Option<PendingImport>,
+    pending_mesh_job: Option<PendingMeshJob>,
     pending_mesh_overwrite: Option<PendingMeshOverwrite>,
-    import_state: Option<ImportState>,
+    mesh_task_state: Option<MeshTaskState>,
+    generate_dialog_open: bool,
+    generate_max_size_text: String,
     open_cancelling: bool,
     close_approved: bool,
     should_close: bool,
@@ -325,9 +347,11 @@ impl AppState {
             jobs: Jobs::with_runner(runner),
             gmsh_config,
             pending_open: None,
-            pending_import: None,
+            pending_mesh_job: None,
             pending_mesh_overwrite: None,
-            import_state: None,
+            mesh_task_state: None,
+            generate_dialog_open: false,
+            generate_max_size_text: String::new(),
             open_cancelling: false,
             close_approved: false,
             should_close: false,
@@ -359,8 +383,20 @@ impl AppState {
         self.project.as_ref().and_then(ProjectState::mesh_metrics)
     }
 
-    pub fn import_state(&self) -> Option<&ImportState> {
-        self.import_state.as_ref()
+    pub fn mesh_task_state(&self) -> Option<&MeshTaskState> {
+        self.mesh_task_state.as_ref()
+    }
+
+    pub fn import_state(&self) -> Option<&MeshTaskState> {
+        self.mesh_task_state
+            .as_ref()
+            .filter(|state| state.kind == MeshJobKind::Import)
+    }
+
+    pub fn generate_state(&self) -> Option<&MeshTaskState> {
+        self.mesh_task_state
+            .as_ref()
+            .filter(|state| state.kind == MeshJobKind::Generate)
     }
 
     pub fn mesh_overwrite_prompt(&self) -> Option<&PendingMeshOverwrite> {
@@ -368,7 +404,65 @@ impl AppState {
     }
 
     pub fn is_importing_mesh(&self) -> bool {
-        self.pending_import.is_some()
+        self.pending_mesh_job
+            .as_ref()
+            .is_some_and(|job| job.kind == MeshJobKind::Import)
+    }
+
+    pub fn is_generating_mesh(&self) -> bool {
+        self.pending_mesh_job
+            .as_ref()
+            .is_some_and(|job| job.kind == MeshJobKind::Generate)
+    }
+
+    pub fn is_mesh_job_running(&self) -> bool {
+        self.pending_mesh_job.is_some()
+    }
+
+    pub fn generate_dialog_open(&self) -> bool {
+        self.generate_dialog_open
+    }
+
+    pub fn open_generate_dialog(&mut self) {
+        if self.project.is_none() {
+            self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
+            return;
+        }
+        if self.is_loading_mesh() || self.is_mesh_job_running() {
+            self.push_error("Cannot generate a Mesh while a Mesh operation is in progress");
+            return;
+        }
+        self.generate_dialog_open = true;
+    }
+
+    pub fn close_generate_dialog(&mut self) {
+        self.generate_dialog_open = false;
+    }
+
+    pub fn generate_max_size_text(&self) -> &str {
+        &self.generate_max_size_text
+    }
+
+    pub fn set_generate_max_size_text(&mut self, text: impl Into<String>) {
+        self.generate_max_size_text = text.into();
+    }
+
+    pub fn parse_generate_max_size(&self) -> Result<Option<f64>, String> {
+        let trimmed = self.generate_max_size_text.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let value: f64 = trimmed
+            .parse()
+            .map_err(|_| "Max element size must be a number".to_string())?;
+        if !value.is_finite() || value <= 0.0 {
+            return Err("Max element size must be finite and greater than 0".to_string());
+        }
+        Ok(Some(value))
+    }
+
+    pub fn generate_max_size_error(&self) -> Option<String> {
+        self.parse_generate_max_size().err()
     }
 
     pub fn is_cancelling_mesh_load(&self) -> bool {
@@ -496,6 +590,11 @@ impl AppState {
                 "Cannot {action} while a Mesh import is in progress"
             ));
             true
+        } else if self.is_generating_mesh() {
+            self.push_error(format!(
+                "Cannot {action} while a Mesh generation is in progress"
+            ));
+            true
         } else {
             false
         }
@@ -514,6 +613,10 @@ impl AppState {
         }
         if self.is_importing_mesh() {
             self.push_error("Cannot import a Mesh while a Mesh import is in progress");
+            return;
+        }
+        if self.is_generating_mesh() {
+            self.push_error("Cannot import a Mesh while a Mesh generation is in progress");
             return;
         }
         if self.project.is_none() {
@@ -541,6 +644,7 @@ impl AppState {
                 input,
                 target,
                 project_dir,
+                action: PendingOverwriteAction::Import,
             });
             return;
         }
@@ -548,19 +652,101 @@ impl AppState {
         self.start_import_mesh(input, project_dir, allow_overwrite);
     }
 
-    /// Resolve the overwrite confirmation for `request_import_mesh`.
+    /// Request generating a Mesh from STEP/STP, BREP, or `.geo`.
+    ///
+    /// The optional global `MeshSizeMax` comes from the Generate Mesh dialog
+    /// draft (empty = Gmsh auto). Validation and overwrite confirmation happen
+    /// before a background job is submitted.
+    pub fn request_generate_mesh(&mut self, geometry: impl Into<PathBuf>) {
+        let geometry = geometry.into();
+        if self.is_loading_mesh() {
+            self.push_error("Cannot generate a Mesh while a Mesh is loading");
+            return;
+        }
+        if self.is_importing_mesh() {
+            self.push_error("Cannot generate a Mesh while a Mesh import is in progress");
+            return;
+        }
+        if self.is_generating_mesh() {
+            self.push_error("Cannot generate a Mesh while a Mesh generation is in progress");
+            return;
+        }
+        if self.project.is_none() {
+            self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
+            return;
+        }
+        let max_element_size = match self.parse_generate_max_size() {
+            Ok(value) => value,
+            Err(error) => {
+                self.push_error(format!("Cannot generate Mesh: {error}"));
+                return;
+            }
+        };
+        if let Err(error) = gmsh::classify_geometry(&geometry) {
+            self.push_error(format!("Mesh generation failed: {error}"));
+            return;
+        }
+        if !geometry.is_file() {
+            self.push_error(format!(
+                "Mesh generation failed: {}",
+                GmshError::Io(format!(
+                    "geometry file '{}' does not exist or is not a regular file",
+                    geometry.display()
+                ))
+            ));
+            return;
+        }
+        let project_dir = self.project_dir();
+        let (target, _relative) =
+            match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
+                Ok(target) => target,
+                Err(error) => {
+                    self.push_error(format!("Mesh generation failed: {error}"));
+                    return;
+                }
+            };
+        self.generate_dialog_open = false;
+        if target.exists() {
+            self.pending_mesh_overwrite = Some(PendingMeshOverwrite {
+                input: geometry,
+                target,
+                project_dir,
+                action: PendingOverwriteAction::Generate { max_element_size },
+            });
+            return;
+        }
+        self.start_generate_mesh(geometry, project_dir, max_element_size, false);
+    }
+
+    /// Resolve the overwrite confirmation for import or mesh generation.
     pub fn resolve_mesh_overwrite(&mut self, overwrite: bool) {
         let Some(pending) = self.pending_mesh_overwrite.take() else {
             return;
         };
         if !overwrite {
+            let operation = match pending.action {
+                PendingOverwriteAction::Import => "Mesh import",
+                PendingOverwriteAction::Generate { .. } => "Mesh generation",
+            };
             self.push_info(format!(
-                "Mesh import cancelled: '{}' already exists",
+                "{operation} cancelled: '{}' already exists",
                 pending.target.display()
             ));
             return;
         }
-        self.start_import_mesh(pending.input, pending.project_dir, true);
+        match pending.action {
+            PendingOverwriteAction::Import => {
+                self.start_import_mesh(pending.input, pending.project_dir, true);
+            }
+            PendingOverwriteAction::Generate { max_element_size } => {
+                self.start_generate_mesh(
+                    pending.input,
+                    pending.project_dir,
+                    max_element_size,
+                    true,
+                );
+            }
+        }
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -600,13 +786,15 @@ impl AppState {
             );
             Box::new(result) as crate::jobs::JobPayload
         });
-        self.pending_import = Some(PendingImport {
+        self.pending_mesh_job = Some(PendingMeshJob {
             job_id,
             case_path,
+            kind: MeshJobKind::Import,
             input: input.clone(),
             target,
         });
-        self.import_state = Some(ImportState {
+        self.mesh_task_state = Some(MeshTaskState {
+            kind: MeshJobKind::Import,
             stage: "Starting Mesh import…".into(),
             logs: Vec::new(),
             cancelling: false,
@@ -614,22 +802,79 @@ impl AppState {
         self.push_info(format!("Importing Mesh: {}", input.display()));
     }
 
-    /// Request cancellation of the running Gmsh import job.
-    pub fn cancel_import_mesh(&mut self) {
-        let Some(pending) = &self.pending_import else {
+    fn start_generate_mesh(
+        &mut self,
+        geometry: PathBuf,
+        project_dir: PathBuf,
+        max_element_size: Option<f64>,
+        allow_overwrite: bool,
+    ) {
+        let Some(project) = self.project.as_ref() else {
+            self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
+            return;
+        };
+        let case_path = project.case_path.clone();
+        let (target, _relative) =
+            match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
+                Ok(target) => target,
+                Err(error) => {
+                    self.push_error(format!("Mesh generation failed: {error}"));
+                    return;
+                }
+            };
+        let geometry_for_worker = geometry.clone();
+        let project_dir_for_worker = project_dir.clone();
+        let config = self.gmsh_config.clone();
+        let job_id = self.jobs.submit_custom(move |control, emit| {
+            let mut progress = |event: ImportProgress| {
+                emit_import_progress(&mut *emit, event);
+            };
+            let result = mesh_generate::generate_mesh_to_project(
+                &geometry_for_worker,
+                &project_dir_for_worker,
+                max_element_size,
+                &config,
+                allow_overwrite,
+                &|| control.is_cancelled(),
+                &mut progress,
+            );
+            Box::new(result) as crate::jobs::JobPayload
+        });
+        self.pending_mesh_job = Some(PendingMeshJob {
+            job_id,
+            case_path,
+            kind: MeshJobKind::Generate,
+            input: geometry.clone(),
+            target,
+        });
+        self.mesh_task_state = Some(MeshTaskState {
+            kind: MeshJobKind::Generate,
+            stage: "Starting Mesh generation…".into(),
+            logs: Vec::new(),
+            cancelling: false,
+        });
+        self.push_info(format!("Generating Mesh from {}", geometry.display()));
+    }
+
+    /// Request cancellation of the running Mesh import or generation job.
+    pub fn cancel_mesh_job(&mut self) {
+        let Some(pending) = &self.pending_mesh_job else {
             return;
         };
         self.jobs.cancel(pending.job_id);
         if !self
-            .import_state
+            .mesh_task_state
             .as_ref()
             .is_some_and(|state| state.cancelling)
         {
-            if let Some(state) = &mut self.import_state {
-                state.stage = "Cancelling Mesh import…".into();
+            if let Some(state) = &mut self.mesh_task_state {
+                state.stage = match state.kind {
+                    MeshJobKind::Import => "Cancelling Mesh import…".into(),
+                    MeshJobKind::Generate => "Cancelling Mesh generation…".into(),
+                };
                 state.cancelling = true;
             }
-            self.push_info("Cancelling Mesh import…");
+            self.push_info("Cancelling Mesh job…");
         }
     }
 
@@ -654,11 +899,13 @@ impl AppState {
         let case_path = case_path.into();
         self.dirty_prompt = None;
         self.pending_open = None;
-        if let Some(pending) = self.pending_import.take() {
+        if let Some(pending) = self.pending_mesh_job.take() {
             self.jobs.cancel(pending.job_id);
         }
         self.pending_mesh_overwrite = None;
-        self.import_state = None;
+        self.mesh_task_state = None;
+        self.generate_dialog_open = false;
+        self.generate_max_size_text.clear();
         self.open_cancelling = false;
         self.viewport.clear_mesh();
         self.project = Some(ProjectState {
@@ -705,6 +952,7 @@ impl AppState {
         let case_path = case_path.into();
         self.dirty_prompt = None;
         self.pending_mesh_overwrite = None;
+        self.generate_dialog_open = false;
         let config = match project_io::load_config(&case_path) {
             Ok(config) => config,
             Err(error) => {
@@ -759,11 +1007,11 @@ impl AppState {
             return;
         }
         if self
-            .pending_import
+            .pending_mesh_job
             .as_ref()
             .is_some_and(|pending| pending.job_id == event.id)
         {
-            self.handle_import_job_event(event);
+            self.handle_mesh_job_event(event);
         }
     }
 
@@ -835,60 +1083,68 @@ impl AppState {
         }
     }
 
-    fn handle_import_job_event(&mut self, event: JobEvent) {
+    fn handle_mesh_job_event(&mut self, event: JobEvent) {
         match event.output {
             JobOutput::Progress(JobProgress::Stage(stage)) => {
-                if let Some(state) = &mut self.import_state {
+                let kind = self.pending_mesh_job.as_ref().map(|job| job.kind);
+                if let Some(state) = &mut self.mesh_task_state {
                     state.stage = stage.clone();
                 }
-                self.push_info(format!("Mesh import stage: {stage}"));
+                let label = operation_label(kind.unwrap_or(MeshJobKind::Import));
+                self.push_info(format!("Mesh {label} stage: {stage}"));
             }
             JobOutput::Progress(JobProgress::Log(line)) => {
-                if let Some(state) = &mut self.import_state {
+                if let Some(state) = &mut self.mesh_task_state {
                     state.logs.push(line.clone());
                 }
                 self.push_info(line);
             }
             JobOutput::Custom(payload) => {
-                let Some(pending) = self.pending_import.take() else {
+                let Some(pending) = self.pending_mesh_job.take() else {
                     return;
                 };
-                self.import_state = None;
+                self.mesh_task_state = None;
+                let operation = operation_label(pending.kind);
                 let result = match payload.downcast::<Result<ImportedMesh, GmshError>>() {
                     Ok(result) => *result,
                     Err(_) => {
-                        self.push_error("Mesh import failed: unexpected job output");
+                        self.push_error(format!("Mesh {operation} failed: unexpected job output"));
                         return;
                     }
                 };
                 match result {
-                    Ok(imported) => self.apply_imported_mesh(pending, imported),
+                    Ok(imported) => self.apply_mesh_job_result(pending, imported),
                     Err(GmshError::Cancelled) => {
                         self.push_warning(format!(
-                            "Mesh import cancelled: {}",
+                            "Mesh {operation} cancelled: {}",
                             pending.input.display()
                         ));
                     }
                     Err(error) => {
-                        self.push_error(format!("Mesh import failed: {error}"));
+                        self.push_error(format!("Mesh {operation} failed: {error}"));
                     }
                 }
             }
         }
     }
 
-    fn apply_imported_mesh(&mut self, pending: PendingImport, imported: ImportedMesh) {
+    fn apply_mesh_job_result(&mut self, pending: PendingMeshJob, imported: ImportedMesh) {
         let mesh = imported.mesh;
         let mesh_dim = mesh.dim;
         let node_count = mesh.nodes.len();
         let element_count = mesh.domain_cells().len();
         let metrics = Some(mesh_metrics::mesh_metrics(&mesh));
+        let operation = operation_label(pending.kind);
         let Some(project) = self.project.as_mut() else {
-            self.push_warning("Mesh import finished after the Analysis Case was closed");
+            self.push_warning(format!(
+                "Mesh {operation} finished after the Analysis Case was closed"
+            ));
             return;
         };
         if project.case_path != pending.case_path {
-            self.push_warning("Mesh import finished after the Analysis Case changed");
+            self.push_warning(format!(
+                "Mesh {operation} finished after the Analysis Case changed"
+            ));
             return;
         }
         self.viewport.set_mesh(&mesh);
@@ -902,19 +1158,31 @@ impl AppState {
         project.metrics = metrics;
         project.dirty = true;
         self.selection = TreeSelection::Mesh;
-        self.push_info(format!(
-            "Mesh loaded: {node_count} nodes / {element_count} elements — run Check Model"
-        ));
-        if imported.converted {
-            self.push_info(format!(
-                "Converted Mesh '{}' to Gmsh 2.2 ASCII",
-                pending.input.display()
-            ));
+        match pending.kind {
+            MeshJobKind::Import => {
+                if imported.converted {
+                    self.push_info(format!(
+                        "Converted Mesh '{}' to Gmsh 2.2 ASCII",
+                        pending.input.display()
+                    ));
+                }
+                self.push_info(format!(
+                    "Imported Mesh '{}' saved to {}",
+                    imported.relative_mesh_path.display(),
+                    pending.target.display()
+                ));
+            }
+            MeshJobKind::Generate => {
+                self.push_info(format!(
+                    "Generated Mesh from {} ({}) saved to {}",
+                    pending.input.display(),
+                    imported.relative_mesh_path.display(),
+                    pending.target.display()
+                ));
+            }
         }
         self.push_info(format!(
-            "Imported Mesh '{}' saved to {}",
-            imported.relative_mesh_path.display(),
-            pending.target.display()
+            "Mesh loaded: {node_count} nodes / {element_count} elements — run Check Model"
         ));
     }
 
@@ -1108,5 +1376,12 @@ fn emit_import_progress(emit: &mut dyn FnMut(JobProgress), event: ImportProgress
     match event {
         ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
         ImportProgress::Log(line) => emit(JobProgress::Log(line)),
+    }
+}
+
+fn operation_label(kind: MeshJobKind) -> &'static str {
+    match kind {
+        MeshJobKind::Import => "import",
+        MeshJobKind::Generate => "generation",
     }
 }

@@ -13,6 +13,7 @@ use rust_fem::mesh::Mesh;
 
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::project_io;
+use crate::temp::TempDir;
 
 const HEADER_PROBE_BYTES: u64 = 64 * 1024;
 
@@ -35,35 +36,9 @@ pub(crate) struct ImportedMesh {
     pub converted: bool,
 }
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Result<Self, GmshError> {
-        let path = std::env::temp_dir().join(format!(
-            "rust-fem-{tag}-{}-{}",
-            std::process::id(),
-            unique_nonce()
-        ));
-        fs::create_dir_all(&path).map_err(|error| {
-            GmshError::Io(format!(
-                "failed to create temporary directory '{}': {error}",
-                path.display()
-            ))
-        })?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
+fn temp_dir(tag: &str) -> Result<TempDir, GmshError> {
+    TempDir::new(tag)
+        .map_err(|error| GmshError::Io(format!("failed to create temporary directory: {error}")))
 }
 
 /// Inspect the `$MeshFormat` header without reading the entire mesh file.
@@ -168,6 +143,13 @@ pub(crate) fn structural_check(mesh: &Mesh) -> Result<(), FemError> {
     Ok(())
 }
 
+/// Read and structurally check a Gmsh 2.2 ASCII mesh file.
+pub(crate) fn parse_2_2_checked(path: &Path) -> Result<Mesh, GmshError> {
+    let mesh = project_io::read_mesh_22(path).map_err(GmshError::MeshParse)?;
+    structural_check(&mesh).map_err(GmshError::MeshParse)?;
+    Ok(mesh)
+}
+
 struct PreparedMesh {
     mesh: Mesh,
     stage_source: PathBuf,
@@ -196,8 +178,7 @@ fn prepare_mesh(
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
             }
-            let mesh = project_io::read_mesh_22(input).map_err(GmshError::MeshParse)?;
-            structural_check(&mesh).map_err(GmshError::MeshParse)?;
+            let mesh = parse_2_2_checked(input)?;
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
             }
@@ -213,7 +194,7 @@ fn prepare_mesh(
                 "Converting MSH {version}{} to Gmsh 2.2 ASCII…",
                 if binary { " binary" } else { "" }
             )));
-            let temp_dir = TempDir::new("mesh-import")?;
+            let temp_dir = temp_dir("mesh-import")?;
             let converted_path = temp_dir.path().join("converted.msh");
             gmsh::convert_to_msh22(
                 gmsh_config,
@@ -226,8 +207,7 @@ fn prepare_mesh(
                 return Err(GmshError::Cancelled);
             }
             on_progress(ImportProgress::Stage("Parsing converted Mesh…".into()));
-            let mesh = project_io::read_mesh_22(&converted_path).map_err(GmshError::MeshParse)?;
-            structural_check(&mesh).map_err(GmshError::MeshParse)?;
+            let mesh = parse_2_2_checked(&converted_path)?;
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
             }
@@ -350,6 +330,25 @@ fn stage_copy(
     Ok(())
 }
 
+/// Persist `source` into `project_dir` under `target` using a staged copy and
+/// atomic rename. Used by both `.msh` import and CAD mesh generation.
+pub(crate) fn stage_file(
+    source: &Path,
+    project_dir: &Path,
+    target: &Path,
+    allow_overwrite: bool,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<(), GmshError> {
+    stage_copy(source, project_dir, target, allow_overwrite, is_cancelled)
+}
+
+fn unique_nonce() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
+}
+
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -358,13 +357,6 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
-}
-
-fn unique_nonce() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
