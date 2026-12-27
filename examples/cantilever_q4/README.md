@@ -1,5 +1,7 @@
 # Cantilever Q4 Example
 
+中文逐步操作说明（GUI + CLI + 网格重新生成）见 [操作说明.md](操作说明.md)。
+
 A 4 m × 1 m plane-stress linear-elastic cantilever beam discretized with a structured 16 × 4 Quad4 mesh (`mesh.msh`, Gmsh 2.2 ASCII).
 
 - Material: `PlaneStress`, Young's modulus $E = 200\text{ GPa}$, Poisson's ratio $\nu = 0.3$
