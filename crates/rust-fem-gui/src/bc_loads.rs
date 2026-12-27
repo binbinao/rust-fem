@@ -490,6 +490,9 @@ impl AppState {
     }
 
     pub fn add_dirichlet(&mut self) -> Option<usize> {
+        if self.is_solving() {
+            return None;
+        }
         self.mesh_dim()?;
         let default_group = self
             .dirichlet_group_choices()
@@ -509,6 +512,9 @@ impl AppState {
     }
 
     pub fn delete_dirichlet(&mut self, index: usize) -> bool {
+        if self.is_solving() {
+            return false;
+        }
         let Some(project) = self.project.as_mut() else {
             return false;
         };
@@ -522,6 +528,9 @@ impl AppState {
     }
 
     pub fn set_dirichlet_group(&mut self, index: usize, group: Option<String>) {
+        if self.is_solving() {
+            return;
+        }
         let normalized = group
             .map(|group| group.trim().to_string())
             .filter(|group| !group.is_empty());
@@ -549,6 +558,9 @@ impl AppState {
     }
 
     pub fn set_dirichlet_use_node(&mut self, index: usize, use_node: bool) {
+        if self.is_solving() {
+            return;
+        }
         let default_group = self
             .dirichlet_group_choices()
             .first()
@@ -596,6 +608,9 @@ impl AppState {
     }
 
     pub fn set_dirichlet_node_text(&mut self, index: usize, text: impl Into<String>) {
+        if self.is_solving() {
+            return;
+        }
         let text = text.into();
         let parsed = parse_optional_usize(&text);
         let changed = {
@@ -626,6 +641,9 @@ impl AppState {
     }
 
     pub fn set_dirichlet_component(&mut self, index: usize, component: usize, enabled: bool) {
+        if self.is_solving() {
+            return;
+        }
         let Some(mesh_dim) = self.mesh_dim() else {
             return;
         };
@@ -650,6 +668,9 @@ impl AppState {
     }
 
     pub fn set_dirichlet_value_text(&mut self, index: usize, text: impl Into<String>) {
+        if self.is_solving() {
+            return;
+        }
         let text = text.into();
         let parsed = parse_optional_f64(&text);
         let changed = {
@@ -679,6 +700,9 @@ impl AppState {
     }
 
     pub fn add_surface_traction(&mut self) -> Option<usize> {
+        if self.is_solving() {
+            return None;
+        }
         self.mesh_dim()?;
         let default_group = self
             .surface_traction_group_choices()
@@ -697,6 +721,9 @@ impl AppState {
     }
 
     pub fn delete_surface_traction(&mut self, index: usize) -> bool {
+        if self.is_solving() {
+            return false;
+        }
         let Some(project) = self.project.as_mut() else {
             return false;
         };
@@ -710,6 +737,9 @@ impl AppState {
     }
 
     pub fn set_surface_traction_group(&mut self, index: usize, group: Option<String>) {
+        if self.is_solving() {
+            return;
+        }
         let group = group
             .map(|group| group.trim().to_string())
             .unwrap_or_default();
@@ -738,6 +768,9 @@ impl AppState {
         component: usize,
         text: impl Into<String>,
     ) {
+        if self.is_solving() {
+            return;
+        }
         let Some(mesh_dim) = self.mesh_dim() else {
             return;
         };
@@ -801,6 +834,9 @@ impl AppState {
     }
 
     pub fn add_nodal_force(&mut self) -> Option<usize> {
+        if self.is_solving() {
+            return None;
+        }
         self.mesh_dim()?;
         let project = self.project.as_mut()?;
         let index = project.config.nodal_forces.len();
@@ -814,6 +850,9 @@ impl AppState {
     }
 
     pub fn delete_nodal_force(&mut self, index: usize) -> bool {
+        if self.is_solving() {
+            return false;
+        }
         let Some(project) = self.project.as_mut() else {
             return false;
         };
@@ -827,6 +866,9 @@ impl AppState {
     }
 
     pub fn set_nodal_force_node_text(&mut self, index: usize, text: impl Into<String>) {
+        if self.is_solving() {
+            return;
+        }
         let text = text.into();
         let parsed = parse_required_usize(&text);
         let changed = {
@@ -862,6 +904,9 @@ impl AppState {
         component: usize,
         text: impl Into<String>,
     ) {
+        if self.is_solving() {
+            return;
+        }
         let Some(mesh_dim) = self.mesh_dim() else {
             return;
         };
@@ -1285,7 +1330,7 @@ mod tests {
     use rust_fem::mesh::structured_quad;
 
     use super::*;
-    use crate::app::{ProjectState, TreeSelection};
+    use crate::app::{DiagnosticPhase, MaterialEditor, ProjectState, TreeSelection};
     use crate::gmsh::GmshConfig;
     use crate::jobs::InlineJobRunner;
 
@@ -1370,10 +1415,53 @@ mod tests {
             metrics: None,
             dirty: false,
             analysis_result: None,
+            result_stale: false,
         });
         assert!(!state.can_save());
         assert!(state.save().is_err());
         assert!(!case_path.exists());
+    }
+
+    #[test]
+    fn solve_failure_clears_previously_stored_result() {
+        let mut state = AppState::with_job_runner_and_gmsh(
+            Box::new(InlineJobRunner),
+            GmshConfig::without_gmsh(),
+        );
+        let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+        let config = CaseConfig {
+            mesh_path: std::path::PathBuf::from("mesh.msh"),
+            material: MaterialSpec {
+                youngs_modulus: 2.0e11,
+                poisson_ratio: 0.3,
+                kind: ElasticityKind::PlaneStress,
+            },
+            dirichlet: Vec::new(),
+            surface_tractions: Vec::new(),
+            nodal_forces: Vec::new(),
+            body_force: [0.0; 3],
+            output_vtu: None,
+            output_json: None,
+        };
+        state.material_editor = MaterialEditor::from_spec(&config.material);
+        state.project = Some(ProjectState {
+            case_path: std::path::PathBuf::from("case.json"),
+            config,
+            mesh: Some(mesh),
+            metrics: None,
+            dirty: false,
+            analysis_result: Some(dummy_result()),
+            result_stale: false,
+        });
+        state.select(TreeSelection::Mesh);
+        assert!(state.solve());
+        state.poll_jobs();
+        assert!(!state.is_solving());
+        assert!(state.project().unwrap().analysis_result().is_none());
+        assert!(state.diagnostics().iter().any(|diagnostic| {
+            diagnostic.phase == DiagnosticPhase::Solve
+                && diagnostic.code.as_deref() == Some("SOLVE_MISSING_CONSTRAINT")
+        }));
     }
 
     #[test]
@@ -1404,6 +1492,7 @@ mod tests {
             metrics: None,
             dirty: false,
             analysis_result: Some(dummy_result()),
+            result_stale: false,
         });
         state.select(TreeSelection::Mesh);
         assert!(state.project().unwrap().analysis_result().is_some());

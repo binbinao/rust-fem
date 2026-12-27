@@ -7,10 +7,11 @@ use egui::{Align, Button, Color32, ComboBox, DragValue, Layout, RichText, TextEd
 use rust_fem::mesh::PhysicalGroup;
 
 use crate::app::{
-    AppState, DiagnosticSeverity, DirtyDecision, MaterialEditor, MaterialErrors, PendingAction,
-    TreeSelection, allowed_material_kinds,
+    AppState, DirtyDecision, MaterialEditor, MaterialErrors, PendingAction, TreeSelection,
+    allowed_material_kinds,
 };
 use crate::bc_loads::PhysicalGroupChoice;
+use crate::diagnostics;
 
 const ERROR_COLOR: Color32 = Color32::from_rgb(220, 80, 80);
 
@@ -58,7 +59,7 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     if app.take_close_command() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
-    if app.is_loading_mesh() || app.is_mesh_job_running() {
+    if app.is_loading_mesh() || app.is_mesh_job_running() || app.is_solving() {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
 }
@@ -77,13 +78,22 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
-                    if ui.button("New Analysis Case").clicked() {
+                    let editing_hint = "Wait for Solve to finish";
+                    if ui
+                        .add_enabled(!app.is_solving(), Button::new("New Analysis Case"))
+                        .on_disabled_hover_text(editing_hint)
+                        .clicked()
+                    {
                         ui.close();
                         if let Some(path) = pick_new_case_path() {
                             app.request_new_case(path);
                         }
                     }
-                    if ui.button("Open Analysis Case").clicked() {
+                    if ui
+                        .add_enabled(!app.is_solving(), Button::new("Open Analysis Case"))
+                        .on_disabled_hover_text(editing_hint)
+                        .clicked()
+                    {
                         ui.close();
                         if let Some(path) = pick_open_case_path() {
                             app.request_open_case(path);
@@ -111,7 +121,11 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         app.open_generate_dialog();
                     }
                     ui.separator();
-                    let save_hint = "Save requires a loaded Mesh and a valid Material";
+                    let save_hint = if app.is_solving() {
+                        "Wait for Solve to finish"
+                    } else {
+                        "Save requires a loaded Mesh and a valid Material"
+                    };
                     if ui
                         .add_enabled(app.can_save(), Button::new("Save"))
                         .on_disabled_hover_text(save_hint)
@@ -120,23 +134,49 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         ui.close();
                         let _ = app.save();
                     }
-                    if ui.button("Save As").clicked() {
+                    if ui
+                        .add_enabled(!app.is_solving(), Button::new("Save As"))
+                        .on_disabled_hover_text(editing_hint)
+                        .clicked()
+                    {
                         ui.close();
                         if let Some(path) = pick_save_as_path(app) {
                             let _ = app.save_as(path);
                         }
                     }
                     ui.separator();
-                    if ui.button("Quit").clicked() {
+                    if ui
+                        .add_enabled(!app.is_solving(), Button::new("Quit"))
+                        .on_disabled_hover_text(editing_hint)
+                        .clicked()
+                    {
                         ui.close();
                         app.request_close();
                     }
                 });
                 ui.menu_button("Analysis", |ui| {
-                    ui.add_enabled(false, Button::new("Check Model"))
-                        .on_disabled_hover_text("Analysis workflow is added in a later slice");
-                    ui.add_enabled(false, Button::new("Solve"))
-                        .on_disabled_hover_text("Analysis workflow is added in a later slice");
+                    let hint = app
+                        .workflow_blocker()
+                        .unwrap_or("Run full static model validation");
+                    if ui
+                        .add_enabled(app.can_check_model(), Button::new("Check Model"))
+                        .on_disabled_hover_text(hint)
+                        .clicked()
+                    {
+                        ui.close();
+                        app.check_model();
+                    }
+                    let solve_hint = app
+                        .workflow_blocker()
+                        .unwrap_or("Validate, then solve in the background");
+                    if ui
+                        .add_enabled(app.can_solve(), Button::new("Solve"))
+                        .on_disabled_hover_text(solve_hint)
+                        .clicked()
+                    {
+                        ui.close();
+                        app.solve();
+                    }
                 });
                 ui.menu_button("Help", |ui| {
                     ui.label("rust-fem Pre/Post Processor");
@@ -148,24 +188,39 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
 fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
     egui::Panel::top("toolbar").resizable(false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("New Analysis Case").clicked()
+            let editing_hint = "Wait for Solve to finish";
+            if ui
+                .add_enabled(!app.is_solving(), Button::new("New Analysis Case"))
+                .on_disabled_hover_text(editing_hint)
+                .clicked()
                 && let Some(path) = pick_new_case_path()
             {
                 app.request_new_case(path);
             }
-            if ui.button("Open Analysis Case").clicked()
+            if ui
+                .add_enabled(!app.is_solving(), Button::new("Open Analysis Case"))
+                .on_disabled_hover_text(editing_hint)
+                .clicked()
                 && let Some(path) = pick_open_case_path()
             {
                 app.request_open_case(path);
             }
+            let save_hint = if app.is_solving() {
+                "Wait for Solve to finish"
+            } else {
+                "Save requires a loaded Mesh and a valid Material"
+            };
             if ui
                 .add_enabled(app.can_save(), Button::new("Save"))
-                .on_disabled_hover_text("Save requires a loaded Mesh and a valid Material")
+                .on_disabled_hover_text(save_hint)
                 .clicked()
             {
                 let _ = app.save();
             }
-            if ui.button("Save As").clicked()
+            if ui
+                .add_enabled(!app.is_solving(), Button::new("Save As"))
+                .on_disabled_hover_text(editing_hint)
+                .clicked()
                 && let Some(path) = pick_save_as_path(app)
             {
                 let _ = app.save_as(path);
@@ -188,11 +243,34 @@ fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
                 app.open_generate_dialog();
             }
             ui.separator();
-            ui.add_enabled(false, Button::new("Check Model"))
-                .on_disabled_hover_text("Analysis workflow is added in a later slice");
-            ui.add_enabled(false, Button::new("Solve"))
-                .on_disabled_hover_text("Analysis workflow is added in a later slice");
+            let check_hint = app
+                .workflow_blocker()
+                .unwrap_or("Run full static model validation");
+            if ui
+                .add_enabled(app.can_check_model(), Button::new("Check Model"))
+                .on_disabled_hover_text(check_hint)
+                .clicked()
+            {
+                app.check_model();
+            }
+            let solve_hint = app
+                .workflow_blocker()
+                .unwrap_or("Validate, then solve in the background");
+            if ui
+                .add_enabled(app.can_solve(), Button::new("Solve"))
+                .on_disabled_hover_text(solve_hint)
+                .clicked()
+            {
+                app.solve();
+            }
             ui.separator();
+            if app.is_solving() {
+                ui.spinner();
+                ui.label("Solving…");
+                if let Some(stage) = app.solve_stage() {
+                    ui.label(stage);
+                }
+            }
             if app.is_loading_mesh() {
                 ui.spinner();
                 ui.label(if app.is_cancelling_mesh_load() {
@@ -264,6 +342,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
             ui.heading("Model");
             if app.project.is_some() {
                 tree_row(app, ui, TreeSelection::Mesh, "Mesh");
+                validation_marker(app, ui, TreeSelection::Mesh);
                 let has_mesh = app
                     .project
                     .as_ref()
@@ -285,6 +364,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                             if ui.selectable_label(selected, label).clicked() {
                                 app.select(TreeSelection::PhysicalGroup(index));
                             }
+                            validation_marker(app, ui, TreeSelection::PhysicalGroup(index));
                         }
                         if physical_groups.is_empty() {
                             ui.label("No Physical Groups");
@@ -294,6 +374,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                     ui.label("Loading Mesh…");
                 }
                 tree_row(app, ui, TreeSelection::Material, "Material");
+                validation_marker(app, ui, TreeSelection::Material);
                 let material_warning = if !app.material_editor.defined() {
                     Some(("Material undefined", Color32::from_rgb(220, 160, 40)))
                 } else if !app.material_errors().is_empty() {
@@ -313,7 +394,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                             .unwrap_or_else(|| "not loaded".into())
                     ));
                 }
-                let mesh_ready = app.mesh_dim().is_some();
+                let mesh_ready = app.mesh_dim().is_some() && !app.is_solving();
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Boundary Conditions").strong());
@@ -335,6 +416,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 for index in 0..dirichlet_count {
                     let summary = app.dirichlet_summary(index);
                     tree_row(app, ui, TreeSelection::Dirichlet(index), &summary);
+                    validation_marker(app, ui, TreeSelection::Dirichlet(index));
                 }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -361,6 +443,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 for index in 0..traction_count {
                     let summary = app.surface_traction_summary(index);
                     tree_row(app, ui, TreeSelection::SurfaceTraction(index), &summary);
+                    validation_marker(app, ui, TreeSelection::SurfaceTraction(index));
                 }
                 let nodal_force_count = app
                     .project()
@@ -369,8 +452,10 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 for index in 0..nodal_force_count {
                     let summary = app.nodal_force_summary(index);
                     tree_row(app, ui, TreeSelection::NodalForce(index), &summary);
+                    validation_marker(app, ui, TreeSelection::NodalForce(index));
                 }
                 tree_row(app, ui, TreeSelection::BodyForce, "Body Force");
+                validation_marker(app, ui, TreeSelection::BodyForce);
             } else {
                 ui.label("No Analysis Case open");
             }
@@ -380,10 +465,21 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
             if let Some(project) = app.project() {
                 if app.is_loading_mesh() {
                     ui.label("Loading Mesh…");
+                } else if app.is_solving() {
+                    ui.label("Solving…");
+                    if let Some(stage) = app.solve_stage() {
+                        ui.label(stage);
+                    }
                 } else if !app.material_editor.defined() {
                     ui.label("Material undefined — Check Model / Solve blocked");
                 } else if !app.material_errors().is_empty() {
                     ui.label("Material invalid — Check Model / Solve blocked");
+                } else if let Some(issues) = app.validation_report() {
+                    if issues.is_empty() {
+                        ui.label("Check passed");
+                    } else {
+                        ui.label(format!("Validation: {} issue(s)", issues.len()));
+                    }
                 } else {
                     ui.label("Ready for analysis workflow");
                 }
@@ -397,8 +493,25 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
 
             ui.separator();
             ui.heading("Results");
-            ui.label("No Analysis Result");
-            ui.label("Results workspace reserved for postprocessing slice");
+            if let Some(project) = app.project() {
+                if app.is_solving() {
+                    ui.label("Solving…");
+                    if let Some(stage) = app.solve_stage() {
+                        ui.label(stage);
+                    }
+                } else if project.analysis_result().is_some() {
+                    ui.label("Analysis Result ready");
+                } else if project.result_stale() {
+                    ui.label("No Analysis Result");
+                    ui.label("Model changed — re-run Solve");
+                } else {
+                    ui.label("No Analysis Result");
+                    ui.label("Run Check Model / Solve");
+                }
+            } else {
+                ui.label("No Analysis Case");
+                ui.label("No Analysis Result");
+            }
         });
 }
 
@@ -406,6 +519,13 @@ fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, lab
     let selected = app.selection == selection;
     if ui.selectable_label(selected, label).clicked() {
         app.select(selection);
+    }
+}
+
+fn validation_marker(app: &AppState, ui: &mut egui::Ui, selection: TreeSelection) {
+    let count = app.validation_issue_count(selection);
+    if count > 0 {
+        ui.colored_label(ERROR_COLOR, format!("{count} validation issue(s)"));
     }
 }
 
@@ -421,7 +541,7 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 ui.label("Open or create an Analysis Case to begin.");
                 return;
             }
-            match app.selection {
+            ui.add_enabled_ui(!app.is_solving(), |ui| match app.selection {
                 TreeSelection::Mesh => mesh_inspector(app, ui),
                 TreeSelection::Material => material_inspector(app, ui),
                 TreeSelection::Dirichlet(index) => dirichlet_inspector(app, ui, index),
@@ -430,7 +550,7 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 TreeSelection::BodyForce => body_force_inspector(app, ui),
                 TreeSelection::PhysicalGroup(index) => physical_group_inspector(app, ui, index),
                 TreeSelection::Node(index) => node_inspector(app, ui, index),
-            }
+            });
         });
 }
 
@@ -902,13 +1022,32 @@ fn bottom_diagnostics(app: &mut AppState, ui: &mut egui::Ui) {
                         if app.diagnostics.is_empty() {
                             ui.label("No diagnostics yet.");
                         }
-                        for diagnostic in app.diagnostics.iter().rev() {
-                            let level = match diagnostic.severity {
-                                DiagnosticSeverity::Info => "INFO",
-                                DiagnosticSeverity::Warning => "WARN",
-                                DiagnosticSeverity::Error => "ERROR",
+                        let rows: Vec<(usize, String, bool, Option<String>)> = app
+                            .diagnostics
+                            .iter()
+                            .enumerate()
+                            .map(|(index, diagnostic)| {
+                                (
+                                    index,
+                                    diagnostics::format_diagnostic(diagnostic),
+                                    diagnostic.target.is_some(),
+                                    diagnostic.detail.as_ref().map(diagnostics::format_detail),
+                                )
+                            })
+                            .collect();
+                        for (index, text, clickable, detail) in rows.into_iter().rev() {
+                            let response = if clickable {
+                                ui.selectable_label(false, text)
+                            } else {
+                                ui.label(text)
                             };
-                            ui.label(format!("[{level}] {}", diagnostic.message));
+                            let response = match detail {
+                                Some(detail) => response.on_hover_text(detail),
+                                None => response,
+                            };
+                            if clickable && response.clicked() {
+                                app.focus_diagnostic(index);
+                            }
                         }
                     });
             }
@@ -1022,12 +1161,17 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn app_can_start_mesh_job(app: &AppState) -> bool {
-    app.project().is_some() && !app.is_loading_mesh() && !app.is_mesh_job_running()
+    app.project().is_some()
+        && !app.is_loading_mesh()
+        && !app.is_mesh_job_running()
+        && !app.is_solving()
 }
 
 fn import_mesh_disabled_hint(app: &AppState) -> &'static str {
     if app.project().is_none() {
         "Open or create an Analysis Case before importing a Mesh"
+    } else if app.is_solving() {
+        "Wait for Solve to finish"
     } else {
         "Wait for the current Mesh operation to finish"
     }
@@ -1036,6 +1180,8 @@ fn import_mesh_disabled_hint(app: &AppState) -> &'static str {
 fn generate_mesh_disabled_hint(app: &AppState) -> &'static str {
     if app.project().is_none() {
         "Open or create an Analysis Case before generating a Mesh"
+    } else if app.is_solving() {
+        "Wait for Solve to finish"
     } else {
         "Wait for the current Mesh operation to finish"
     }

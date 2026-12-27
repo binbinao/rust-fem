@@ -7,12 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
-use rust_fem::analysis::AnalysisResult;
+use rust_fem::analysis::{AnalysisResult, LinearStaticAnalysis};
+use rust_fem::error::FemError;
 use rust_fem::io::{CaseConfig, MaterialSpec};
 use rust_fem::material::{ElasticityKind, LinearElastic};
 use rust_fem::mesh::Mesh;
+use rust_fem::validation::{ValidationDetail, ValidationIssue, ValidationTarget, validate};
 
 use crate::bc_loads::BcFormDraft;
+use crate::diagnostics;
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
 use crate::mesh_generate;
@@ -40,10 +43,33 @@ pub enum DiagnosticSeverity {
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticPhase {
+    General,
+    Gmsh,
+    Validate,
+    Solve,
+}
+
+impl DiagnosticPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Gmsh => "gmsh",
+            Self::Validate => "validate",
+            Self::Solve => "solve",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
+    pub phase: DiagnosticPhase,
+    pub code: Option<String>,
     pub message: String,
+    pub target: Option<ValidationTarget>,
+    pub detail: Option<ValidationDetail>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +238,7 @@ pub struct ProjectState {
     pub(crate) metrics: Option<MeshMetrics>,
     pub(crate) dirty: bool,
     pub(crate) analysis_result: Option<AnalysisResult>,
+    pub(crate) result_stale: bool,
 }
 
 impl ProjectState {
@@ -238,6 +265,10 @@ impl ProjectState {
     pub fn analysis_result(&self) -> Option<&AnalysisResult> {
         self.analysis_result.as_ref()
     }
+
+    pub fn result_stale(&self) -> bool {
+        self.result_stale
+    }
 }
 
 struct PendingOpen {
@@ -249,7 +280,7 @@ struct PendingOpen {
 enum OpenMeshOutcome {
     Loaded(Mesh),
     Cancelled,
-    Failed(String),
+    Failed { error: GmshError, message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +340,23 @@ struct PendingMeshJob {
     target: PathBuf,
 }
 
+/// Progress shown while a background Solve job is running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolveTaskState {
+    stage: String,
+}
+
+impl SolveTaskState {
+    pub fn stage(&self) -> &str {
+        &self.stage
+    }
+}
+
+struct PendingSolveJob {
+    job_id: u64,
+    case_path: PathBuf,
+}
+
 pub struct AppState {
     pub(crate) project: Option<ProjectState>,
     pub(crate) selection: TreeSelection,
@@ -317,13 +365,16 @@ pub struct AppState {
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_expanded: bool,
     pub(crate) dirty_prompt: Option<PendingAction>,
+    pub(crate) last_validation: Option<Vec<ValidationIssue>>,
     viewport: Viewport,
     jobs: Jobs,
     gmsh_config: GmshConfig,
     pending_open: Option<PendingOpen>,
     pending_mesh_job: Option<PendingMeshJob>,
     pending_mesh_overwrite: Option<PendingMeshOverwrite>,
+    pending_solve_job: Option<PendingSolveJob>,
     mesh_task_state: Option<MeshTaskState>,
+    solve_task_state: Option<SolveTaskState>,
     generate_dialog_open: bool,
     generate_max_size_text: String,
     open_cancelling: bool,
@@ -355,13 +406,16 @@ impl AppState {
             diagnostics: Vec::new(),
             diagnostics_expanded: true,
             dirty_prompt: None,
+            last_validation: None,
             viewport: Viewport::new(),
             jobs: Jobs::with_runner(runner),
             gmsh_config,
             pending_open: None,
             pending_mesh_job: None,
             pending_mesh_overwrite: None,
+            pending_solve_job: None,
             mesh_task_state: None,
+            solve_task_state: None,
             generate_dialog_open: false,
             generate_max_size_text: String::new(),
             open_cancelling: false,
@@ -389,8 +443,186 @@ impl AppState {
     pub(crate) fn notify_model_changed(&mut self) {
         if let Some(project) = &mut self.project {
             project.dirty = true;
-            project.analysis_result = None;
+            if project.analysis_result.take().is_some() {
+                project.result_stale = true;
+            }
         }
+        self.last_validation = None;
+    }
+
+    pub fn is_solving(&self) -> bool {
+        self.pending_solve_job.is_some()
+    }
+
+    pub fn solve_task_state(&self) -> Option<&SolveTaskState> {
+        self.solve_task_state.as_ref()
+    }
+
+    pub fn solve_stage(&self) -> Option<&str> {
+        self.solve_task_state.as_ref().map(SolveTaskState::stage)
+    }
+
+    pub fn validation_report(&self) -> Option<&[ValidationIssue]> {
+        self.last_validation.as_deref()
+    }
+
+    pub fn validation_issues(&self) -> &[ValidationIssue] {
+        self.last_validation.as_deref().unwrap_or(&[])
+    }
+
+    pub fn validation_issue_count(&self, selection: TreeSelection) -> usize {
+        let Some(issues) = self.last_validation.as_ref() else {
+            return 0;
+        };
+        let Some(project) = self.project.as_ref() else {
+            return 0;
+        };
+        let mesh = project.mesh.as_ref();
+        let config = &project.config;
+        issues
+            .iter()
+            .filter(|issue| {
+                diagnostics::target_matches_selection(mesh, Some(config), &issue.target, selection)
+            })
+            .count()
+    }
+
+    pub fn workflow_blocker(&self) -> Option<&'static str> {
+        let Some(project) = &self.project else {
+            return Some("Open or create an Analysis Case first");
+        };
+        if project.mesh.is_none() {
+            return Some("Load or generate a Mesh first");
+        }
+        if self.is_loading_mesh()
+            || self.is_importing_mesh()
+            || self.is_generating_mesh()
+            || self.pending_mesh_job.is_some()
+        {
+            return Some("Wait for the current Mesh operation to finish");
+        }
+        if self.is_solving() {
+            return Some("Solving is in progress");
+        }
+        if !self.material_editor.defined() {
+            return Some("Define Material before Check Model / Solve");
+        }
+        if !self.material_errors().is_empty() {
+            return Some("Fix Material errors before Check Model / Solve");
+        }
+        if self.has_bc_parse_errors() {
+            return Some("Fix Boundary Conditions/Loads input errors first");
+        }
+        None
+    }
+
+    pub fn can_check_model(&self) -> bool {
+        self.workflow_blocker().is_none()
+    }
+
+    pub fn can_solve(&self) -> bool {
+        self.workflow_blocker().is_none()
+    }
+
+    fn synced_workflow_inputs(&self) -> Option<(Mesh, CaseConfig, PathBuf)> {
+        let project = self.project.as_ref()?;
+        let mesh = project.mesh.clone()?;
+        let material = self.material_editor.spec(Some(mesh.dim))?;
+        let mut config = project.config.clone();
+        config.material = material;
+        Some((mesh, config, project.case_path.clone()))
+    }
+
+    fn focus_validation_target(&mut self, target: &ValidationTarget) {
+        let selection = {
+            let project = self.project.as_ref();
+            diagnostics::target_selection(
+                project.and_then(|project| project.mesh.as_ref()),
+                project.map(|project| &project.config),
+                target,
+            )
+        };
+        if let Some(selection) = selection {
+            self.select(selection);
+            self.diagnostics_expanded = true;
+        }
+    }
+
+    pub fn focus_diagnostic(&mut self, index: usize) -> bool {
+        let Some(target) = self
+            .diagnostics
+            .get(index)
+            .and_then(|diagnostic| diagnostic.target.clone())
+        else {
+            return false;
+        };
+        self.focus_validation_target(&target);
+        true
+    }
+
+    fn run_validation(&mut self) -> Option<bool> {
+        let (mesh, config, _) = self.synced_workflow_inputs()?;
+        let issues = validate(&mesh, &config);
+        let diagnostics_to_add: Vec<Diagnostic> = issues
+            .iter()
+            .map(diagnostics::validation_diagnostic)
+            .collect();
+        self.diagnostics.extend(diagnostics_to_add);
+        if let Some(first) = issues.first() {
+            self.focus_validation_target(&first.target);
+            self.push_info(format!("Check Model: {} validation issue(s)", issues.len()));
+            self.last_validation = Some(issues);
+            Some(false)
+        } else {
+            self.push_info("Check Model: valid");
+            self.last_validation = Some(Vec::new());
+            Some(true)
+        }
+    }
+
+    /// Run full core validation and record structured Validate diagnostics.
+    ///
+    /// Returns `true` when the model has no validation errors.
+    pub fn check_model(&mut self) -> bool {
+        if let Some(blocker) = self.workflow_blocker() {
+            self.push_error(format!("Cannot check model: {blocker}"));
+            return false;
+        }
+        self.run_validation().unwrap_or(false)
+    }
+
+    /// Validate, then run `LinearStaticAnalysis::solve` in a background job.
+    ///
+    /// Returns `true` when a Solve job was submitted. The result is delivered
+    /// through `poll_jobs`; no files are written by the GUI.
+    pub fn solve(&mut self) -> bool {
+        if let Some(blocker) = self.workflow_blocker() {
+            self.push_error(format!("Cannot solve: {blocker}"));
+            return false;
+        }
+        match self.run_validation() {
+            Some(true) => {}
+            Some(false) | None => return false,
+        }
+        let Some((mesh, config, case_path)) = self.synced_workflow_inputs() else {
+            self.push_error("Cannot solve: Material is undefined or invalid");
+            return false;
+        };
+        if let Some(project) = &mut self.project {
+            project.analysis_result = None;
+            project.result_stale = false;
+        }
+        let job_id = self.jobs.submit_custom(move |_control, emit| {
+            emit(JobProgress::Stage("Solving linear system…".into()));
+            let result = LinearStaticAnalysis::solve(&mesh, &config);
+            Box::new(result) as crate::jobs::JobPayload
+        });
+        self.pending_solve_job = Some(PendingSolveJob { job_id, case_path });
+        self.solve_task_state = Some(SolveTaskState {
+            stage: "Solving linear system…".into(),
+        });
+        self.push_info("Solving…");
+        true
     }
 
     /// Read-only access for viewport painting, projection, and math tests.
@@ -447,6 +679,9 @@ impl AppState {
     }
 
     pub fn open_generate_dialog(&mut self) {
+        if self.reject_while_solving("generate a Mesh") {
+            return;
+        }
         if self.project.is_none() {
             self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
             return;
@@ -531,6 +766,9 @@ impl AppState {
 
     /// Apply a viewport selection event; invalid indices are ignored.
     pub fn apply_viewport_event(&mut self, event: ViewportEvent) {
+        if self.is_solving() {
+            return;
+        }
         let Some((group_count, node_count)) = self
             .project
             .as_ref()
@@ -631,6 +869,71 @@ impl AppState {
         self.material_editor.spec(Some(mesh.dim)).is_some()
             && !self.has_bc_parse_errors()
             && !self.has_non_finite_bc_load_values()
+            && !self.is_solving()
+    }
+
+    pub(crate) fn reject_while_solving(&mut self, action: &str) -> bool {
+        if self.is_solving() {
+            self.push_error(format!("Cannot {action} while Solve is in progress"));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn handle_solve_job_event(&mut self, event: JobEvent) {
+        match event.output {
+            JobOutput::Progress(JobProgress::Stage(stage)) => {
+                if let Some(state) = &mut self.solve_task_state {
+                    state.stage = stage.clone();
+                }
+                self.push_info(format!("Solve stage: {stage}"));
+            }
+            JobOutput::Progress(JobProgress::Log(line)) => {
+                self.push_info(line);
+            }
+            JobOutput::Custom(payload) => {
+                let Some(pending) = self.pending_solve_job.take() else {
+                    return;
+                };
+                self.solve_task_state = None;
+                let result = match payload.downcast::<Result<AnalysisResult, FemError>>() {
+                    Ok(result) => *result,
+                    Err(_) => {
+                        self.push_error("Solve failed: unexpected job output");
+                        return;
+                    }
+                };
+                if self
+                    .project
+                    .as_ref()
+                    .is_none_or(|project| project.case_path != pending.case_path)
+                {
+                    self.push_warning("Solve finished after the Analysis Case changed");
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let max_displacement = result.report.max_displacement_norm;
+                        if let Some(project) = &mut self.project {
+                            project.analysis_result = Some(result);
+                            project.result_stale = false;
+                        }
+                        self.push_info(format!(
+                            "Solve succeeded: max displacement norm {max_displacement:.6e} m"
+                        ));
+                    }
+                    Err(error) => {
+                        if let Some(project) = &mut self.project {
+                            project.analysis_result = None;
+                            project.result_stale = false;
+                        }
+                        let diagnostic = diagnostics::solve_diagnostic(&error);
+                        self.push_phase_diagnostic(diagnostic);
+                    }
+                }
+            }
+        }
     }
 
     fn reject_while_loading(&mut self, action: &str) -> bool {
@@ -659,6 +962,9 @@ impl AppState {
     /// not the same file as the input), an overwrite prompt is raised first.
     pub fn request_import_mesh(&mut self, input: impl Into<PathBuf>) {
         let input = input.into();
+        if self.reject_while_solving("import a Mesh") {
+            return;
+        }
         if self.is_loading_mesh() {
             self.push_error("Cannot import a Mesh while a Mesh is loading");
             return;
@@ -676,13 +982,11 @@ impl AppState {
             return;
         }
         if !input.is_file() {
-            self.push_error(format!(
-                "{}",
-                GmshError::Io(format!(
-                    "Mesh file '{}' does not exist or is not a regular file",
-                    input.display()
-                ))
+            let error = GmshError::Io(format!(
+                "Mesh file '{}' does not exist or is not a regular file",
+                input.display()
             ));
+            self.push_gmsh_error("", &error);
             return;
         }
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
@@ -711,6 +1015,9 @@ impl AppState {
     /// before a background job is submitted.
     pub fn request_generate_mesh(&mut self, geometry: impl Into<PathBuf>) {
         let geometry = geometry.into();
+        if self.reject_while_solving("generate a Mesh") {
+            return;
+        }
         if self.is_loading_mesh() {
             self.push_error("Cannot generate a Mesh while a Mesh is loading");
             return;
@@ -735,17 +1042,15 @@ impl AppState {
             }
         };
         if let Err(error) = gmsh::classify_geometry(&geometry) {
-            self.push_error(format!("Mesh generation failed: {error}"));
+            self.push_gmsh_error("Mesh generation failed", &error);
             return;
         }
         if !geometry.is_file() {
-            self.push_error(format!(
-                "Mesh generation failed: {}",
-                GmshError::Io(format!(
-                    "geometry file '{}' does not exist or is not a regular file",
-                    geometry.display()
-                ))
+            let error = GmshError::Io(format!(
+                "geometry file '{}' does not exist or is not a regular file",
+                geometry.display()
             ));
+            self.push_gmsh_error("Mesh generation failed", &error);
             return;
         }
         let project_dir = self.project_dir();
@@ -753,7 +1058,7 @@ impl AppState {
             match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.push_error(format!("Mesh generation failed: {error}"));
+                    self.push_gmsh_error("Mesh generation failed", &error);
                     return;
                 }
             };
@@ -870,7 +1175,7 @@ impl AppState {
             match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.push_error(format!("Mesh generation failed: {error}"));
+                    self.push_gmsh_error("Mesh generation failed", &error);
                     return;
                 }
             };
@@ -935,7 +1240,9 @@ impl AppState {
     /// If the current project is dirty, this opens the unsaved-changes prompt
     /// instead of applying the action immediately.
     pub fn request_new_case(&mut self, case_path: impl Into<PathBuf>) {
-        if self.reject_while_loading("create a new Analysis Case") {
+        if self.reject_while_solving("create a new Analysis Case")
+            || self.reject_while_loading("create a new Analysis Case")
+        {
             return;
         }
         let case_path = case_path.into();
@@ -959,6 +1266,7 @@ impl AppState {
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
         self.open_cancelling = false;
+        self.last_validation = None;
         self.viewport.clear_mesh();
         self.project = Some(ProjectState {
             case_path: case_path.clone(),
@@ -980,6 +1288,7 @@ impl AppState {
             metrics: None,
             dirty: true,
             analysis_result: None,
+            result_stale: false,
         });
         self.material_editor = MaterialEditor::draft();
         self.select(TreeSelection::Material);
@@ -988,7 +1297,9 @@ impl AppState {
 
     /// Request opening an Analysis Case at `case_path`, prompting if dirty.
     pub fn request_open_case(&mut self, case_path: impl Into<PathBuf>) {
-        if self.reject_while_loading("open another Analysis Case") {
+        if self.reject_while_solving("open another Analysis Case")
+            || self.reject_while_loading("open another Analysis Case")
+        {
             return;
         }
         let case_path = case_path.into();
@@ -1032,10 +1343,10 @@ impl AppState {
             ) {
                 Ok(mesh) => OpenMeshOutcome::Loaded(mesh),
                 Err(GmshError::Cancelled) => OpenMeshOutcome::Cancelled,
-                Err(error) => OpenMeshOutcome::Failed(format!(
-                    "failed to load Mesh '{}': {error}",
-                    input.display()
-                )),
+                Err(error) => {
+                    let message = format!("failed to load Mesh '{}': {error}", input.display());
+                    OpenMeshOutcome::Failed { error, message }
+                }
             };
             Box::new(outcome) as crate::jobs::JobPayload
         });
@@ -1070,6 +1381,14 @@ impl AppState {
             .is_some_and(|pending| pending.job_id == event.id)
         {
             self.handle_mesh_job_event(event);
+            return;
+        }
+        if self
+            .pending_solve_job
+            .as_ref()
+            .is_some_and(|pending| pending.job_id == event.id)
+        {
+            self.handle_solve_job_event(event);
         }
     }
 
@@ -1096,12 +1415,25 @@ impl AppState {
                 match outcome {
                     OpenMeshOutcome::Loaded(mesh) => self.apply_opened_mesh(pending, mesh),
                     OpenMeshOutcome::Cancelled => {
-                        self.push_warning(format!(
+                        let message = format!(
                             "Mesh load cancelled: {}",
                             pending.config.mesh_path.display()
-                        ));
+                        );
+                        self.push_gmsh_message(
+                            DiagnosticSeverity::Warning,
+                            "GMSH_CANCELLED",
+                            message,
+                        );
                     }
-                    OpenMeshOutcome::Failed(error) => self.push_error(error),
+                    OpenMeshOutcome::Failed { error, message } => {
+                        let mut diagnostic = diagnostics::gmsh_error_diagnostic(
+                            "",
+                            &error,
+                            DiagnosticSeverity::Error,
+                        );
+                        diagnostic.message = message;
+                        self.push_phase_diagnostic(diagnostic);
+                    }
                 }
             }
         }
@@ -1141,6 +1473,7 @@ impl AppState {
         let metrics = Some(mesh_metrics::mesh_metrics(&mesh));
         let mesh_path = config.mesh_path.clone();
         self.material_editor = MaterialEditor::from_spec(&config.material);
+        self.last_validation = None;
         self.viewport.set_mesh(&mesh);
         self.project = Some(ProjectState {
             case_path: pending.case_path.clone(),
@@ -1149,6 +1482,7 @@ impl AppState {
             metrics,
             dirty: false,
             analysis_result: None,
+            result_stale: false,
         });
         self.select(TreeSelection::Mesh);
         self.push_info(format!(
@@ -1201,13 +1535,21 @@ impl AppState {
                 match result {
                     Ok(imported) => self.apply_mesh_job_result(pending, imported),
                     Err(GmshError::Cancelled) => {
-                        self.push_warning(format!(
-                            "Mesh {operation} cancelled: {}",
-                            pending.input.display()
-                        ));
+                        let message =
+                            format!("Mesh {operation} cancelled: {}", pending.input.display());
+                        self.push_gmsh_message(
+                            DiagnosticSeverity::Warning,
+                            "GMSH_CANCELLED",
+                            message,
+                        );
                     }
                     Err(error) => {
-                        self.push_error(format!("Mesh {operation} failed: {error}"));
+                        let diagnostic = diagnostics::gmsh_error_diagnostic(
+                            &format!("Mesh {operation} failed"),
+                            &error,
+                            DiagnosticSeverity::Error,
+                        );
+                        self.push_phase_diagnostic(diagnostic);
                     }
                 }
             }
@@ -1242,7 +1584,6 @@ impl AppState {
         project.config.mesh_path = pending.target.clone();
         project.mesh = Some(mesh);
         project.metrics = metrics;
-        project.analysis_result = None;
         self.notify_model_changed();
         self.select(TreeSelection::Mesh);
         match pending.kind {
@@ -1274,18 +1615,27 @@ impl AppState {
     }
 
     pub fn set_youngs_modulus_text(&mut self, text: impl Into<String>) {
+        if self.is_solving() {
+            return;
+        }
         self.material_editor.youngs_modulus_text = text.into();
         self.material_editor.defined = true;
         self.on_material_modified();
     }
 
     pub fn set_poisson_ratio_text(&mut self, text: impl Into<String>) {
+        if self.is_solving() {
+            return;
+        }
         self.material_editor.poisson_ratio_text = text.into();
         self.material_editor.defined = true;
         self.on_material_modified();
     }
 
     pub fn set_material_kind(&mut self, kind: ElasticityKind) -> bool {
+        if self.is_solving() {
+            return false;
+        }
         let Some(mesh_dim) = self.mesh_dim() else {
             self.push_error("Cannot select ElasticityKind before a Mesh is loaded");
             return false;
@@ -1320,7 +1670,7 @@ impl AppState {
     }
 
     pub fn set_body_force_component(&mut self, component: usize, value: f64) {
-        if component >= 3 || !value.is_finite() {
+        if self.is_solving() || component >= 3 || !value.is_finite() {
             return;
         }
         let Some(mesh_dim) = self.mesh_dim() else {
@@ -1359,6 +1709,9 @@ impl AppState {
         let Some(mesh) = &project.mesh else {
             return Err("Cannot save: a Mesh is required".into());
         };
+        if self.is_solving() {
+            return Err("Cannot save while Solve is in progress".into());
+        }
         let Some(material) = self.material_editor.spec(Some(mesh.dim)) else {
             return Err("Cannot save: Material is undefined or invalid".into());
         };
@@ -1419,7 +1772,7 @@ impl AppState {
     }
 
     pub fn request_close(&mut self) {
-        if self.reject_while_loading("close") {
+        if self.reject_while_solving("close") || self.reject_while_loading("close") {
             return;
         }
         if self.is_dirty() {
@@ -1470,7 +1823,37 @@ impl AppState {
     fn push_diagnostic(&mut self, severity: DiagnosticSeverity, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic {
             severity,
+            phase: DiagnosticPhase::General,
+            code: None,
             message: message.into(),
+            target: None,
+            detail: None,
+        });
+    }
+
+    pub(crate) fn push_phase_diagnostic(&mut self, diagnostic: Diagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    pub(crate) fn push_gmsh_error(&mut self, prefix: &str, error: &GmshError) {
+        let diagnostic =
+            diagnostics::gmsh_error_diagnostic(prefix, error, DiagnosticSeverity::Error);
+        self.push_phase_diagnostic(diagnostic);
+    }
+
+    pub(crate) fn push_gmsh_message(
+        &mut self,
+        severity: DiagnosticSeverity,
+        code: &str,
+        message: impl Into<String>,
+    ) {
+        self.diagnostics.push(Diagnostic {
+            severity,
+            phase: DiagnosticPhase::Gmsh,
+            code: Some(code.to_string()),
+            message: message.into(),
+            target: None,
+            detail: None,
         });
     }
 }

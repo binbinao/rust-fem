@@ -8,7 +8,7 @@
 - 17 — GUI 工作区、Classic CAE 外壳与 Analysis Case 打开/保存/Material 编辑
 - 21 — Boundary Conditions 与 Loads 编辑及视口选择绑定
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

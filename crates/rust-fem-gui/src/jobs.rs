@@ -296,6 +296,39 @@ mod tests {
     }
 
     #[test]
+    fn real_thread_job_reports_progress_while_blocked_then_terminal_without_sleep() {
+        use std::sync::{Arc, Barrier};
+
+        let release = Arc::new(Barrier::new(2));
+        let worker_release = Arc::clone(&release);
+        let mut jobs = Jobs::new();
+        let id = jobs.submit_custom(move |_control, emit| {
+            emit(JobProgress::Stage("Solving linear system…".into()));
+            worker_release.wait();
+            Box::new(Ok::<usize, String>(11))
+        });
+
+        let progress = jobs
+            .wait_event(Duration::from_secs(10))
+            .expect("worker should report the solve stage before timeout");
+        assert_eq!(progress.id, id);
+        assert!(matches!(
+            &progress.output,
+            JobOutput::Progress(JobProgress::Stage(stage)) if stage == "Solving linear system…"
+        ));
+        assert!(jobs.is_busy(), "worker is blocked on the test barrier");
+
+        release.wait();
+        let (events, payload) = wait_terminal(&mut jobs, id, Duration::from_secs(10));
+        assert!(events.is_empty());
+        assert_eq!(
+            payload.downcast_ref::<Result<usize, String>>(),
+            Some(&Ok(11))
+        );
+        assert!(!jobs.is_busy());
+    }
+
+    #[test]
     fn cancellation_flag_is_observed_by_running_custom_job() {
         let mut jobs = Jobs::new();
         let id = jobs.submit_custom(|control, emit| {

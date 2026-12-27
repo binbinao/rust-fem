@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod bc_loads;
+pub(crate) mod diagnostics;
 pub mod gmsh;
 pub mod jobs;
 pub(crate) mod mesh_generate;

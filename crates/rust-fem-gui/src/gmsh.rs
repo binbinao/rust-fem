@@ -139,6 +139,23 @@ pub enum GmshError {
     Io(String),
 }
 
+impl GmshError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::GmshNotFound => "GMSH_NOT_FOUND",
+            Self::GmshUnsupportedVersion { .. } => "GMSH_UNSUPPORTED_VERSION",
+            Self::GmshSpawnFailed { .. } => "GMSH_SPAWN_FAILED",
+            Self::GmshNonZeroExit { .. } => "GMSH_NONZERO_EXIT",
+            Self::MeshParse(_) => "GMSH_MESH_PARSE",
+            Self::Cancelled => "GMSH_CANCELLED",
+            Self::InvalidParameter(_) => "GMSH_INVALID_PARAMETER",
+            Self::UnsupportedGeometry(_) => "GMSH_UNSUPPORTED_GEOMETRY",
+            Self::Geometry(_) => "GMSH_GEOMETRY",
+            Self::Io(_) => "GMSH_IO",
+        }
+    }
+}
+
 impl fmt::Display for GmshError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
