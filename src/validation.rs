@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use crate::assembly::face_shape_and_derivs;
+use crate::assembly::{boundary_face_point, boundary_face_quadrature, boundary_line_length_2d};
 use crate::element::element_for_cell;
 use crate::error::FemError;
 use crate::io::config::CaseConfig;
-use crate::material::{ElasticityKind, LinearElastic};
+use crate::material::{
+    ElasticityKind, LinearElastic, is_valid_poisson_ratio, is_valid_youngs_modulus,
+    poisson_upper_bound,
+};
 use crate::mesh::{Cell, CellType, Mesh, PhysicalGroup};
 
 /// Validation threshold for element Jacobian determinants.
@@ -176,7 +179,7 @@ fn issue(
 
 fn validate_material(mesh_dim: usize, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
     let material = &cfg.material;
-    if !material.youngs_modulus.is_finite() || material.youngs_modulus <= 0.0 {
+    if !is_valid_youngs_modulus(material.youngs_modulus) {
         issues.push(issue(
             ValidationCode::MaterialYoungsModulusInvalid,
             format!(
@@ -189,19 +192,8 @@ fn validate_material(mesh_dim: usize, cfg: &CaseConfig, issues: &mut Vec<Validat
     }
 
     let nu = material.poisson_ratio;
-    let nu_ok = if !nu.is_finite() {
-        false
-    } else {
-        match material.kind {
-            ElasticityKind::PlaneStress => nu > -1.0 && nu < 1.0,
-            ElasticityKind::PlaneStrain | ElasticityKind::ThreeDimensional => nu > -1.0 && nu < 0.5,
-        }
-    };
-    if !nu_ok {
-        let upper = match material.kind {
-            ElasticityKind::PlaneStress => 1.0,
-            ElasticityKind::PlaneStrain | ElasticityKind::ThreeDimensional => 0.5,
-        };
+    if !is_valid_poisson_ratio(nu, material.kind) {
+        let upper = poisson_upper_bound(material.kind);
         issues.push(issue(
             ValidationCode::MaterialPoissonRatioInvalid,
             format!(
@@ -350,9 +342,7 @@ fn boundary_degeneracy(mesh: &Mesh, cell: &Cell) -> Option<DegenerateBoundary> {
         (2, CellType::Line2) => {
             let x0 = mesh.nodes[cell.nodes[0]];
             let x1 = mesh.nodes[cell.nodes[1]];
-            let dx = x1[0] - x0[0];
-            let dy = x1[1] - x0[1];
-            let length = (dx * dx + dy * dy).sqrt();
+            let length = boundary_line_length_2d(x0, x1);
             if !length.is_finite() || length < BOUNDARY_DEGENERACY_THRESHOLD {
                 Some(DegenerateBoundary::Length(length))
             } else {
@@ -361,38 +351,9 @@ fn boundary_degeneracy(mesh: &Mesh, cell: &Cell) -> Option<DegenerateBoundary> {
         }
         (3, CellType::Tri3) | (3, CellType::Quad4) => {
             let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&node| mesh.nodes[node]).collect();
-            let xi_g = 1.0 / 3.0_f64.sqrt();
-            let quadrature: Vec<(f64, f64, f64)> = match cell.cell_type {
-                CellType::Tri3 => {
-                    let sixth = 1.0 / 6.0;
-                    vec![
-                        (2.0 * sixth, sixth, sixth),
-                        (sixth, 2.0 * sixth, sixth),
-                        (sixth, sixth, sixth),
-                    ]
-                }
-                CellType::Quad4 => vec![
-                    (-xi_g, -xi_g, 1.0),
-                    (xi_g, -xi_g, 1.0),
-                    (xi_g, xi_g, 1.0),
-                    (-xi_g, xi_g, 1.0),
-                ],
-                _ => unreachable!(),
-            };
-            for (xi, eta, weight) in quadrature {
-                let (_, dn) = face_shape_and_derivs(cell.cell_type, xi, eta);
-                let mut j_s = [[0.0_f64; 2]; 3];
-                for (a, dna) in dn.iter().enumerate() {
-                    for i in 0..3 {
-                        for j in 0..2 {
-                            j_s[i][j] += dna[j] * coords[a][i];
-                        }
-                    }
-                }
-                let g00 = j_s[0][0] * j_s[0][0] + j_s[1][0] * j_s[1][0] + j_s[2][0] * j_s[2][0];
-                let g01 = j_s[0][0] * j_s[0][1] + j_s[1][0] * j_s[1][1] + j_s[2][0] * j_s[2][1];
-                let g11 = j_s[0][1] * j_s[0][1] + j_s[1][1] * j_s[1][1] + j_s[2][1] * j_s[2][1];
-                let area_element = (g00 * g11 - g01 * g01).max(0.0).sqrt() * weight;
+            for (xi, eta, weight) in boundary_face_quadrature(cell.cell_type) {
+                let area_element =
+                    boundary_face_point(cell.cell_type, &coords, xi, eta, weight).area_element;
                 if !area_element.is_finite() || area_element <= BOUNDARY_DEGENERACY_THRESHOLD {
                     return Some(DegenerateBoundary::Area(area_element));
                 }
@@ -414,8 +375,32 @@ fn group_target(group: &PhysicalGroup) -> ValidationTarget {
 fn cell_group_nodes(mesh: &Mesh, dimension: usize, tag: i32, nodes: &mut BTreeSet<usize>) {
     for cell in &mesh.cells {
         if cell.cell_type.dim() == dimension && cell.physical_tag == Some(tag) {
-            nodes.extend(cell.nodes.iter().copied().filter(|&n| n < mesh.nodes.len()));
+            nodes.extend(cell.nodes.iter().copied());
         }
+    }
+}
+
+fn group_nodes_in_bounds(
+    mesh: &Mesh,
+    nodes: &BTreeSet<usize>,
+    index: usize,
+    name: &str,
+    target: &ValidationTarget,
+    issues: &mut Vec<ValidationIssue>,
+) -> bool {
+    if let Some(&bad_node) = nodes.iter().find(|&&node| node >= mesh.nodes.len()) {
+        issues.push(issue(
+            ValidationCode::DirichletNodeOutOfBounds,
+            format!(
+                "dirichlet[{index}] group '{name}' references node {bad_node} out of bounds (n_nodes = {})",
+                mesh.nodes.len()
+            ),
+            target.clone(),
+            None,
+        ));
+        false
+    } else {
+        true
     }
 }
 
@@ -456,6 +441,9 @@ fn resolve_dirichlet_group_nodes(
             return None;
         }
         cell_group_nodes(mesh, group.dimension, group.tag, &mut node_set);
+        if !group_nodes_in_bounds(mesh, &node_set, index, name, target, issues) {
+            return None;
+        }
         if node_set.is_empty() {
             issues.push(issue(
                 ValidationCode::DirichletGroupNotFound,
@@ -474,6 +462,9 @@ fn resolve_dirichlet_group_nodes(
             cell_group_nodes(mesh, 0, tag, &mut node_set);
         }
         if !node_set.is_empty() {
+            if !group_nodes_in_bounds(mesh, &node_set, index, name, target, issues) {
+                return None;
+            }
             return Some(node_set);
         }
         if let Some(group) = mesh
@@ -504,7 +495,7 @@ fn resolve_dirichlet_group_nodes(
 }
 
 fn validate_dirichlet(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
-    let mut assignments: BTreeMap<(usize, usize), (f64, usize)> = BTreeMap::new();
+    let mut assignments: BTreeMap<(usize, usize), f64> = BTreeMap::new();
 
     for (index, spec) in cfg.dirichlet.iter().enumerate() {
         let target = ValidationTarget::Dirichlet {
@@ -586,7 +577,7 @@ fn validate_dirichlet(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validation
         for node in nodes {
             for &component in &valid_components {
                 match assignments.get(&(node, component)) {
-                    Some(&(previous, _)) => {
+                    Some(&previous) => {
                         let tolerance = 1e-12 * previous.abs().max(value.abs()).max(1.0);
                         if (previous - value).abs() > tolerance {
                             issues.push(issue(
@@ -606,7 +597,7 @@ fn validate_dirichlet(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validation
                         }
                     }
                     None => {
-                        assignments.insert((node, component), (value, index));
+                        assignments.insert((node, component), value);
                     }
                 }
             }
@@ -680,6 +671,27 @@ fn resolve_surface_traction_group(
     None
 }
 
+fn validate_2d_out_of_plane(
+    mesh_dim: usize,
+    vector: [f64; 3],
+    code: ValidationCode,
+    target: ValidationTarget,
+    label: &str,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    if mesh_dim == 2 && vector[2].is_finite() && vector[2] != 0.0 {
+        issues.push(issue(
+            code,
+            format!(
+                "{label} z component must be zero for 2D mesh, got {}",
+                vector[2]
+            ),
+            target,
+            None,
+        ));
+    }
+}
+
 fn validate_surface_tractions(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
     for (index, spec) in cfg.surface_tractions.iter().enumerate() {
         let target = ValidationTarget::SurfaceTraction {
@@ -694,17 +706,14 @@ fn validate_surface_tractions(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Va
                 None,
             ));
         }
-        if mesh.dim == 2 && spec.traction[2].is_finite() && spec.traction[2] != 0.0 {
-            issues.push(issue(
-                ValidationCode::SurfaceTractionOutOfPlane,
-                format!(
-                    "surface_tractions[{index}] z component must be zero for 2D mesh, got {}",
-                    spec.traction[2]
-                ),
-                target.clone(),
-                None,
-            ));
-        }
+        validate_2d_out_of_plane(
+            mesh.dim,
+            spec.traction,
+            ValidationCode::SurfaceTractionOutOfPlane,
+            target.clone(),
+            &format!("surface_tractions[{index}]"),
+            issues,
+        );
 
         let Some(tag) = resolve_surface_traction_group(mesh, &spec.group, index, &target, issues)
         else {
@@ -820,17 +829,14 @@ fn validate_nodal_forces(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validat
                 None,
             ));
         }
-        if mesh.dim == 2 && spec.force[2].is_finite() && spec.force[2] != 0.0 {
-            issues.push(issue(
-                ValidationCode::NodalForceOutOfPlane,
-                format!(
-                    "nodal_forces[{index}] z component must be zero for 2D mesh, got {}",
-                    spec.force[2]
-                ),
-                target.clone(),
-                None,
-            ));
-        }
+        validate_2d_out_of_plane(
+            mesh.dim,
+            spec.force,
+            ValidationCode::NodalForceOutOfPlane,
+            target.clone(),
+            &format!("nodal_forces[{index}]"),
+            issues,
+        );
     }
 }
 
@@ -844,17 +850,14 @@ fn validate_body_force(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validatio
             None,
         ));
     }
-    if mesh.dim == 2 && body_force[2].is_finite() && body_force[2] != 0.0 {
-        issues.push(issue(
-            ValidationCode::BodyForceOutOfPlane,
-            format!(
-                "body_force z component must be zero for 2D mesh, got {}",
-                body_force[2]
-            ),
-            ValidationTarget::BodyForce,
-            None,
-        ));
-    }
+    validate_2d_out_of_plane(
+        mesh.dim,
+        body_force,
+        ValidationCode::BodyForceOutOfPlane,
+        ValidationTarget::BodyForce,
+        "body_force",
+        issues,
+    );
 }
 
 /// Validate static mesh/config invariants and return every issue found.

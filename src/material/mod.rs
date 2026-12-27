@@ -20,6 +20,21 @@ pub enum ElasticityKind {
     ThreeDimensional,
 }
 
+pub(crate) fn is_valid_youngs_modulus(youngs_modulus: f64) -> bool {
+    youngs_modulus.is_finite() && youngs_modulus > 0.0
+}
+
+pub(crate) fn poisson_upper_bound(kind: ElasticityKind) -> f64 {
+    match kind {
+        ElasticityKind::PlaneStress => 1.0,
+        ElasticityKind::PlaneStrain | ElasticityKind::ThreeDimensional => 0.5,
+    }
+}
+
+pub(crate) fn is_valid_poisson_ratio(poisson_ratio: f64, kind: ElasticityKind) -> bool {
+    poisson_ratio.is_finite() && poisson_ratio > -1.0 && poisson_ratio < poisson_upper_bound(kind)
+}
+
 /// Constitutive model interface shared by continuum elements.
 pub trait ConstitutiveModel: Send + Sync {
     /// Compute Cauchy/engineering stress from Voigt strain vector.
@@ -62,7 +77,7 @@ impl<'de> Deserialize<'de> for LinearElastic {
 
 impl LinearElastic {
     pub fn new(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> FemResult<Self> {
-        if !youngs_modulus.is_finite() || youngs_modulus <= 0.0 {
+        if !is_valid_youngs_modulus(youngs_modulus) {
             return Err(FemError::InvalidMaterial(format!(
                 "Young's modulus must be finite and positive, got {youngs_modulus}"
             )));
@@ -72,17 +87,8 @@ impl LinearElastic {
                 "Poisson ratio must be finite, got {poisson_ratio}"
             )));
         }
-        let nu_ok = match kind {
-            ElasticityKind::PlaneStress => poisson_ratio > -1.0 && poisson_ratio < 1.0,
-            ElasticityKind::PlaneStrain | ElasticityKind::ThreeDimensional => {
-                poisson_ratio > -1.0 && poisson_ratio < 0.5
-            }
-        };
-        if !nu_ok {
-            let upper = match kind {
-                ElasticityKind::PlaneStress => 1.0,
-                ElasticityKind::PlaneStrain | ElasticityKind::ThreeDimensional => 0.5,
-            };
+        if !is_valid_poisson_ratio(poisson_ratio, kind) {
+            let upper = poisson_upper_bound(kind);
             return Err(FemError::InvalidMaterial(format!(
                 "Poisson ratio must be in (-1, {upper}) for {kind:?}, got {poisson_ratio}"
             )));

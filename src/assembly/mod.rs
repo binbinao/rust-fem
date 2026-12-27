@@ -57,11 +57,7 @@ fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), Fem
 }
 
 /// Shape functions and natural derivatives `[dN/dxi, dN/deta]` for 3D boundary faces.
-pub(crate) fn face_shape_and_derivs(
-    cell_type: CellType,
-    xi: f64,
-    eta: f64,
-) -> (Vec<f64>, Vec<[f64; 2]>) {
+fn face_shape_and_derivs(cell_type: CellType, xi: f64, eta: f64) -> (Vec<f64>, Vec<[f64; 2]>) {
     match cell_type {
         CellType::Tri3 => (
             vec![1.0 - xi - eta, xi, eta],
@@ -86,6 +82,62 @@ pub(crate) fn face_shape_and_derivs(
     }
 }
 
+pub(crate) fn boundary_line_length_2d(x0: [f64; 3], x1: [f64; 3]) -> f64 {
+    let dx = x1[0] - x0[0];
+    let dy = x1[1] - x0[1];
+    (dx * dx + dy * dy).sqrt()
+}
+
+pub(crate) fn boundary_face_quadrature(cell_type: CellType) -> Vec<(f64, f64, f64)> {
+    let xi_g = 1.0 / 3.0_f64.sqrt();
+    let sixth = 1.0 / 6.0;
+    match cell_type {
+        CellType::Tri3 => vec![
+            (2.0 * sixth, sixth, sixth),
+            (sixth, 2.0 * sixth, sixth),
+            (sixth, sixth, sixth),
+        ],
+        CellType::Quad4 => vec![
+            (-xi_g, -xi_g, 1.0),
+            (xi_g, -xi_g, 1.0),
+            (xi_g, xi_g, 1.0),
+            (-xi_g, xi_g, 1.0),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) struct BoundaryFacePoint {
+    pub shape: Vec<f64>,
+    pub area_element: f64,
+}
+
+pub(crate) fn boundary_face_point(
+    cell_type: CellType,
+    coords: &[[f64; 3]],
+    xi: f64,
+    eta: f64,
+    weight: f64,
+) -> BoundaryFacePoint {
+    let (shape, dn) = face_shape_and_derivs(cell_type, xi, eta);
+    let mut j_s = [[0.0_f64; 2]; 3];
+    for (a, dna) in dn.iter().enumerate() {
+        for i in 0..3 {
+            for j in 0..2 {
+                j_s[i][j] += dna[j] * coords[a][i];
+            }
+        }
+    }
+    let g00 = j_s[0][0] * j_s[0][0] + j_s[1][0] * j_s[1][0] + j_s[2][0] * j_s[2][0];
+    let g01 = j_s[0][0] * j_s[0][1] + j_s[1][0] * j_s[1][1] + j_s[2][0] * j_s[2][1];
+    let g11 = j_s[0][1] * j_s[0][1] + j_s[1][1] * j_s[1][1] + j_s[2][1] * j_s[2][1];
+    let area_element = (g00 * g11 - g01 * g01).max(0.0).sqrt() * weight;
+    BoundaryFacePoint {
+        shape,
+        area_element,
+    }
+}
+
 fn integrate_surface_traction(
     mesh: &Mesh,
     st: &SurfaceTraction,
@@ -107,9 +159,7 @@ fn integrate_surface_traction(
                 }
                 let x0 = mesh.nodes[cell.nodes[0]];
                 let x1 = mesh.nodes[cell.nodes[1]];
-                let dx = x1[0] - x0[0];
-                let dy = x1[1] - x0[1];
-                let l = (dx * dx + dy * dy).sqrt();
+                let l = boundary_line_length_2d(x0, x1);
                 if !l.is_finite() || l < 1e-14 {
                     return Err(FemError::Mesh(format!(
                         "degenerate Line2 boundary edge length {l} in cell {}",
@@ -137,37 +187,10 @@ fn integrate_surface_traction(
                     )));
                 }
                 let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-                let sixth = 1.0 / 6.0;
-                let xi_g = 1.0 / 3.0_f64.sqrt();
-                let quadrature: Vec<(f64, f64, f64)> = match cell.cell_type {
-                    CellType::Tri3 => vec![
-                        (2.0 * sixth, sixth, sixth),
-                        (sixth, 2.0 * sixth, sixth),
-                        (sixth, sixth, sixth),
-                    ],
-                    CellType::Quad4 => vec![
-                        (-xi_g, -xi_g, 1.0),
-                        (xi_g, -xi_g, 1.0),
-                        (xi_g, xi_g, 1.0),
-                        (-xi_g, xi_g, 1.0),
-                    ],
-                    _ => unreachable!(),
-                };
 
-                for (xi, eta, w) in quadrature {
-                    let (n, dn) = face_shape_and_derivs(cell.cell_type, xi, eta);
-                    let mut j_s = [[0.0_f64; 2]; 3];
-                    for (a, dna) in dn.iter().enumerate() {
-                        for i in 0..3 {
-                            for j in 0..2 {
-                                j_s[i][j] += dna[j] * coords[a][i];
-                            }
-                        }
-                    }
-                    let g00 = j_s[0][0] * j_s[0][0] + j_s[1][0] * j_s[1][0] + j_s[2][0] * j_s[2][0];
-                    let g01 = j_s[0][0] * j_s[0][1] + j_s[1][0] * j_s[1][1] + j_s[2][0] * j_s[2][1];
-                    let g11 = j_s[0][1] * j_s[0][1] + j_s[1][1] * j_s[1][1] + j_s[2][1] * j_s[2][1];
-                    let d_a = (g00 * g11 - g01 * g01).max(0.0).sqrt() * w;
+                for (xi, eta, w) in boundary_face_quadrature(cell.cell_type) {
+                    let point = boundary_face_point(cell.cell_type, &coords, xi, eta, w);
+                    let d_a = point.area_element;
                     if !d_a.is_finite() || d_a <= 1e-14 {
                         return Err(FemError::Mesh(format!(
                             "degenerate boundary face area element {d_a} in cell {}",
@@ -176,7 +199,7 @@ fn integrate_surface_traction(
                     }
                     for a in 0..expected {
                         for i in 0..3 {
-                            f_ext[cell.nodes[a] * dim + i] += n[a] * st.traction[i] * d_a;
+                            f_ext[cell.nodes[a] * dim + i] += point.shape[a] * st.traction[i] * d_a;
                         }
                     }
                 }

@@ -630,3 +630,133 @@ fn mesh_dimension_and_domain_cell_presence_are_validated() {
         }
     ));
 }
+
+#[test]
+fn dirichlet_group_referencing_out_of_bounds_node_is_reported() {
+    let mesh = Mesh {
+        dim: 2,
+        nodes: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        cells: vec![
+            Cell {
+                id: 1,
+                cell_type: CellType::Tri3,
+                nodes: vec![0, 1, 2],
+                physical_tag: Some(1),
+            },
+            Cell {
+                id: 2,
+                cell_type: CellType::Line2,
+                nodes: vec![0, 99],
+                physical_tag: Some(7),
+            },
+        ],
+        physical_groups: vec![PhysicalGroup {
+            dimension: 1,
+            tag: 7,
+            name: Some("bad_group".into()),
+        }],
+    };
+    let mut cfg = case_2d(200e9, 0.3, ElasticityKind::PlaneStress);
+    cfg.dirichlet.push(DirichletSpec {
+        group: Some("bad_group".into()),
+        node: None,
+        components: vec![0],
+        value: None,
+    });
+
+    let issues = validate(&mesh, &cfg);
+    assert_eq!(issues.len(), 1, "unexpected issues: {issues:#?}");
+    assert_eq!(issues[0].code, ValidationCode::DirichletNodeOutOfBounds);
+    assert!(matches!(
+        &issues[0].target,
+        ValidationTarget::Dirichlet {
+            index: 0,
+            group: Some(group),
+            node: None,
+        } if group == "bad_group"
+    ));
+}
+
+#[test]
+fn degenerate_quad4_boundary_face_is_reported_in_3d() {
+    let mesh = Mesh {
+        dim: 3,
+        nodes: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ],
+        cells: vec![
+            Cell {
+                id: 1,
+                cell_type: CellType::Tet4,
+                nodes: vec![0, 1, 2, 3],
+                physical_tag: Some(1),
+            },
+            Cell {
+                id: 2,
+                cell_type: CellType::Quad4,
+                nodes: vec![0, 1, 5, 4],
+                physical_tag: Some(32),
+            },
+        ],
+        physical_groups: vec![PhysicalGroup {
+            dimension: 2,
+            tag: 32,
+            name: Some("load_quad".into()),
+        }],
+    };
+    let mut cfg = case_2d(200e9, 0.3, ElasticityKind::ThreeDimensional);
+    cfg.surface_tractions.push(SurfaceTractionSpec {
+        group: "load_quad".into(),
+        traction: [0.0, 0.0, 1.0],
+    });
+
+    let issues = validate(&mesh, &cfg);
+    assert_eq!(issues.len(), 1, "unexpected issues: {issues:#?}");
+    assert_eq!(issues[0].code, ValidationCode::MeshDegenerateBoundary);
+    assert!(matches!(
+        &issues[0].target,
+        ValidationTarget::Cell {
+            cell_type: CellType::Quad4,
+            domain_index: None,
+            cell_id: 2,
+            nodes,
+        } if nodes == &vec![0, 1, 5, 4]
+    ));
+    match issues[0].detail {
+        Some(ValidationDetail::BoundaryArea { area, threshold }) => {
+            assert_relative_eq!(area, 0.0, epsilon = 1e-20);
+            assert_relative_eq!(threshold, 1e-14, max_relative = 0.0);
+        }
+        ref other => panic!("unexpected detail: {other:?}"),
+    }
+}
+
+#[test]
+fn hex8_jacobian_path_is_validated() {
+    let mut mesh = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+    let cfg = case_2d(200e9, 0.3, ElasticityKind::ThreeDimensional);
+    assert_eq!(validate(&mesh, &cfg), Vec::new());
+
+    for (top, bottom) in [(4, 0), (5, 1), (6, 2), (7, 3)] {
+        mesh.nodes[top] = mesh.nodes[bottom];
+    }
+    let issues = validate(&mesh, &cfg);
+    let jacobian: Vec<_> = issues
+        .iter()
+        .filter(|issue| issue.code == ValidationCode::MeshNegativeJacobian)
+        .collect();
+    assert_eq!(jacobian.len(), 1, "unexpected issues: {issues:#?}");
+    assert!(matches!(
+        jacobian[0].target,
+        ValidationTarget::Cell {
+            cell_type: CellType::Hex8,
+            domain_index: Some(0),
+            ..
+        }
+    ));
+}
