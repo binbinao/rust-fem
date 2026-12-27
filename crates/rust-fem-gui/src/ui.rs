@@ -768,7 +768,11 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let choices = app.surface_traction_group_choices();
     let errors = app.surface_traction_errors(index);
-    let selected = selected_group_label(&choices, Some(spec.group.as_str()));
+    let selected = if spec.group.is_empty() {
+        "Select a physical group".into()
+    } else {
+        selected_group_label(&choices, Some(spec.group.as_str()))
+    };
     let label = ui.label("Group");
     ComboBox::from_id_salt(("surface_traction_group", index))
         .selected_text(selected)

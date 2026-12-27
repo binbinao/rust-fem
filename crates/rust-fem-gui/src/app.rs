@@ -545,8 +545,11 @@ impl AppState {
                     .project
                     .as_ref()
                     .and_then(|project| project.mesh.as_ref())
-                    .and_then(|mesh| mesh.physical_groups.get(index))
-                    .map(crate::bc_loads::physical_group_key);
+                    .and_then(|mesh| {
+                        mesh.physical_groups.get(index).map(|group| {
+                            crate::bc_loads::physical_group_key(group, &mesh.physical_groups)
+                        })
+                    });
                 match self.selection {
                     TreeSelection::Dirichlet(item) => {
                         self.set_dirichlet_group(item, group_key);
@@ -625,7 +628,9 @@ impl AppState {
         let Some(mesh) = &project.mesh else {
             return false;
         };
-        self.material_editor.spec(Some(mesh.dim)).is_some() && !self.has_bc_parse_errors()
+        self.material_editor.spec(Some(mesh.dim)).is_some()
+            && !self.has_bc_parse_errors()
+            && !self.has_non_finite_bc_load_values()
     }
 
     fn reject_while_loading(&mut self, action: &str) -> bool {
@@ -1111,6 +1116,13 @@ impl AppState {
             normalized_body_force = true;
         }
         if mesh.dim == 2 {
+            for bc in &mut config.dirichlet {
+                let before = bc.components.len();
+                bc.components.retain(|&component| component < mesh.dim);
+                if bc.components.len() != before {
+                    normalized_loads = true;
+                }
+            }
             for traction in &mut config.surface_tractions {
                 if traction.traction[2] != 0.0 {
                     traction.traction[2] = 0.0;
@@ -1151,9 +1163,7 @@ impl AppState {
             self.push_warning("2D Mesh: body force z component hidden and forced to 0");
         }
         if normalized_loads {
-            self.push_warning(
-                "2D Mesh: surface traction / nodal force z components hidden and forced to 0",
-            );
+            self.push_warning("2D Mesh: out-of-plane components hidden and forced to 0");
         }
     }
 
@@ -1310,7 +1320,7 @@ impl AppState {
     }
 
     pub fn set_body_force_component(&mut self, component: usize, value: f64) {
-        if component >= 3 {
+        if component >= 3 || !value.is_finite() {
             return;
         }
         let Some(mesh_dim) = self.mesh_dim() else {
@@ -1354,6 +1364,11 @@ impl AppState {
         };
         if self.has_bc_parse_errors() {
             return Err("Cannot save: fix Boundary Conditions/Loads input errors first".into());
+        }
+        if self.has_non_finite_bc_load_values() {
+            return Err(
+                "Cannot save: fix non-finite Boundary Conditions/Loads values first".into(),
+            );
         }
         let mut config = project.config.clone();
         config.material = material;

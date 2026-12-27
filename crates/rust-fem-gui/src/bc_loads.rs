@@ -22,8 +22,24 @@ pub struct PhysicalGroupChoice {
     pub label: String,
 }
 
-pub fn physical_group_key(group: &PhysicalGroup) -> String {
-    group.name.clone().unwrap_or_else(|| group.tag.to_string())
+pub fn physical_group_key(group: &PhysicalGroup, all_groups: &[PhysicalGroup]) -> String {
+    if let Some(name) = &group.name {
+        let same_name = all_groups
+            .iter()
+            .filter(|other| other.name.as_deref() == Some(name.as_str()))
+            .count();
+        if same_name == 1 {
+            return name.clone();
+        }
+    }
+    let same_tag = all_groups
+        .iter()
+        .filter(|other| other.tag == group.tag)
+        .count();
+    if same_tag == 1 {
+        return group.tag.to_string();
+    }
+    format!("dim {}:tag {}", group.dimension, group.tag)
 }
 
 pub fn physical_group_label(group: &PhysicalGroup) -> String {
@@ -135,10 +151,13 @@ fn parse_optional_f64(text: &str) -> Result<Option<f64>, &'static str> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    trimmed
+    let value = trimmed
         .parse::<f64>()
-        .map(Some)
-        .map_err(|_| "Value must be a number")
+        .map_err(|_| "Value must be a number")?;
+    if !value.is_finite() {
+        return Err("Value must be finite");
+    }
+    Ok(Some(value))
 }
 
 fn parse_component_text(text: &str) -> Result<f64, &'static str> {
@@ -146,7 +165,11 @@ fn parse_component_text(text: &str) -> Result<f64, &'static str> {
     if trimmed.is_empty() {
         return Ok(0.0);
     }
-    trimmed.parse::<f64>().map_err(|_| "Must be a number")
+    let value = trimmed.parse::<f64>().map_err(|_| "Must be a number")?;
+    if !value.is_finite() {
+        return Err("Must be a finite number");
+    }
+    Ok(value)
 }
 
 fn parse_optional_usize(text: &str) -> Result<Option<usize>, &'static str> {
@@ -237,6 +260,15 @@ fn components_label(components: &[usize]) -> String {
         .join(", ")
 }
 
+fn force_zero_out_of_plane(values: &mut [f64; 3]) -> bool {
+    if values[2] == 0.0 {
+        false
+    } else {
+        values[2] = 0.0;
+        true
+    }
+}
+
 fn component_list_changed(components: &mut Vec<usize>, component: usize, enabled: bool) -> bool {
     let before = components.clone();
     components.retain(|&existing| existing != component);
@@ -298,6 +330,25 @@ impl AppState {
         }
     }
 
+    pub(crate) fn has_non_finite_bc_load_values(&self) -> bool {
+        let Some(config) = self.project.as_ref().map(|project| &project.config) else {
+            return false;
+        };
+        config
+            .dirichlet
+            .iter()
+            .any(|spec| spec.value.is_some_and(|value| !value.is_finite()))
+            || config
+                .surface_tractions
+                .iter()
+                .any(|spec| spec.traction.iter().any(|value| !value.is_finite()))
+            || config
+                .nodal_forces
+                .iter()
+                .any(|spec| spec.force.iter().any(|value| !value.is_finite()))
+            || config.body_force.iter().any(|value| !value.is_finite())
+    }
+
     pub fn has_bc_parse_errors(&self) -> bool {
         match &self.bc_draft {
             Some(BcFormDraft::Dirichlet(draft)) => {
@@ -338,7 +389,7 @@ impl AppState {
                 dimension: group.dimension,
                 tag: group.tag,
                 name: group.name.clone(),
-                key: physical_group_key(group),
+                key: physical_group_key(group, &mesh.physical_groups),
                 label: physical_group_label(group),
             })
             .collect();
@@ -588,7 +639,10 @@ impl AppState {
             let Some(spec) = project.config.dirichlet.get_mut(index) else {
                 return;
             };
-            component_list_changed(&mut spec.components, component, enabled)
+            let before = spec.components.clone();
+            spec.components.retain(|&existing| existing < mesh_dim);
+            component_list_changed(&mut spec.components, component, enabled);
+            spec.components != before
         };
         if changed {
             self.notify_model_changed();
@@ -743,12 +797,7 @@ impl AppState {
         let Some(spec) = project.config.surface_tractions.get_mut(index) else {
             return false;
         };
-        if spec.traction[2] == 0.0 {
-            false
-        } else {
-            spec.traction[2] = 0.0;
-            true
-        }
+        force_zero_out_of_plane(&mut spec.traction)
     }
 
     pub fn add_nodal_force(&mut self) -> Option<usize> {
@@ -872,12 +921,7 @@ impl AppState {
         let Some(spec) = project.config.nodal_forces.get_mut(index) else {
             return false;
         };
-        if spec.force[2] == 0.0 {
-            false
-        } else {
-            spec.force[2] = 0.0;
-            true
-        }
+        force_zero_out_of_plane(&mut spec.force)
     }
 
     fn adjust_selection_after_delete(&mut self, deleted: usize, fallback: TreeSelection) {
@@ -1114,6 +1158,12 @@ impl AppState {
                 {
                     push_error(&mut errors.reference, issue.message.clone());
                 }
+                ValidationTarget::Node { .. }
+                    if issue.code == ValidationCode::DirichletConstraintConflict
+                        && issue.message.starts_with(&format!("dirichlet[{index}] ")) =>
+                {
+                    errors.other.push(issue.message.clone());
+                }
                 _ => {}
             }
         }
@@ -1255,6 +1305,75 @@ mod tests {
             reaction_forces: Vec::new(),
             nodal_von_mises: Vec::new(),
         }
+    }
+
+    #[test]
+    fn physical_group_keys_disambiguate_duplicate_names_and_tags() {
+        let groups = vec![
+            PhysicalGroup {
+                dimension: 1,
+                tag: 1,
+                name: Some("left".into()),
+            },
+            PhysicalGroup {
+                dimension: 2,
+                tag: 2,
+                name: Some("left".into()),
+            },
+            PhysicalGroup {
+                dimension: 1,
+                tag: 3,
+                name: None,
+            },
+            PhysicalGroup {
+                dimension: 2,
+                tag: 3,
+                name: None,
+            },
+        ];
+        assert_eq!(physical_group_key(&groups[0], &groups), "1");
+        assert_eq!(physical_group_key(&groups[1], &groups), "2");
+        assert_eq!(physical_group_key(&groups[2], &groups), "dim 1:tag 3");
+        assert_eq!(physical_group_key(&groups[3], &groups), "dim 2:tag 3");
+    }
+
+    #[test]
+    fn non_finite_config_blocks_save() {
+        let mut state = AppState::with_job_runner_and_gmsh(
+            Box::new(InlineJobRunner),
+            GmshConfig::without_gmsh(),
+        );
+        let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+        let config = CaseConfig {
+            mesh_path: std::path::PathBuf::from("mesh.msh"),
+            material: MaterialSpec {
+                youngs_modulus: 2.0e11,
+                poisson_ratio: 0.3,
+                kind: ElasticityKind::PlaneStress,
+            },
+            dirichlet: Vec::new(),
+            surface_tractions: Vec::new(),
+            nodal_forces: Vec::new(),
+            body_force: [f64::NAN, 0.0, 0.0],
+            output_vtu: None,
+            output_json: None,
+        };
+        let case_path = std::env::temp_dir().join(format!(
+            "rust-fem-nonfinite-save-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&case_path);
+        state.project = Some(ProjectState {
+            case_path: case_path.clone(),
+            config,
+            mesh: Some(mesh),
+            metrics: None,
+            dirty: false,
+            analysis_result: None,
+        });
+        assert!(!state.can_save());
+        assert!(state.save().is_err());
+        assert!(!case_path.exists());
     }
 
     #[test]

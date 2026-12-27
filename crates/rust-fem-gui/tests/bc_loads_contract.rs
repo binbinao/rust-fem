@@ -441,7 +441,7 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
         "0"
     );
 
-    // Non-finite component is caught by the shared validator.
+    // Non-finite text is rejected as a parse error and leaves config unchanged.
     let x_field = harness.get_by_label("Traction X (N/m²)");
     x_field.click();
     x_field.set_text_value_accesskit("NaN");
@@ -450,15 +450,35 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
         harness
             .state()
             .surface_traction_errors(traction_index)
-            .vector
+            .components[0]
             .as_deref()
             .unwrap()
             .contains("finite")
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Must be a finite number")
+            .next()
+            .is_some()
+    );
+    assert!(harness.state().has_bc_parse_errors());
+    assert!(!harness.state().can_save());
+    assert_abs_diff_eq!(
+        harness
+            .state()
+            .project()
+            .unwrap()
+            .config()
+            .surface_tractions[traction_index]
+            .traction[0],
+        25.0,
+        epsilon = 1e-12
     );
     let x_field = harness.get_by_label("Traction X (N/m²)");
     x_field.click();
     x_field.set_text_value_accesskit("25");
     harness.run();
+    assert!(!harness.state().has_bc_parse_errors());
 
     // A domain group is rejected for Surface Traction.
     harness
@@ -634,8 +654,7 @@ fn invalid_shapes_are_reported_by_form_and_core_validator() {
     assert!(
         state.project().unwrap().config().dirichlet[index]
             .value
-            .unwrap()
-            .is_nan()
+            .is_none()
     );
     assert!(
         state
@@ -645,7 +664,9 @@ fn invalid_shapes_are_reported_by_form_and_core_validator() {
             .unwrap()
             .contains("finite")
     );
-    let issues = validate_bc_loads(&mesh, state.project().unwrap().config());
+    let mut bad_config = state.project().unwrap().config().clone();
+    bad_config.dirichlet[index].value = Some(f64::NAN);
+    let issues = validate_bc_loads(&mesh, &bad_config);
     assert!(
         issues
             .iter()
@@ -704,8 +725,14 @@ fn invalid_shapes_are_reported_by_form_and_core_validator() {
     );
 
     state.set_body_force_component(0, f64::NAN);
-    assert!(!state.body_force_errors().is_empty());
-    let issues = validate_bc_loads(&mesh, state.project().unwrap().config());
+    assert_abs_diff_eq!(
+        state.project().unwrap().config().body_force[0],
+        0.0,
+        epsilon = 0.0
+    );
+    let mut bad_config = state.project().unwrap().config().clone();
+    bad_config.body_force[0] = f64::NAN;
+    let issues = validate_bc_loads(&mesh, &bad_config);
     assert!(
         issues
             .iter()
@@ -817,7 +844,7 @@ fn opening_2d_case_forces_out_of_plane_load_components_to_zero() {
         r#"{
             "mesh_path": "mesh.msh",
             "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStress" },
-            "dirichlet": [{ "group": "left", "components": [0, 1] }],
+            "dirichlet": [{ "group": "left", "components": [0, 1, 2] }],
             "surface_tractions": [{ "group": "right", "traction": [0.0, -1000000.0, 5.0] }],
             "nodal_forces": [{ "node": 1, "force": [0.0, 1.0, -2.0] }],
             "body_force": [0.0, 0.0, 3.0]
@@ -827,6 +854,7 @@ fn opening_2d_case_forces_out_of_plane_load_components_to_zero() {
     state.open_case_at(&case_path);
     state.poll_jobs();
     let config = state.project().unwrap().config();
+    assert_eq!(config.dirichlet[0].components, vec![0, 1]);
     assert_abs_diff_eq!(config.body_force[2], 0.0, epsilon = 0.0);
     assert_abs_diff_eq!(config.surface_tractions[0].traction[2], 0.0, epsilon = 0.0);
     assert_abs_diff_eq!(config.nodal_forces[0].force[2], 0.0, epsilon = 0.0);

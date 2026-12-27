@@ -6,7 +6,7 @@
 - 17 — GUI 工作区、Classic CAE 外壳与 Analysis Case 打开/保存/Material 编辑
 - 18 — Classic CAE 3D 视口：网格渲染、相机与拾取基础
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
