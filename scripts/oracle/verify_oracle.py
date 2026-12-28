@@ -43,6 +43,14 @@ Coverage:
   `Displacement`/`Rotation` are compared with explicit tolerances, and the
   plate center deflection is also checked against the Reissner-Mindlin Navier
   Fourier series.
+- Phase 4C frictionless penalty NTS contact: independent NumPy/SciPy 2D
+  PlaneStrain Quad4 + active-set penalty NTS reference for a two-block
+  compression patch with prescribed displacement (explicit penalty), the
+  automatic penalty formula `k_n = 10 E_ref / h_ref`, and a nodal-force load
+  case giving non-zero reactions. Rust CLI report/JSON/VTU `u_full`,
+  `nodal_contact_pressure`, active contact state, `max_penetration`,
+  per-load-step contact summaries, `reaction_sum` and equilibrium are compared
+  with explicit tolerances.
 
 Every comparison uses explicit tolerances below and raises on mismatch, so the
 script exits non-zero when Rust and the independent Python reference disagree.
@@ -3748,6 +3756,666 @@ def run_shell_cantilever_nodal_force_oracle(
     )
 
 
+# ---------------------------------------------------------------------------
+# Phase 4C frictionless penalty NTS contact cross-oracle
+# ---------------------------------------------------------------------------
+
+# Explicit comparison tolerances for the contact cross-oracle checks.
+CONTACT_DISPLACEMENT_RTOL = 1.0e-8
+CONTACT_DISPLACEMENT_ATOL = 1.0e-10
+CONTACT_PRESSURE_RTOL = 1.0e-8
+CONTACT_PRESSURE_ATOL = 1.0e-8
+CONTACT_PENETRATION_RTOL = 1.0e-8
+CONTACT_PENETRATION_ATOL = 1.0e-10
+CONTACT_REACTION_RTOL = 1.0e-8
+CONTACT_REACTION_ATOL = 1.0e-6
+CONTACT_EQUILIBRIUM_ATOL = 1.0e-8
+CONTACT_PENALTY_RTOL = 1.0e-10
+CONTACT_PENALTY_ATOL = 1.0e-10
+CONTACT_LOAD_STEP_RTOL = 1.0e-7
+CONTACT_LOAD_STEP_ATOL = 1.0e-10
+
+# Documented Phase 4C contact formulation constants used by the Python
+# reference (independent of the Rust implementation).
+CONTACT_AUTO_PENALTY_FACTOR = 10.0
+CONTACT_CLOSURE_TOLERANCE = 1.0e-12
+CONTACT_E = 1000.0
+CONTACT_NU = 0.3
+CONTACT_EXPLICIT_PENALTY = 2000.0
+CONTACT_PRESCRIBED_DELTA = 0.01
+CONTACT_NODAL_FORCE_Y = -25.0
+
+# Two stacked 2D Quad4 blocks with distinct interface nodes. The master top
+# edge (physical tag 2, `master-top`) has outward normal +y; the slave bottom
+# edge (physical tag 1, `slave-bottom`) starts coincident with it.
+CONTACT_PATCH_MSH_2D = r"""$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+4
+1 1 "slave-bottom"
+1 2 "master-top"
+2 10 "master-domain"
+2 20 "slave-domain"
+$EndPhysicalNames
+$Nodes
+8
+1 0.0 0.0 0.0
+2 1.0 0.0 0.0
+3 1.0 1.0 0.0
+4 0.0 1.0 0.0
+5 0.0 1.0 0.0
+6 1.0 1.0 0.0
+7 1.0 2.0 0.0
+8 0.0 2.0 0.0
+$EndNodes
+$Elements
+4
+1 3 2 10 10 1 2 3 4
+2 3 2 20 20 5 6 7 8
+3 1 2 2 2 3 4
+4 1 2 1 1 5 6
+$EndElements
+"""
+
+
+def plane_strain_D(E: float, nu: float) -> np.ndarray:
+    factor = E / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    return factor * np.array(
+        [
+            [1.0 - nu, nu, 0.0],
+            [nu, 1.0 - nu, 0.0],
+            [0.0, 0.0, 0.5 * (1.0 - 2.0 * nu)],
+        ]
+    )
+
+
+def _assert_contact_close(
+    actual,
+    expected,
+    rtol: float,
+    atol: float,
+    label: str,
+) -> float:
+    actual_arr = np.asarray(actual, dtype=float)
+    expected_arr = np.asarray(expected, dtype=float)
+    if actual_arr.shape != expected_arr.shape:
+        raise AssertionError(
+            f"{label}: shape mismatch {actual_arr.shape} != {expected_arr.shape}"
+        )
+    diff = np.abs(actual_arr - expected_arr)
+    limit = atol + rtol * np.abs(expected_arr)
+    if np.any(diff > limit):
+        index = int(np.argmax(diff - limit))
+        raise AssertionError(
+            f"{label}: mismatch at flat index {index}: Rust={actual_arr.reshape(-1)[index]!r} "
+            f"Python={expected_arr.reshape(-1)[index]!r} "
+            f"diff={diff.reshape(-1)[index]:.3e} limit={limit.reshape(-1)[index]:.3e}"
+        )
+    return float(diff.max()) if diff.size else 0.0
+
+
+def find_boundary_group_tag(physical_names: dict[tuple[int, int], str], name: str) -> int:
+    matches = [
+        tag
+        for (dim, tag), group_name in physical_names.items()
+        if dim == 1 and group_name == name
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            f"expected exactly one 1D physical group named {name!r}, got {matches}"
+        )
+    return matches[0]
+
+
+class ContactPatch2DReference:
+    """Independent 2D PlaneStrain Quad4 + frictionless penalty NTS reference.
+
+    The Python implementation uses its own Gmsh 2.2 parser, bilinear Q4 plane
+    strain stiffness, owner-centroid outward master-edge normals, clamped 2D
+    Line2 NTS projection, normal penalty pressure `p = k_n * max(0, -g)`, and
+    active-set free-DOF Newton equilibrium. It is independent of the Rust
+    contact model and solver.
+    """
+
+    def __init__(
+        self,
+        msh_path: Path,
+        E: float,
+        nu: float,
+        penalty_stiffness: float | None,
+        master_group: str = "master-top",
+        slave_group: str = "slave-bottom",
+    ) -> None:
+        phys_names, xyz, lines2, quads, _ = parse_msh22(msh_path)
+        self.E = E
+        self.nu = nu
+        self.n_nodes = xyz.shape[0]
+        self.dim = 2
+        self.n_dof = self.dim * self.n_nodes
+
+        D = plane_strain_D(E, nu)
+        self.K = np.zeros((self.n_dof, self.n_dof), dtype=float)
+        for conn in quads:
+            xy = xyz[conn, :2]
+            ke = q4_ke(xy, D)
+            dofs = [d for node in conn for d in (2 * node, 2 * node + 1)]
+            self.K[np.ix_(dofs, dofs)] += ke
+
+        master_tag = find_boundary_group_tag(phys_names, master_group)
+        slave_tag = find_boundary_group_tag(phys_names, slave_group)
+        self.master_facets = self._extract_master_facets(xyz, lines2, quads, master_tag)
+        self.slave_nodes = sorted(
+            {node for tag, conn in lines2 if tag == slave_tag for node in conn}
+        )
+        if not self.master_facets or not self.slave_nodes:
+            raise AssertionError("contact patch reference requires non-empty master/slave groups")
+
+        if penalty_stiffness is None:
+            e_ref = 2.0 * E * E / (E + E)
+            h_ref = min(facet["length"] for facet in self.master_facets)
+            self.penalty_stiffness = CONTACT_AUTO_PENALTY_FACTOR * e_ref / h_ref
+            self.auto_penalty = True
+        else:
+            self.penalty_stiffness = float(penalty_stiffness)
+            self.auto_penalty = False
+        self.constraints = self._build_constraints(xyz)
+
+    def _extract_master_facets(self, xyz, lines2, quads, master_tag: int) -> list[dict]:
+        facets: list[dict] = []
+        for tag, conn in lines2:
+            if tag != master_tag:
+                continue
+            a, b = conn
+            pa = xyz[a, :2]
+            pb = xyz[b, :2]
+            delta = pb - pa
+            length = float(np.linalg.norm(delta))
+            if length <= 1.0e-14:
+                raise AssertionError(f"degenerate master contact edge nodes {conn}")
+            owners = [quad for quad in quads if a in quad and b in quad]
+            if len(owners) != 1:
+                raise AssertionError(
+                    f"master contact edge nodes {conn} must have a unique owner quad, got {owners}"
+                )
+            centroid = xyz[owners[0], :2].mean(axis=0)
+            midpoint = 0.5 * (pa + pb)
+            normal = np.array([delta[1], -delta[0]], dtype=float) / length
+            if float(np.dot(normal, midpoint - centroid)) < 0.0:
+                normal = -normal
+            facets.append(
+                {
+                    "nodes": [a, b],
+                    "coords": (pa, pb),
+                    "normal": normal,
+                    "length": length,
+                }
+            )
+        return facets
+
+    def _build_constraints(self, xyz) -> list[dict]:
+        constraints: list[dict] = []
+        for slave in self.slave_nodes:
+            p = xyz[slave, :2]
+            best = None
+            for facet_index, facet in enumerate(self.master_facets):
+                a, b = facet["coords"]
+                direction = b - a
+                t = float(
+                    np.clip(
+                        np.dot(p - a, direction) / np.dot(direction, direction),
+                        0.0,
+                        1.0,
+                    )
+                )
+                closest = a + t * direction
+                gap = float(np.dot(p - closest, facet["normal"]))
+                dist_sq = float(np.dot(p - closest, p - closest))
+                if best is None or dist_sq < best[0]:
+                    best = (dist_sq, facet_index, t, gap)
+            assert best is not None
+            _, facet_index, t, gap = best
+            facet = self.master_facets[facet_index]
+            constraints.append(
+                {
+                    "slave_node": slave,
+                    "master_nodes": facet["nodes"],
+                    "weights": [1.0 - t, t],
+                    "normal": facet["normal"],
+                    "reference_gap": gap,
+                    "penalty_stiffness": self.penalty_stiffness,
+                }
+            )
+        return constraints
+
+    def evaluate_contact(self, u: np.ndarray):
+        residual = np.zeros(self.n_dof, dtype=float)
+        tangent = np.zeros((self.n_dof, self.n_dof), dtype=float)
+        nodal_pressure = np.zeros(self.n_nodes, dtype=float)
+        states = []
+        for constraint in self.constraints:
+            normal = constraint["normal"]
+            slave = constraint["slave_node"]
+            # Kinematic row w such that dg = w . du and the contact residual
+            # contribution is -pressure * w (self-equilibrated node pairs).
+            w = np.zeros(self.n_dof, dtype=float)
+            w[2 * slave : 2 * slave + 2] = normal
+            for node, weight in zip(
+                constraint["master_nodes"], constraint["weights"]
+            ):
+                w[2 * node : 2 * node + 2] -= weight * normal
+            gap = constraint["reference_gap"] + float(np.dot(w, u))
+            active = gap <= CONTACT_CLOSURE_TOLERANCE
+            penetration = max(0.0, -gap) if active else 0.0
+            pressure = constraint["penalty_stiffness"] * penetration if active else 0.0
+            if active:
+                residual -= pressure * w
+                tangent += constraint["penalty_stiffness"] * np.outer(w, w)
+                nodal_pressure[slave] += pressure
+            states.append(
+                {
+                    "slave_node": slave,
+                    "gap": gap,
+                    "active": active,
+                    "penetration": penetration,
+                    "pressure": pressure,
+                }
+            )
+        return residual, tangent, nodal_pressure, states
+
+    def solve(
+        self,
+        dirichlet: list[tuple[int, int, float]],
+        nodal_forces: list[tuple[int, int, float]] | None = None,
+        residual_rel_tolerance: float = 1.0e-13,
+        max_iterations: int = 100,
+    ) -> dict[str, object]:
+        fixed: dict[int, float] = {}
+        for node, comp, value in dirichlet:
+            fixed[2 * node + comp] = float(value)
+        f_ext = np.zeros(self.n_dof, dtype=float)
+        for node, comp, value in (nodal_forces or []):
+            f_ext[2 * node + comp] += float(value)
+        free = np.array(
+            [dof for dof in range(self.n_dof) if dof not in fixed], dtype=int
+        )
+        u = np.zeros(self.n_dof, dtype=float)
+        for dof, value in fixed.items():
+            u[dof] = value
+
+        active_prev: tuple[bool, ...] | None = None
+        states = []
+        nodal_pressure = np.zeros(self.n_nodes, dtype=float)
+        iteration = 0
+        converged = False
+        for iteration in range(max_iterations + 1):
+            contact_res, contact_K, nodal_pressure, states = self.evaluate_contact(u)
+            residual = self.K @ u + contact_res - f_ext
+            active = tuple(bool(state["active"]) for state in states)
+            r_free = residual[free]
+            r_norm = float(np.linalg.norm(r_free))
+            scale = max(
+                1.0,
+                float(np.linalg.norm(f_ext)),
+                float(np.linalg.norm(self.K @ u)),
+            )
+            if (
+                active_prev is not None
+                and active == active_prev
+                and r_norm <= residual_rel_tolerance * scale
+            ):
+                converged = True
+                break
+            if iteration == max_iterations:
+                break
+            active_prev = active
+            k_free = (self.K + contact_K)[np.ix_(free, free)]
+            du = np.linalg.solve(k_free, -r_free)
+            if not np.all(np.isfinite(du)):
+                raise AssertionError("contact Python Newton increment is non-finite")
+            u[free] += du
+
+        if not converged:
+            raise AssertionError(
+                f"contact Python active-set Newton did not converge in {max_iterations} iterations"
+            )
+
+        contact_res, _, nodal_pressure, states = self.evaluate_contact(u)
+        residual = self.K @ u + contact_res - f_ext
+        reaction_forces = np.zeros(self.n_dof, dtype=float)
+        for dof in fixed:
+            reaction_forces[dof] = residual[dof]
+        reaction_sum = reaction_forces.reshape(self.n_nodes, self.dim).sum(axis=0)
+        active_states = [state for state in states if state["active"]]
+        max_penetration = max(
+            (float(state["penetration"]) for state in active_states), default=0.0
+        )
+        for state in states:
+            expected_pressure = self.penalty_stiffness * float(state["penetration"])
+            if abs(float(state["pressure"]) - expected_pressure) > 1.0e-12:
+                raise AssertionError(
+                    "contact Python pressure must equal penalty_stiffness * penetration"
+                )
+        return {
+            "u_full": u,
+            "reaction_sum": reaction_sum,
+            "n_free_dof": int(len(free)),
+            "nodal_contact_pressure": nodal_pressure,
+            "n_active_contacts": len(active_states),
+            "max_penetration": max_penetration,
+            "states": states,
+            "penalty_stiffness": self.penalty_stiffness,
+            "n_iterations": iteration,
+            "f_ext": f_ext,
+        }
+
+
+def contact_dirichlet_compression(delta: float) -> list[dict]:
+    specs: list[dict] = []
+    for node in (0, 1):
+        specs.append({"node": node, "components": [0, 1]})
+    for node in (6, 7):
+        specs.append({"node": node, "components": [0], "value": 0.0})
+        specs.append({"node": node, "components": [1], "value": -delta})
+    return specs
+
+
+def contact_dirichlet_force() -> list[dict]:
+    """Bottom fixed and top-guides fixed in x (removes frictionless sliding)."""
+    specs: list[dict] = []
+    for node in (0, 1):
+        specs.append({"node": node, "components": [0, 1]})
+    for node in (6, 7):
+        specs.append({"node": node, "components": [0], "value": 0.0})
+    return specs
+
+
+def contact_case_json(
+    *,
+    dirichlet: list[dict],
+    contact: dict,
+    output_stem: str,
+    nodal_forces: list[dict] | None = None,
+) -> str:
+    case: dict[str, object] = {
+        "mesh_path": "mesh.msh",
+        "material": {
+            "youngs_modulus": CONTACT_E,
+            "poisson_ratio": CONTACT_NU,
+            "kind": "PlaneStrain",
+        },
+        "dirichlet": dirichlet,
+        "contact": contact,
+        "nonlinear": {"initial_increment": 0.25},
+        "output_vtu": f"{output_stem}.vtu",
+        "output_json": f"{output_stem}.json",
+    }
+    if nodal_forces:
+        case["nodal_forces"] = nodal_forces
+    return json.dumps(case, indent=2)
+
+
+def run_contact_cli_oracle_case(
+    binary: Path,
+    workdir: Path,
+    *,
+    name: str,
+    penalty_stiffness: float | None,
+    delta: float,
+    nodal_forces_2d: list[tuple[int, int, float]] | None = None,
+) -> None:
+    case_dir = workdir / f"contact_{name}"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    msh_path = case_dir / "mesh.msh"
+    msh_path.write_text(CONTACT_PATCH_MSH_2D)
+
+    dirichlet_specs = (
+        contact_dirichlet_compression(delta)
+        if nodal_forces_2d is None
+        else contact_dirichlet_force()
+    )
+    dirichlet_tuples: list[tuple[int, int, float]] = []
+    for spec in dirichlet_specs:
+        value = float(spec.get("value", 0.0))
+        for comp in spec["components"]:
+            dirichlet_tuples.append((int(spec["node"]), int(comp), value))
+
+    reference = ContactPatch2DReference(
+        msh_path,
+        CONTACT_E,
+        CONTACT_NU,
+        penalty_stiffness,
+    )
+    if penalty_stiffness is None:
+        expected_auto = CONTACT_AUTO_PENALTY_FACTOR * CONTACT_E / 1.0
+        _assert_contact_close(
+            reference.penalty_stiffness,
+            expected_auto,
+            CONTACT_PENALTY_RTOL,
+            CONTACT_PENALTY_ATOL,
+            f"contact {name} automatic penalty formula",
+        )
+
+    python = reference.solve(dirichlet_tuples, nodal_forces_2d)
+
+    pair_config: dict[str, object] = {
+        "master": "master-top",
+        "slave": "slave-bottom",
+    }
+    if penalty_stiffness is not None:
+        pair_config["penalty_stiffness"] = penalty_stiffness
+    case_path = case_dir / "case.json"
+    case_path.write_text(
+        contact_case_json(
+            dirichlet=dirichlet_specs,
+            contact={"pairs": [pair_config]},
+            output_stem="result",
+            nodal_forces=(
+                [
+                    {"node": node, "force": [0.0, value, 0.0]}
+                    for node, comp, value in nodal_forces_2d
+                    if comp == 1
+                ]
+                if nodal_forces_2d is not None
+                else None
+            ),
+        )
+    )
+
+    report = run_cli_case(binary, case_path)
+    exported = json.loads((case_dir / "result.json").read_text())
+
+    contact_summary = report.get("contact")
+    if not isinstance(contact_summary, dict):
+        raise AssertionError(f"contact {name}: CLI report missing contact summary: {report}")
+    if int(contact_summary["n_contact_pairs"]) != 1:
+        raise AssertionError(
+            f"contact {name}: n_contact_pairs={contact_summary['n_contact_pairs']} != 1"
+        )
+    if int(contact_summary["n_active_contacts"]) != python["n_active_contacts"]:
+        raise AssertionError(
+            f"contact {name}: active contact count mismatch: "
+            f"Rust={contact_summary['n_active_contacts']} Python={python['n_active_contacts']}"
+        )
+    penetration_diff = _assert_contact_close(
+        contact_summary["max_penetration"],
+        python["max_penetration"],
+        CONTACT_PENETRATION_RTOL,
+        CONTACT_PENETRATION_ATOL,
+        f"contact {name} max penetration",
+    )
+
+    u_rust = np.asarray(exported["u_full"], dtype=float)
+    u_diff = _assert_contact_close(
+        u_rust,
+        python["u_full"],
+        CONTACT_DISPLACEMENT_RTOL,
+        CONTACT_DISPLACEMENT_ATOL,
+        f"contact {name} u_full",
+    )
+    if int(exported["n_free_dof"]) != int(python["n_free_dof"]):
+        raise AssertionError(
+            f"contact {name}: n_free_dof mismatch Rust={exported['n_free_dof']} "
+            f"Python={python['n_free_dof']}"
+        )
+    if int(report["n_free_dof"]) != int(python["n_free_dof"]):
+        raise AssertionError(f"contact {name}: CLI report n_free_dof mismatch")
+
+    pressure_rust = np.asarray(exported["nodal_contact_pressure"], dtype=float)
+    pressure_diff = _assert_contact_close(
+        pressure_rust,
+        python["nodal_contact_pressure"],
+        CONTACT_PRESSURE_RTOL,
+        CONTACT_PRESSURE_ATOL,
+        f"contact {name} nodal_contact_pressure",
+    )
+    vtu_pressure = parse_vtu_data_array(case_dir / "result.vtu", "ContactPressure")
+    _assert_contact_close(
+        vtu_pressure,
+        pressure_rust,
+        CONTACT_DISPLACEMENT_RTOL,
+        CONTACT_DISPLACEMENT_ATOL,
+        f"contact {name} VTU ContactPressure",
+    )
+    vtu_displacement = parse_vtu_data_array(case_dir / "result.vtu", "Displacement")
+    expected_vtu_disp = np.zeros((reference.n_nodes, 3), dtype=float)
+    expected_vtu_disp[:, :2] = python["u_full"].reshape(reference.n_nodes, 2)
+    _assert_contact_close(
+        vtu_displacement,
+        expected_vtu_disp.reshape(-1),
+        CONTACT_DISPLACEMENT_RTOL,
+        CONTACT_DISPLACEMENT_ATOL,
+        f"contact {name} VTU Displacement",
+    )
+
+    # Contact pressure = penalty_stiffness * penetration identity on Rust
+    # outputs (one constraint per slave node on this patch). Since max is
+    # monotone and symmetric patch pressures are positive, max pressure equals
+    # k_n * max_penetration.
+    k_n = reference.penalty_stiffness
+    max_pressure = float(pressure_rust.max()) if pressure_rust.size else 0.0
+    _assert_contact_close(
+        max_pressure,
+        k_n * float(contact_summary["max_penetration"]),
+        CONTACT_PENALTY_RTOL,
+        CONTACT_PENALTY_ATOL,
+        f"contact {name} penalty pressure/penetration relation",
+    )
+    active_nodes = sorted(
+        int(state["slave_node"])
+        for state in python["states"]
+        if state["active"] and float(state["pressure"]) > 0.0
+    )
+    for node in active_nodes:
+        if pressure_rust[node] <= 0.0:
+            raise AssertionError(
+                f"contact {name}: Rust nodal contact pressure missing at active slave node {node}"
+            )
+
+    reaction_rust = np.asarray(exported["reaction_sum"], dtype=float)
+    expected_reaction = np.array(
+        [python["reaction_sum"][0], python["reaction_sum"][1], 0.0]
+    )
+    reaction_diff = _assert_contact_close(
+        reaction_rust,
+        expected_reaction,
+        CONTACT_REACTION_RTOL,
+        CONTACT_REACTION_ATOL,
+        f"contact {name} reaction_sum",
+    )
+    # Independent equilibrium: reaction_sum + f_total = 0.
+    f_total = np.array(
+        [
+            python["f_ext"].reshape(reference.n_nodes, 2)[:, 0].sum(),
+            python["f_ext"].reshape(reference.n_nodes, 2)[:, 1].sum(),
+        ]
+    )
+    _assert_contact_close(
+        python["reaction_sum"] + f_total,
+        np.zeros(2),
+        CONTACT_REACTION_RTOL,
+        CONTACT_REACTION_ATOL,
+        f"contact {name} Python reaction equilibrium",
+    )
+    if float(report["equilibrium_rel_error"]) > CONTACT_EQUILIBRIUM_ATOL:
+        raise AssertionError(
+            f"contact {name}: equilibrium_rel_error={report['equilibrium_rel_error']:.3e} "
+            f"exceeds {CONTACT_EQUILIBRIUM_ATOL:.3e}"
+        )
+
+    load_steps = report.get("load_steps")
+    contact_steps = contact_summary.get("load_steps")
+    if not isinstance(load_steps, list) or not isinstance(contact_steps, list):
+        raise AssertionError(f"contact {name}: report missing load step arrays")
+    if len(load_steps) != len(contact_steps) or not load_steps:
+        raise AssertionError(
+            f"contact {name}: contact load steps must align non-empty with load_steps"
+        )
+    step_penetration_diff = 0.0
+    for step, contact_step in zip(load_steps, contact_steps):
+        factor = float(step["load_factor"])
+        if factor <= 0.0:
+            raise AssertionError(f"contact {name}: non-positive load factor {factor}")
+        if int(contact_step["n_active_contacts"]) != python["n_active_contacts"]:
+            raise AssertionError(
+                f"contact {name}: step active count mismatch at lambda={factor}: "
+                f"Rust={contact_step['n_active_contacts']} Python={python['n_active_contacts']}"
+            )
+        expected_penetration = float(python["max_penetration"]) * factor
+        step_diff = _assert_contact_close(
+            contact_step["max_penetration"],
+            expected_penetration,
+            CONTACT_LOAD_STEP_RTOL,
+            CONTACT_LOAD_STEP_ATOL,
+            f"contact {name} step penetration at lambda={factor}",
+        )
+        step_penetration_diff = max(step_penetration_diff, step_diff)
+    if exported.get("contact") != contact_summary:
+        raise AssertionError(f"contact {name}: JSON contact summary != CLI report")
+    if int(contact_summary["n_active_contacts"]) == 0:
+        raise AssertionError(f"contact {name}: expected active contact points")
+
+    print(
+        f"[CONTACT-{name.upper()}] k_n={k_n:.6g} "
+        f"active={contact_summary['n_active_contacts']} "
+        f"max_pen={contact_summary['max_penetration']:.6e} "
+        f"u_diff={u_diff:.3e} pressure_diff={pressure_diff:.3e} "
+        f"pen_diff={penetration_diff:.3e} reaction_diff={reaction_diff:.3e} "
+        f"step_pen_diff={step_penetration_diff:.3e}"
+    )
+
+
+def run_contact_oracles(binary: Path, workdir: Path) -> None:
+    # Explicit penalty compression patch with prescribed top displacement.
+    run_contact_cli_oracle_case(
+        binary,
+        workdir,
+        name="explicit",
+        penalty_stiffness=CONTACT_EXPLICIT_PENALTY,
+        delta=CONTACT_PRESCRIBED_DELTA,
+    )
+    # Automatic penalty formula k_n = 10 * E_ref / h_ref with E_ref=E, h_ref=1.
+    run_contact_cli_oracle_case(
+        binary,
+        workdir,
+        name="auto",
+        penalty_stiffness=None,
+        delta=CONTACT_PRESCRIBED_DELTA,
+    )
+    # Nodal-force compression patch giving non-zero reaction_sum.
+    run_contact_cli_oracle_case(
+        binary,
+        workdir,
+        name="force",
+        penalty_stiffness=CONTACT_EXPLICIT_PENALTY,
+        delta=0.0,
+        nodal_forces_2d=[
+            (6, 1, CONTACT_NODAL_FORCE_Y),
+            (7, 1, CONTACT_NODAL_FORCE_Y),
+        ],
+    )
+
+
 def main() -> int:
     self_check_unit_square()
     subprocess.run(["cargo", "build", "--release"], cwd=ROOT, check=True)
@@ -3768,10 +4436,12 @@ def main() -> int:
         run_shell_bending_patch_oracle(binary, workdir)
         run_shell_plate_pressure_oracle(binary, workdir)
         run_shell_cantilever_nodal_force_oracle(binary, workdir)
+        run_contact_oracles(binary, workdir)
     print(
         "PASS: Python cross-oracle matches rust-fem within explicit tolerances "
         "(linear Q4/Tri3, J2 cyclic/uniform, Neo-Hookean uniaxial, "
-        "phase-field material/notch/compression, shell patch/plate/cantilever)."
+        "phase-field material/notch/compression, shell patch/plate/cantilever, "
+        "contact explicit/auto/force)."
     )
     return 0
 
