@@ -27,6 +27,10 @@ pub enum ValidationCode {
     MaterialModelKindUnsupported,
     NonlinearConfigInvalid,
     NonlinearConfigNotApplicable,
+    FractureConfigInvalid,
+    FractureNotApplicable,
+    FracturePlaneStressUnsupported,
+    FractureInitialCrackGroupInvalid,
     MeshInvalidDimension,
     MeshNoDomainCells,
     MeshInvalidConnectivity,
@@ -63,6 +67,10 @@ impl ValidationCode {
             Self::MaterialModelKindUnsupported => "MATERIAL_MODEL_KIND_UNSUPPORTED",
             Self::NonlinearConfigInvalid => "NONLINEAR_CONFIG_INVALID",
             Self::NonlinearConfigNotApplicable => "NONLINEAR_CONFIG_NOT_APPLICABLE",
+            Self::FractureConfigInvalid => "FRACTURE_CONFIG_INVALID",
+            Self::FractureNotApplicable => "FRACTURE_NOT_APPLICABLE",
+            Self::FracturePlaneStressUnsupported => "FRACTURE_PLANE_STRESS_UNSUPPORTED",
+            Self::FractureInitialCrackGroupInvalid => "FRACTURE_INITIAL_CRACK_GROUP_INVALID",
             Self::MeshInvalidDimension => "MESH_INVALID_DIMENSION",
             Self::MeshNoDomainCells => "MESH_NO_DOMAIN_CELLS",
             Self::MeshInvalidConnectivity => "MESH_INVALID_CONNECTIVITY",
@@ -293,7 +301,7 @@ fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>
     let Some(nl) = cfg.nonlinear else {
         return;
     };
-    if cfg.material.model.is_linear_elastic() {
+    if cfg.material.model.is_linear_elastic() && cfg.fracture.is_none() {
         issues.push(issue(
             ValidationCode::NonlinearConfigNotApplicable,
             "nonlinear configuration block is not applicable to LinearElastic material".to_string(),
@@ -306,6 +314,162 @@ fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>
             ValidationCode::NonlinearConfigInvalid,
             violation.message,
             ValidationTarget::ConfigField(format!("nonlinear.{}", violation.field)),
+            None,
+        ));
+    }
+}
+
+fn resolve_fracture_group_nodes(mesh: &Mesh, name: &str) -> Result<BTreeSet<usize>, String> {
+    if name.trim().is_empty() {
+        return Err("group name must not be empty".to_string());
+    }
+    let mut node_set = BTreeSet::new();
+    let named: Vec<&PhysicalGroup> = mesh
+        .physical_groups
+        .iter()
+        .filter(|group| group.name.as_deref() == Some(name))
+        .collect();
+    if !named.is_empty() {
+        let mut named = named;
+        named.sort_by_key(|group| {
+            (
+                group.dimension != mesh.dim - 1,
+                std::cmp::Reverse(group.dimension),
+                group.tag,
+            )
+        });
+        let group = named[0];
+        if group.dimension >= mesh.dim {
+            return Err(format!(
+                "group '{name}' has dimension {} (must be < mesh.dim {})",
+                group.dimension, mesh.dim
+            ));
+        }
+        cell_group_nodes(mesh, group.dimension, group.tag, &mut node_set);
+    } else if let Ok(tag) = name.trim().parse::<i32>() {
+        cell_group_nodes(mesh, mesh.dim - 1, tag, &mut node_set);
+        if node_set.is_empty() {
+            cell_group_nodes(mesh, 0, tag, &mut node_set);
+        }
+        if node_set.is_empty() {
+            return Err(format!(
+                "numeric group tag {tag} has no boundary or point cells"
+            ));
+        }
+    } else {
+        return Err(format!("group '{name}' was not found"));
+    }
+
+    if let Some(&bad_node) = node_set.iter().find(|&&node| node >= mesh.nodes.len()) {
+        return Err(format!(
+            "group '{name}' references node {bad_node} out of bounds (n_nodes = {})",
+            mesh.nodes.len()
+        ));
+    }
+    if node_set.is_empty() {
+        return Err(format!("group '{name}' has no cells/nodes"));
+    }
+    Ok(node_set)
+}
+
+fn validate_fracture(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    dim_valid: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(fracture) = &cfg.fracture else {
+        return;
+    };
+
+    if !cfg.material.model.is_linear_elastic() {
+        issues.push(issue(
+            ValidationCode::FractureNotApplicable,
+            format!(
+                "fracture configuration is not applicable to {:?} material; only LinearElastic supports PhaseFieldAT2",
+                cfg.material.model
+            ),
+            ValidationTarget::ConfigField("fracture".into()),
+            None,
+        ));
+    }
+    if cfg.material.kind == ElasticityKind::PlaneStress {
+        issues.push(issue(
+            ValidationCode::FracturePlaneStressUnsupported,
+            "fracture configuration does not support PlaneStress; use PlaneStrain or ThreeDimensional"
+                .to_string(),
+            ValidationTarget::ConfigField("material.kind".into()),
+            None,
+        ));
+    }
+    if !fracture.model.is_supported() {
+        issues.push(issue(
+            ValidationCode::FractureConfigInvalid,
+            format!(
+                "fracture.model must be \"PhaseFieldAT2\", got {:?}",
+                fracture.model
+            ),
+            ValidationTarget::ConfigField("fracture.model".into()),
+            None,
+        ));
+    }
+    if !fracture.critical_energy_release_rate.is_finite()
+        || fracture.critical_energy_release_rate <= 0.0
+    {
+        issues.push(issue(
+            ValidationCode::FractureConfigInvalid,
+            format!(
+                "fracture.critical_energy_release_rate must be finite and positive, got {}",
+                fracture.critical_energy_release_rate
+            ),
+            ValidationTarget::ConfigField("fracture.critical_energy_release_rate".into()),
+            None,
+        ));
+    }
+    if !fracture.length_scale.is_finite() || fracture.length_scale <= 0.0 {
+        issues.push(issue(
+            ValidationCode::FractureConfigInvalid,
+            format!(
+                "fracture.length_scale must be finite and positive, got {}",
+                fracture.length_scale
+            ),
+            ValidationTarget::ConfigField("fracture.length_scale".into()),
+            None,
+        ));
+    }
+    if !fracture.residual_stiffness.is_finite()
+        || fracture.residual_stiffness <= 0.0
+        || fracture.residual_stiffness >= 1.0
+    {
+        issues.push(issue(
+            ValidationCode::FractureConfigInvalid,
+            format!(
+                "fracture.residual_stiffness must satisfy 0 < k < 1, got {}",
+                fracture.residual_stiffness
+            ),
+            ValidationTarget::ConfigField("fracture.residual_stiffness".into()),
+            None,
+        ));
+    }
+    if !fracture.damage_tolerance.is_finite() || fracture.damage_tolerance <= 0.0 {
+        issues.push(issue(
+            ValidationCode::FractureConfigInvalid,
+            format!(
+                "fracture.damage_tolerance must be finite and positive, got {}",
+                fracture.damage_tolerance
+            ),
+            ValidationTarget::ConfigField("fracture.damage_tolerance".into()),
+            None,
+        ));
+    }
+    if dim_valid
+        && let Some(name) = &fracture.initial_crack_group
+        && let Err(reason) = resolve_fracture_group_nodes(mesh, name)
+    {
+        issues.push(issue(
+            ValidationCode::FractureInitialCrackGroupInvalid,
+            format!("fracture.initial_crack_group '{name}' is invalid: {reason}"),
+            ValidationTarget::ConfigField("fracture.initial_crack_group".into()),
             None,
         ));
     }
@@ -990,6 +1154,7 @@ pub fn validate(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> {
 
     validate_material(mesh.dim, cfg, &mut issues);
     validate_nonlinear_config(cfg, &mut issues);
+    validate_fracture(mesh, cfg, dim_valid, &mut issues);
     if dim_valid {
         validate_domain_cells(mesh, &domain_cells, &mut issues);
         issues.extend(validate_bc_loads(mesh, cfg));

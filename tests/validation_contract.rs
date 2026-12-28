@@ -24,6 +24,7 @@ fn case_2d(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> Cas
         output_vtu: None,
         output_json: None,
         nonlinear: None,
+        fracture: None,
     }
 }
 
@@ -1037,4 +1038,258 @@ fn material_and_nonlinear_issues_are_collected_without_fail_fast() {
         assert!(has_code(&issues, code), "missing {code}: {issues:#?}");
     }
     assert!(issues.len() >= 6, "expected collected issues: {issues:#?}");
+}
+
+fn valid_fracture_config() -> rust_fem::io::FractureConfig {
+    rust_fem::io::FractureConfig {
+        model: rust_fem::io::FractureModel::PhaseFieldAT2,
+        critical_energy_release_rate: 2.7,
+        length_scale: 0.015,
+        residual_stiffness: 1.0e-8,
+        initial_crack_group: None,
+        damage_tolerance: 1.0e-6,
+    }
+}
+
+#[test]
+fn fracture_config_validates_cleanly_for_linear_elastic_with_optional_nonlinear() {
+    use rust_fem::io::NonlinearConfig;
+
+    let mesh_2d = structured_quad(2, 2, 1.0, 1.0, false);
+    let mut cfg_2d = valid_2d_case();
+    cfg_2d.material.kind = ElasticityKind::PlaneStrain;
+    cfg_2d.fracture = Some(valid_fracture_config());
+    assert_eq!(validate(&mesh_2d, &cfg_2d), Vec::new());
+
+    cfg_2d.nonlinear = Some(NonlinearConfig::default());
+    assert_eq!(validate(&mesh_2d, &cfg_2d), Vec::new());
+
+    let mesh_3d = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, true);
+    let mut cfg_3d = valid_3d_case();
+    cfg_3d.fracture = Some(valid_fracture_config());
+    assert_eq!(validate(&mesh_3d, &cfg_3d), Vec::new());
+}
+
+#[test]
+fn fracture_config_rejects_non_linear_materials_and_plane_stress() {
+    use rust_fem::material::MaterialModel;
+
+    let mesh_2d = structured_quad(2, 2, 1.0, 1.0, false);
+    for model in [MaterialModel::J2Plasticity, MaterialModel::NeoHookean] {
+        let mut cfg = valid_2d_case();
+        cfg.material.model = model;
+        cfg.material.kind = ElasticityKind::PlaneStrain;
+        cfg.material.yield_stress = Some(250.0e6);
+        cfg.material.hardening_modulus = Some(1.0e9);
+        cfg.fracture = Some(valid_fracture_config());
+        let issues = validate(&mesh_2d, &cfg);
+        assert!(
+            has_code(&issues, ValidationCode::FractureNotApplicable),
+            "model {model:?}: {issues:#?}"
+        );
+        assert!(
+            !has_code(&issues, ValidationCode::FracturePlaneStressUnsupported),
+            "model {model:?}: {issues:#?}"
+        );
+    }
+
+    let mut cfg = valid_2d_case();
+    cfg.material.kind = ElasticityKind::PlaneStress;
+    cfg.fracture = Some(valid_fracture_config());
+    let issues = validate(&mesh_2d, &cfg);
+    assert!(
+        has_code(&issues, ValidationCode::FracturePlaneStressUnsupported),
+        "{issues:#?}"
+    );
+    assert!(
+        !has_code(&issues, ValidationCode::FractureNotApplicable),
+        "{issues:#?}"
+    );
+
+    // Non-linear material + PlaneStress reports both incompatibilities.
+    let mut cfg = valid_2d_case();
+    cfg.material.model = MaterialModel::J2Plasticity;
+    cfg.material.kind = ElasticityKind::PlaneStress;
+    cfg.material.yield_stress = Some(250.0e6);
+    cfg.material.hardening_modulus = Some(1.0e9);
+    cfg.fracture = Some(valid_fracture_config());
+    let issues = validate(&mesh_2d, &cfg);
+    assert!(
+        has_code(&issues, ValidationCode::FractureNotApplicable),
+        "{issues:#?}"
+    );
+    assert!(
+        has_code(&issues, ValidationCode::FracturePlaneStressUnsupported),
+        "{issues:#?}"
+    );
+}
+
+#[test]
+fn fracture_invalid_fields_and_models_are_collected() {
+    use rust_fem::io::FractureModel;
+
+    let mesh = structured_quad(2, 2, 1.0, 1.0, false);
+    let mut cfg = valid_2d_case();
+    cfg.material.kind = ElasticityKind::PlaneStrain;
+    cfg.fracture = Some(rust_fem::io::FractureConfig {
+        model: FractureModel::Unsupported,
+        critical_energy_release_rate: 0.0,
+        length_scale: -0.5,
+        residual_stiffness: 1.0,
+        initial_crack_group: None,
+        damage_tolerance: 0.0,
+    });
+    let issues = validate(&mesh, &cfg);
+    let invalid: Vec<_> = issues
+        .iter()
+        .filter(|issue| issue.code == ValidationCode::FractureConfigInvalid)
+        .collect();
+    assert!(
+        invalid.len() >= 5,
+        "expected one issue per invalid field: {issues:#?}"
+    );
+    for field in [
+        "fracture.model",
+        "fracture.critical_energy_release_rate",
+        "fracture.length_scale",
+        "fracture.residual_stiffness",
+        "fracture.damage_tolerance",
+    ] {
+        assert!(
+            invalid.iter().any(|issue| matches!(
+                &issue.target,
+                ValidationTarget::ConfigField(path) if path == field
+            )),
+            "missing issue for {field}: {issues:#?}"
+        );
+    }
+    assert!(
+        issues
+            .iter()
+            .all(|issue| issue.severity == ValidationSeverity::Error)
+    );
+
+    for (gc, length_scale, residual_stiffness, damage_tolerance) in [
+        (f64::NAN, 0.015, 1.0e-8, 1.0e-6),
+        (f64::INFINITY, 0.015, 1.0e-8, 1.0e-6),
+        (2.7, f64::NAN, 1.0e-8, 1.0e-6),
+        (2.7, f64::INFINITY, 1.0e-8, 1.0e-6),
+        (2.7, 0.015, 0.0, 1.0e-6),
+        (2.7, 0.015, -1.0e-8, 1.0e-6),
+        (2.7, 0.015, 1.5, 1.0e-6),
+        (2.7, 0.015, f64::NAN, 1.0e-6),
+        (2.7, 0.015, 1.0e-8, -1.0e-6),
+        (2.7, 0.015, 1.0e-8, f64::NAN),
+        (2.7, 0.015, 1.0e-8, f64::INFINITY),
+    ] {
+        cfg.fracture = Some(rust_fem::io::FractureConfig {
+            model: FractureModel::PhaseFieldAT2,
+            critical_energy_release_rate: gc,
+            length_scale,
+            residual_stiffness,
+            initial_crack_group: None,
+            damage_tolerance,
+        });
+        let issues = validate(&mesh, &cfg);
+        assert!(
+            has_code(&issues, ValidationCode::FractureConfigInvalid),
+            "gc={gc}, l={length_scale}, k={residual_stiffness}, tol={damage_tolerance}: {issues:#?}"
+        );
+    }
+
+    // Boundary values inside the valid ranges pass cleanly.
+    cfg.fracture = Some(valid_fracture_config());
+    cfg.fracture.as_mut().unwrap().residual_stiffness = 0.5;
+    assert_eq!(validate(&mesh, &cfg), Vec::new());
+
+    // Missing required fracture fields parse and are reported by validate.
+    let missing_fields: CaseConfig = serde_json::from_str(
+        r#"{
+            "mesh_path": "unused.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStrain" },
+            "fracture": { "model": "PhaseFieldAT2" }
+        }"#,
+    )
+    .unwrap();
+    let issues = validate(&mesh, &missing_fields);
+    for field in [
+        "fracture.critical_energy_release_rate",
+        "fracture.length_scale",
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue.code == ValidationCode::FractureConfigInvalid
+                    && matches!(
+                        &issue.target,
+                        ValidationTarget::ConfigField(path) if path == field
+                    )
+            }),
+            "missing issue for {field}: {issues:#?}"
+        );
+    }
+}
+
+#[test]
+fn fracture_initial_crack_group_requires_existing_non_empty_group() {
+    let mesh = structured_quad(2, 2, 1.0, 1.0, false);
+    let mut cfg = valid_2d_case();
+    cfg.material.kind = ElasticityKind::PlaneStrain;
+
+    for valid_name in ["left", "4"] {
+        cfg.fracture = Some(valid_fracture_config());
+        cfg.fracture.as_mut().unwrap().initial_crack_group = Some(valid_name.into());
+        assert_eq!(validate(&mesh, &cfg), Vec::new(), "group {valid_name}");
+    }
+
+    let mut mesh_with_empty_group = mesh.clone();
+    mesh_with_empty_group.physical_groups.push(PhysicalGroup {
+        dimension: 0,
+        tag: 99,
+        name: Some("empty".into()),
+    });
+    let invalid_names = ["", "   ", "missing", "domain", "99", "empty"];
+    for name in invalid_names {
+        cfg.fracture = Some(valid_fracture_config());
+        cfg.fracture.as_mut().unwrap().initial_crack_group = Some(name.into());
+        let issues = validate(&mesh_with_empty_group, &cfg);
+        assert!(
+            has_code(&issues, ValidationCode::FractureInitialCrackGroupInvalid),
+            "group {name:?}: {issues:#?}"
+        );
+        assert!(
+            issues.iter().any(|issue| matches!(
+                &issue.target,
+                ValidationTarget::ConfigField(path) if path == "fracture.initial_crack_group"
+            )),
+            "group {name:?}: {issues:#?}"
+        );
+    }
+}
+
+#[test]
+fn fracture_initial_crack_group_in_3d_accepts_boundary_face_and_rejects_out_of_bounds() {
+    let mesh = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+    let mut cfg = valid_3d_case();
+    cfg.fracture = Some(valid_fracture_config());
+    cfg.fracture.as_mut().unwrap().initial_crack_group = Some("front".into());
+    assert_eq!(validate(&mesh, &cfg), Vec::new());
+
+    let mut broken = mesh.clone();
+    broken.cells.push(Cell {
+        id: 999,
+        cell_type: CellType::Line2,
+        nodes: vec![0, 100],
+        physical_tag: Some(77),
+    });
+    broken.physical_groups.push(PhysicalGroup {
+        dimension: 1,
+        tag: 77,
+        name: Some("broken".into()),
+    });
+    cfg.fracture.as_mut().unwrap().initial_crack_group = Some("broken".into());
+    let issues = validate(&broken, &cfg);
+    assert!(
+        has_code(&issues, ValidationCode::FractureInitialCrackGroupInvalid),
+        "{issues:#?}"
+    );
 }

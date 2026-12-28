@@ -1,7 +1,7 @@
 use approx::{assert_abs_diff_eq, assert_relative_eq};
 use rust_fem::material::{
     ElasticityKind::{PlaneStrain, PlaneStress, ThreeDimensional},
-    J2Plasticity, J2State, NeoHookean, von_mises_stress,
+    J2Plasticity, J2State, NeoHookean, PhaseFieldAT2, PhaseFieldState, von_mises_stress,
 };
 
 const E: f64 = 210_000.0;
@@ -595,4 +595,304 @@ fn neo_hookean_rejects_non_finite_and_non_positive_det_f_without_abs() {
     let just_above = [[1e-4, 0.0, 0.0], [0.0, 1e-4, 0.0], [0.0, 0.0, 2e-4]];
     assert!(mat_det(just_above) > 1e-14);
     assert!(material.evaluate(&just_above).is_ok());
+}
+
+const PF_E: f64 = 210_000.0;
+const PF_NU: f64 = 0.3;
+const PF_GC: f64 = 2.7;
+const PF_LENGTH: f64 = 0.015;
+const PF_RESIDUAL: f64 = 1.0e-8;
+
+fn phase_field_material(kind: rust_fem::material::ElasticityKind) -> PhaseFieldAT2 {
+    PhaseFieldAT2::new(PF_E, PF_NU, kind, PF_GC, PF_LENGTH, PF_RESIDUAL).unwrap()
+}
+
+fn phase_field_lame() -> (f64, f64) {
+    let mu = PF_E / (2.0 * (1.0 + PF_NU));
+    let kappa = PF_E / (3.0 * (1.0 - 2.0 * PF_NU));
+    (mu, kappa)
+}
+
+#[test]
+fn phase_field_rejects_invalid_parameters_and_plane_stress() {
+    assert!(PhaseFieldAT2::new(PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, PF_RESIDUAL).is_ok());
+    assert!(
+        PhaseFieldAT2::new(PF_E, PF_NU, ThreeDimensional, PF_GC, PF_LENGTH, PF_RESIDUAL).is_ok()
+    );
+
+    for (e, nu, kind, gc, length_scale, residual) in [
+        (0.0, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, PF_RESIDUAL),
+        (-1.0, PF_NU, ThreeDimensional, PF_GC, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, 0.5, ThreeDimensional, PF_GC, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, -1.0, PlaneStrain, PF_GC, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, f64::NAN, PlaneStrain, PF_GC, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStress, PF_GC, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, 0.0, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, -1.0, PF_LENGTH, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, f64::NAN, PF_LENGTH, PF_RESIDUAL),
+        (
+            PF_E,
+            PF_NU,
+            PlaneStrain,
+            f64::INFINITY,
+            PF_LENGTH,
+            PF_RESIDUAL,
+        ),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, 0.0, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, -0.1, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, f64::NAN, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, f64::INFINITY, PF_RESIDUAL),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, 0.0),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, -1.0e-8),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, 1.0),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, 1.5),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, f64::NAN),
+        (PF_E, PF_NU, PlaneStrain, PF_GC, PF_LENGTH, f64::INFINITY),
+    ] {
+        assert!(
+            PhaseFieldAT2::new(e, nu, kind, gc, length_scale, residual).is_err(),
+            "expected rejection for E={e}, nu={nu}, kind={kind:?}, Gc={gc}, l={length_scale}, k={residual}"
+        );
+    }
+}
+
+#[test]
+fn phase_field_degradation_function_derivative_and_residual_stiffness() {
+    let material = phase_field_material(ThreeDimensional);
+
+    assert_relative_eq!(
+        material.degradation(0.0),
+        1.0 + PF_RESIDUAL,
+        max_relative = 1e-12
+    );
+    assert_relative_eq!(
+        material.degradation(0.25),
+        0.75 * 0.75 + PF_RESIDUAL,
+        max_relative = 1e-12
+    );
+    assert_relative_eq!(
+        material.degradation(1.0),
+        PF_RESIDUAL,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+    assert_relative_eq!(material.degradation_derivative(0.0), -2.0, epsilon = 1e-15);
+    assert_relative_eq!(
+        material.degradation_derivative(0.25),
+        -1.5,
+        max_relative = 1e-12
+    );
+    assert_abs_diff_eq!(material.degradation_derivative(1.0), 0.0, epsilon = 1e-15);
+}
+
+#[test]
+fn phase_field_volumetric_deviatoric_split_and_stress() {
+    let material = phase_field_material(ThreeDimensional);
+    let state = PhaseFieldState::default();
+    let (mu, kappa) = phase_field_lame();
+
+    // Hydrostatic tension: all elastic energy is tensile and degraded.
+    let damage: f64 = 0.4;
+    let g = (1.0 - damage).powi(2) + PF_RESIDUAL;
+    let eps = 1.0e-3;
+    let strain_tension = [eps, eps, eps, 0.0, 0.0, 0.0];
+    let tension = material.update(&strain_tension, damage, &state).unwrap();
+    let trace = 3.0 * eps;
+    let expected_psi_plus = 0.5 * kappa * trace * trace;
+    assert_relative_eq!(tension.psi_plus, expected_psi_plus, max_relative = 1e-12);
+    assert_abs_diff_eq!(tension.psi_minus, 0.0, epsilon = 1e-12);
+    assert_relative_eq!(tension.degradation, g, max_relative = 1e-12);
+    let expected_sigma = g * kappa * trace;
+    for (i, &s) in tension.stress.iter().enumerate() {
+        if i < 3 {
+            assert_relative_eq!(s, expected_sigma, max_relative = 1e-12);
+        } else {
+            assert_abs_diff_eq!(s, 0.0, epsilon = 1e-12);
+        }
+    }
+    assert_relative_eq!(
+        tension.state.history,
+        expected_psi_plus,
+        max_relative = 1e-12
+    );
+
+    // Hydrostatic compression: all energy is compressive and never degraded.
+    let compression_damage = 0.9;
+    let strain_compression = [-eps, -eps, -eps, 0.0, 0.0, 0.0];
+    let compression = material
+        .update(&strain_compression, compression_damage, &state)
+        .unwrap();
+    let negative_trace = -3.0 * eps;
+    let expected_psi_minus = 0.5 * kappa * negative_trace * negative_trace;
+    assert_abs_diff_eq!(compression.psi_plus, 0.0, epsilon = 1e-12);
+    assert_relative_eq!(
+        compression.psi_minus,
+        expected_psi_minus,
+        max_relative = 1e-12
+    );
+    let expected_compression_sigma = kappa * negative_trace;
+    for &s in &compression.stress[..3] {
+        assert_relative_eq!(s, expected_compression_sigma, max_relative = 1e-12);
+    }
+    for &s in &compression.stress[3..] {
+        assert_abs_diff_eq!(s, 0.0, epsilon = 1e-12);
+    }
+    assert_abs_diff_eq!(compression.state.history, 0.0, epsilon = 1e-12);
+
+    // Pure shear: deviatoric energy is tensile and degraded; shear stress is g*mu*gamma.
+    let gamma = 0.01;
+    let shear_damage: f64 = 0.5;
+    let shear_g = (1.0 - shear_damage).powi(2) + PF_RESIDUAL;
+    let strain_shear = [0.0, 0.0, 0.0, gamma, 0.0, 0.0];
+    let shear = material
+        .update(&strain_shear, shear_damage, &state)
+        .unwrap();
+    let expected_shear_psi_plus = 0.5 * mu * gamma * gamma;
+    let expected_shear_stress = shear_g * mu * gamma;
+    assert_relative_eq!(
+        shear.psi_plus,
+        expected_shear_psi_plus,
+        max_relative = 1e-12
+    );
+    assert_abs_diff_eq!(shear.psi_minus, 0.0, epsilon = 1e-12);
+    for &s in &shear.stress[..3] {
+        assert_abs_diff_eq!(s, 0.0, epsilon = 1e-12);
+    }
+    assert_abs_diff_eq!(shear.stress[4], 0.0, epsilon = 1e-12);
+    assert_abs_diff_eq!(shear.stress[5], 0.0, epsilon = 1e-12);
+    assert_relative_eq!(shear.stress[3], expected_shear_stress, max_relative = 1e-12);
+}
+
+#[test]
+fn phase_field_history_is_irreversible_under_unloading_and_compression() {
+    let material = phase_field_material(ThreeDimensional);
+    let damage = 0.0;
+
+    let loaded = material
+        .update(
+            &[0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
+            damage,
+            &PhaseFieldState::default(),
+        )
+        .unwrap();
+    let first_history = loaded.state.history;
+    assert!(first_history > 0.0);
+    assert_relative_eq!(loaded.state.history, loaded.psi_plus, max_relative = 1e-12);
+
+    let unloaded = material
+        .update(&[0.0005, 0.0, 0.0, 0.0, 0.0, 0.0], damage, &loaded.state)
+        .unwrap();
+    assert!(unloaded.psi_plus < first_history);
+    assert_relative_eq!(unloaded.state.history, first_history, max_relative = 1e-12);
+
+    let compressed = material
+        .update(
+            &[-0.002, -0.002, -0.002, 0.0, 0.0, 0.0],
+            damage,
+            &unloaded.state,
+        )
+        .unwrap();
+    assert_abs_diff_eq!(compressed.psi_plus, 0.0, epsilon = 1e-12);
+    assert_relative_eq!(
+        compressed.state.history,
+        first_history,
+        max_relative = 1e-12
+    );
+
+    let reloaded = material
+        .update(&[0.002, 0.0, 0.0, 0.0, 0.0, 0.0], damage, &compressed.state)
+        .unwrap();
+    assert!(reloaded.psi_plus > first_history);
+    assert_relative_eq!(
+        reloaded.state.history,
+        reloaded.psi_plus,
+        max_relative = 1e-12
+    );
+}
+
+#[test]
+fn phase_field_damage_stays_in_bounds_and_rejects_malformed_inputs() {
+    let material = phase_field_material(ThreeDimensional);
+    let state = PhaseFieldState::default();
+    let strain = [0.001, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+    assert!(material.update(&strain, 0.0, &state).is_ok());
+    assert!(material.update(&strain, 1.0, &state).is_ok());
+    for damage in [
+        -1.0e-9,
+        1.0 + 1.0e-9,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert!(
+            material.update(&strain, damage, &state).is_err(),
+            "damage {damage} must be rejected"
+        );
+    }
+
+    for index in 0..6 {
+        let mut bad = strain;
+        bad[index] = f64::NAN;
+        assert!(material.update(&bad, 0.2, &state).is_err());
+        bad[index] = f64::INFINITY;
+        assert!(material.update(&bad, 0.2, &state).is_err());
+    }
+    assert!(material.update(&[0.0; 3], 0.2, &state).is_err());
+
+    let negative_history = PhaseFieldState { history: -1.0 };
+    assert!(material.update(&strain, 0.2, &negative_history).is_err());
+    let nan_history = PhaseFieldState { history: f64::NAN };
+    assert!(material.update(&strain, 0.2, &nan_history).is_err());
+    let inf_history = PhaseFieldState {
+        history: f64::INFINITY,
+    };
+    assert!(material.update(&strain, 0.2, &inf_history).is_err());
+
+    // Fully damaged material keeps residual stiffness instead of becoming singular.
+    let (mu, _) = phase_field_lame();
+    let gamma = 0.01;
+    let residual = material
+        .update(
+            &[0.0, 0.0, 0.0, gamma, 0.0, 0.0],
+            1.0,
+            &PhaseFieldState::default(),
+        )
+        .unwrap();
+    assert_relative_eq!(
+        residual.stress[3],
+        PF_RESIDUAL * mu * gamma,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+}
+
+#[test]
+fn phase_field_plane_strain_matches_constrained_3d_state() {
+    let plane_strain = phase_field_material(PlaneStrain);
+    let full_3d = phase_field_material(ThreeDimensional);
+    let state = PhaseFieldState::default();
+    let damage = 0.35;
+
+    let strain_2d = [0.003, -0.001, 0.004];
+    let strain_3d = [0.003, -0.001, 0.0, 0.004, 0.0, 0.0];
+    let r2 = plane_strain.update(&strain_2d, damage, &state).unwrap();
+    let r3 = full_3d.update(&strain_3d, damage, &state).unwrap();
+
+    assert_eq!(r2.stress.len(), 3);
+    assert_eq!(r2.stress_3d.len(), 6);
+    assert_abs_diff_eq!(r2.stress[0], r3.stress[0], epsilon = 1e-9);
+    assert_abs_diff_eq!(r2.stress[1], r3.stress[1], epsilon = 1e-9);
+    assert_abs_diff_eq!(r2.stress[2], r3.stress[3], epsilon = 1e-9);
+    for i in 0..6 {
+        assert_abs_diff_eq!(r2.stress_3d[i], r3.stress_3d[i], epsilon = 1e-9);
+    }
+    assert_relative_eq!(r2.psi_plus, r3.psi_plus, max_relative = 1e-10);
+    assert_relative_eq!(r2.psi_minus, r3.psi_minus, max_relative = 1e-10);
+    assert_relative_eq!(r2.state.history, r3.state.history, max_relative = 1e-10);
+    assert_relative_eq!(r2.degradation, r3.degradation, max_relative = 1e-12);
+    assert!(
+        r2.stress_3d[2].abs() > 1.0,
+        "plane strain must retain sigma_zz"
+    );
 }

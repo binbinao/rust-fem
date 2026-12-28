@@ -782,6 +782,7 @@ $EndElements
             output_vtu: None,
             output_json: None,
             nonlinear: None,
+            fracture: None,
         };
         let (res, report) = LinearStaticAnalysis::run(&mesh, &cfg).unwrap();
         assert!(

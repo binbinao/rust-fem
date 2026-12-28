@@ -1708,6 +1708,7 @@ impl AppState {
                 output_vtu: None,
                 output_json: None,
                 nonlinear: None,
+                fracture: None,
             },
             mesh: None,
             metrics: None,
