@@ -1,3 +1,5 @@
+mod common;
+
 use approx::{assert_abs_diff_eq, assert_relative_eq};
 use nalgebra::DMatrix;
 
@@ -131,9 +133,8 @@ fn assert_phase_field_result_shape(result: &PhaseFieldAnalysisResult, mesh: &Mes
     assert_eq!(result.report.n_nodes, mesh.nodes.len());
     assert_eq!(result.report.n_elements, mesh.domain_cells().len());
     assert_eq!(result.report.n_total_dof, mesh.nodes.len() * mesh.dim);
-    assert_eq!(result.n_cutbacks, 0);
     let total_staggers: usize = result.load_steps.iter().map(|step| step.staggers).sum();
-    assert_eq!(result.n_staggers, total_staggers);
+    assert!(result.n_staggers >= total_staggers);
     for step in &result.load_steps {
         assert!(step.staggers >= 1);
         assert!(step.load_factor > 0.0 && step.load_factor <= 1.0 + 1e-12);
@@ -559,12 +560,13 @@ fn staggered_solve_fails_when_max_iterations_is_exceeded() {
         } => {
             assert_relative_eq!(load_factor, 0.25, epsilon = 1e-12);
             assert_eq!(iterations, 1);
-            assert_eq!(cutbacks, 0);
+            assert_eq!(cutbacks, 1);
             assert!(relative_residual.is_finite() && relative_residual >= 0.0);
             assert!(
                 reason.contains("max_iterations") || reason.contains("staggered"),
                 "reason: {reason}"
             );
+            assert!(reason.contains("min_increment"), "reason: {reason}");
         }
         other => panic!("expected NonlinearSolveFailed, got {other:?}"),
     }
@@ -614,6 +616,321 @@ fn max_steps_guard_reports_structured_failure() {
             assert!(iterations >= 1);
             assert_eq!(cutbacks, 0);
             assert!(relative_residual.is_finite());
+            assert!(reason.contains("max_steps"), "reason: {reason}");
+        }
+        other => panic!("expected NonlinearSolveFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn adaptive_load_stepping_grows_increment_capped_at_max_and_reaches_one() {
+    let mesh = structured_quad(2, 2, 2.0, 1.0, false);
+    let strain = [0.002, -0.0005, 0.0];
+    let mut cfg = phase_field_cfg(
+        ElasticityKind::PlaneStrain,
+        fracture_config(GC, LENGTH_SCALE, None),
+        NonlinearConfig {
+            initial_increment: 0.1,
+            min_increment: 1.0e-4,
+            max_increment: 0.25,
+            max_iterations: 25,
+            max_steps: 1000,
+            ..NonlinearConfig::default()
+        },
+    );
+    cfg.dirichlet = uniform_strain_dirichlet(&mesh, strain);
+
+    let result = PhaseFieldStaticAnalysis::solve(&mesh, &cfg).expect("adaptive solve failed");
+    assert_phase_field_result_shape(&result, &mesh);
+    assert_eq!(result.n_cutbacks, 0);
+
+    let factors: Vec<f64> = result.load_steps.iter().map(|s| s.load_factor).collect();
+    let expected = [0.1, 0.3, 0.55, 0.8, 1.0];
+    assert_eq!(factors.len(), expected.len(), "factors = {factors:?}");
+    for (got, want) in factors.iter().zip(expected) {
+        assert_abs_diff_eq!(*got, want, epsilon = 1e-12);
+    }
+    assert_abs_diff_eq!(*factors.last().unwrap(), 1.0, epsilon = 1e-12);
+    for pair in factors.windows(2) {
+        assert!(
+            pair[1] - pair[0] <= 0.25 + 1e-12,
+            "load increment exceeded max_increment: {pair:?}"
+        );
+    }
+    let total_staggers: usize = result.load_steps.iter().map(|step| step.staggers).sum();
+    assert_eq!(result.n_staggers, total_staggers);
+}
+
+#[test]
+fn cutback_restores_damage_and_history_and_matches_cutback_free_reference() {
+    // A 4x4 cracked uniform-strain patch needs more staggers for a coarse step
+    // than for the halved step. The rollback path must follow the same
+    // load-factor path as a cutback-free reference started at the retry step.
+    let mesh = structured_quad(4, 4, 1.0, 1.0, false);
+    let strain = [0.002, -0.0005, 0.0];
+    let dirichlet = uniform_strain_dirichlet(&mesh, strain);
+    let adaptive_cfg = {
+        let mut cfg = phase_field_cfg(
+            ElasticityKind::PlaneStrain,
+            fracture_config(GC, LENGTH_SCALE, Some("left")),
+            NonlinearConfig {
+                initial_increment: 1.0,
+                min_increment: 1.0e-4,
+                max_increment: 1.0,
+                max_iterations: 3,
+                max_steps: 1000,
+                ..NonlinearConfig::default()
+            },
+        );
+        cfg.dirichlet = dirichlet.clone();
+        cfg
+    };
+    let reference_cfg = {
+        let mut cfg = phase_field_cfg(
+            ElasticityKind::PlaneStrain,
+            fracture_config(GC, LENGTH_SCALE, Some("left")),
+            NonlinearConfig {
+                initial_increment: 0.25,
+                min_increment: 1.0e-4,
+                max_increment: 0.25,
+                max_iterations: 3,
+                max_steps: 1000,
+                ..NonlinearConfig::default()
+            },
+        );
+        cfg.dirichlet = dirichlet;
+        cfg
+    };
+
+    let adaptive =
+        PhaseFieldStaticAnalysis::solve(&mesh, &adaptive_cfg).expect("adaptive solve failed");
+    assert_phase_field_result_shape(&adaptive, &mesh);
+    let reference =
+        PhaseFieldStaticAnalysis::solve(&mesh, &reference_cfg).expect("reference solve failed");
+    assert_phase_field_result_shape(&reference, &mesh);
+
+    let factors: Vec<f64> = adaptive
+        .load_steps
+        .iter()
+        .map(|step| step.load_factor)
+        .collect();
+    assert_eq!(factors.len(), 4, "factors = {factors:?}");
+    for (got, want) in factors.iter().zip([0.25, 0.5, 0.75, 1.0]) {
+        assert_abs_diff_eq!(*got, want, epsilon = 1e-12);
+    }
+    assert_eq!(adaptive.n_cutbacks, 2);
+    assert_eq!(reference.n_cutbacks, 0);
+    let successful_staggers: usize = adaptive.load_steps.iter().map(|step| step.staggers).sum();
+    assert_eq!(
+        adaptive.n_staggers,
+        successful_staggers + 3 * adaptive.n_cutbacks
+    );
+    let reference_staggers: usize = reference.load_steps.iter().map(|step| step.staggers).sum();
+    assert_eq!(reference.n_staggers, reference_staggers);
+
+    for (got, want) in adaptive.u_full.iter().zip(&reference.u_full) {
+        assert_relative_eq!(got, want, max_relative = 1e-12, epsilon = 1e-14);
+    }
+    for (got, want) in adaptive.nodal_damage.iter().zip(&reference.nodal_damage) {
+        assert_relative_eq!(got, want, max_relative = 1e-12, epsilon = 1e-14);
+    }
+    for (got, want) in adaptive
+        .nodal_von_mises
+        .iter()
+        .zip(&reference.nodal_von_mises)
+    {
+        assert_relative_eq!(got, want, max_relative = 1e-10, epsilon = 1e-10);
+    }
+    for (got, want) in adaptive
+        .reaction_forces
+        .iter()
+        .zip(&reference.reaction_forces)
+    {
+        assert_relative_eq!(got, want, max_relative = 1e-10, epsilon = 1e-10);
+    }
+    let max_damage = adaptive
+        .nodal_damage
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max);
+    assert_relative_eq!(
+        adaptive.load_steps.last().unwrap().max_damage,
+        max_damage,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        adaptive.cli_report().max_damage,
+        max_damage,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+}
+
+#[test]
+fn min_increment_failure_after_multiple_cutbacks_writes_no_partial_output() {
+    let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+    let dir = common::temp_dir("phase-field-min-increment");
+    let mut cfg = phase_field_cfg(
+        ElasticityKind::PlaneStrain,
+        fracture_config(GC, LENGTH_SCALE, None),
+        NonlinearConfig {
+            initial_increment: 0.25,
+            min_increment: 1.0e-4,
+            max_increment: 0.25,
+            max_iterations: 1,
+            max_steps: 1000,
+            ..NonlinearConfig::default()
+        },
+    );
+    cfg.dirichlet = vec![
+        DirichletSpec {
+            group: Some("left".into()),
+            node: None,
+            components: vec![0],
+            value: None,
+        },
+        DirichletSpec {
+            group: None,
+            node: Some(0),
+            components: vec![1],
+            value: None,
+        },
+    ];
+    cfg.surface_tractions = vec![SurfaceTractionSpec {
+        group: "right".into(),
+        traction: [100.0, 0.0, 0.0],
+    }];
+    cfg.output_vtu = Some(dir.join("must_not_exist.vtu"));
+    cfg.output_json = Some(dir.join("must_not_exist.json"));
+
+    match PhaseFieldStaticAnalysis::run(&mesh, &cfg).unwrap_err() {
+        FemError::NonlinearSolveFailed {
+            load_factor,
+            iterations,
+            cutbacks,
+            relative_residual,
+            reason,
+        } => {
+            assert_relative_eq!(load_factor, 0.25 / 2048.0, epsilon = 1e-15);
+            assert_eq!(iterations, 12);
+            assert_eq!(cutbacks, 12);
+            assert!(relative_residual.is_finite() && relative_residual >= 0.0);
+            assert!(reason.contains("min_increment"), "reason: {reason}");
+            assert!(
+                reason.contains("max_iterations") || reason.contains("staggered"),
+                "reason: {reason}"
+            );
+        }
+        other => panic!("expected NonlinearSolveFailed, got {other:?}"),
+    }
+    assert!(!cfg.output_vtu.as_ref().unwrap().exists());
+    assert!(!cfg.output_json.as_ref().unwrap().exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mechanical_sub_solve_failure_triggers_cutback_and_structured_error() {
+    let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+    let mut cfg = phase_field_cfg(
+        ElasticityKind::PlaneStrain,
+        fracture_config(GC, LENGTH_SCALE, None),
+        NonlinearConfig {
+            initial_increment: 0.5,
+            min_increment: 0.5,
+            max_increment: 0.5,
+            max_iterations: 25,
+            residual_tolerance: 1.0e-20,
+            ..NonlinearConfig::default()
+        },
+    );
+    cfg.dirichlet = vec![
+        DirichletSpec {
+            group: Some("left".into()),
+            node: None,
+            components: vec![0],
+            value: None,
+        },
+        DirichletSpec {
+            group: None,
+            node: Some(0),
+            components: vec![1],
+            value: None,
+        },
+    ];
+    cfg.surface_tractions = vec![SurfaceTractionSpec {
+        group: "right".into(),
+        traction: [100.0, 0.0, 0.0],
+    }];
+
+    match PhaseFieldStaticAnalysis::solve(&mesh, &cfg).unwrap_err() {
+        FemError::NonlinearSolveFailed {
+            load_factor,
+            iterations,
+            cutbacks,
+            relative_residual,
+            reason,
+        } => {
+            assert_relative_eq!(load_factor, 0.5, epsilon = 1e-12);
+            assert_eq!(iterations, 1);
+            assert_eq!(cutbacks, 1);
+            assert!(relative_residual.is_finite() && relative_residual >= 0.0);
+            assert!(
+                reason.contains("mechanical sub-solve failed"),
+                "reason: {reason}"
+            );
+            assert!(reason.contains("min_increment"), "reason: {reason}");
+        }
+        other => panic!("expected NonlinearSolveFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn max_steps_failure_counts_failed_cutback_attempts() {
+    let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+    let mut cfg = phase_field_cfg(
+        ElasticityKind::PlaneStrain,
+        fracture_config(GC, LENGTH_SCALE, None),
+        NonlinearConfig {
+            initial_increment: 0.5,
+            min_increment: 0.01,
+            max_increment: 0.5,
+            max_iterations: 1,
+            max_steps: 2,
+            ..NonlinearConfig::default()
+        },
+    );
+    cfg.dirichlet = vec![
+        DirichletSpec {
+            group: Some("left".into()),
+            node: None,
+            components: vec![0],
+            value: None,
+        },
+        DirichletSpec {
+            group: None,
+            node: Some(0),
+            components: vec![1],
+            value: None,
+        },
+    ];
+    cfg.surface_tractions = vec![SurfaceTractionSpec {
+        group: "right".into(),
+        traction: [100.0, 0.0, 0.0],
+    }];
+
+    match PhaseFieldStaticAnalysis::solve(&mesh, &cfg).unwrap_err() {
+        FemError::NonlinearSolveFailed {
+            load_factor,
+            iterations,
+            cutbacks,
+            relative_residual,
+            reason,
+        } => {
+            assert_relative_eq!(load_factor, 0.125, epsilon = 1e-12);
+            assert_eq!(iterations, 2);
+            assert_eq!(cutbacks, 2);
+            assert!(relative_residual.is_finite() && relative_residual >= 0.0);
             assert!(reason.contains("max_steps"), "reason: {reason}");
         }
         other => panic!("expected NonlinearSolveFailed, got {other:?}"),

@@ -8,7 +8,10 @@
 //! damage, an irreversible history-field update `H = max(H_old, psi+)`, and a
 //! linear phase-field solve at fixed displacement and history until the
 //! mechanical residual, displacement increment and damage change satisfy their
-//! tolerances.
+//! tolerances. Converged load steps grow the increment up to
+//! `nonlinear.max_increment`; failed attempts roll back to the last converged
+//! displacement, damage and history state and retry with a halved increment
+//! bounded by `nonlinear.min_increment`.
 
 use std::collections::BTreeMap;
 
@@ -732,10 +735,13 @@ impl<'a> Workspace<'a> {
         let mut history = vec![0.0_f64; self.n_gp];
         let mut load_steps: Vec<PhaseFieldLoadStepSummary> = Vec::new();
         let mut n_staggers = 0usize;
+        let mut n_cutbacks = 0usize;
         let mut lambda = 0.0_f64;
-        let increment = nl.initial_increment.min(1.0);
+        let mut increment = nl.initial_increment.min(1.0);
         let max_steps = nl.max_steps as usize;
+        let max_iterations = nl.max_iterations as usize;
         let mut attempts = 0usize;
+        let mut step_had_cutback = false;
         let mut last_relative_residual = 0.0_f64;
 
         loop {
@@ -750,7 +756,7 @@ impl<'a> Workspace<'a> {
                 return Err(FemError::NonlinearSolveFailed {
                     load_factor: target,
                     iterations: n_staggers,
-                    cutbacks: 0,
+                    cutbacks: n_cutbacks,
                     relative_residual: last_relative_residual,
                     reason: format!(
                         "maximum number of load steps (max_steps = {}) reached before load factor {target:.6}",
@@ -762,26 +768,41 @@ impl<'a> Workspace<'a> {
 
             match self.solve_load_step(&u_full, &damage, &history, target, &nl) {
                 Ok(outcome) => {
-                    n_staggers += outcome.summary.staggers;
+                    let staggers = outcome.summary.staggers;
+                    n_staggers += staggers;
                     last_relative_residual = outcome.summary.relative_residual;
                     u_full = outcome.u_full;
                     damage = outcome.damage;
                     history = outcome.history;
                     lambda = target;
                     load_steps.push(outcome.summary);
+                    if !step_had_cutback && staggers <= max_iterations / 2 {
+                        increment = (increment * 2.0).min(nl.max_increment);
+                    }
+                    step_had_cutback = false;
                 }
                 Err(failure) => {
                     n_staggers += failure.staggers;
-                    return Err(FemError::NonlinearSolveFailed {
-                        load_factor: target,
-                        iterations: n_staggers,
-                        cutbacks: 0,
-                        relative_residual: failure.relative_residual,
-                        reason: format!(
-                            "load step failed at load factor {target:.6}: {}",
-                            failure.reason
-                        ),
-                    });
+                    last_relative_residual = failure.relative_residual;
+                    // The failed attempt only mutated locals inside
+                    // `solve_load_step`, so `u_full`, `damage` and `history`
+                    // still hold the last converged state.
+                    n_cutbacks += 1;
+                    step_had_cutback = true;
+                    let reduced_increment = increment * 0.5;
+                    if reduced_increment < nl.min_increment {
+                        return Err(FemError::NonlinearSolveFailed {
+                            load_factor: target,
+                            iterations: n_staggers,
+                            cutbacks: n_cutbacks,
+                            relative_residual: failure.relative_residual,
+                            reason: format!(
+                                "load step failed at load factor {target:.6}: {}; increment reduced to {reduced_increment:.3e}, below min_increment {:.3e}",
+                                failure.reason, nl.min_increment
+                            ),
+                        });
+                    }
+                    increment = reduced_increment;
                 }
             }
         }
@@ -841,7 +862,7 @@ impl<'a> Workspace<'a> {
             return Err(FemError::NonlinearSolveFailed {
                 load_factor: 1.0,
                 iterations: n_staggers,
-                cutbacks: 0,
+                cutbacks: n_cutbacks,
                 relative_residual: last_relative_residual,
                 reason: format!(
                     "global force equilibrium relative error {equilibrium_rel_error:.3e} exceeds residual tolerance {:.3e}",
@@ -870,7 +891,7 @@ impl<'a> Workspace<'a> {
             nodal_damage: damage,
             load_steps,
             n_staggers,
-            n_cutbacks: 0,
+            n_cutbacks,
         })
     }
 
