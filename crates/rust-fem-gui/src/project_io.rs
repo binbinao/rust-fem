@@ -7,7 +7,13 @@ use rust_fem::io::CaseConfig;
 use rust_fem::material::MaterialModel;
 use rust_fem::mesh::{Mesh, read_gmsh_22};
 
-fn unsupported_material_message(config: &CaseConfig, path: &Path) -> Option<String> {
+fn unsupported_config_message(config: &CaseConfig, path: &Path) -> Option<String> {
+    if config.fracture.is_some() {
+        return Some(format!(
+            "failed to open Analysis Case '{}': fracture configuration (Phase-Field Fracture) is not supported by the desktop GUI — Phase-Field Fracture only supports the rust-fem CLI; use the rust-fem CLI to run this Analysis Case",
+            path.display()
+        ));
+    }
     let model = config.material.model;
     if model.is_linear_elastic() {
         return None;
@@ -27,22 +33,23 @@ fn unsupported_material_message(config: &CaseConfig, path: &Path) -> Option<Stri
 pub fn load_config(path: &Path) -> Result<CaseConfig, String> {
     let config = CaseConfig::from_file(path)
         .map_err(|error| format!("failed to open Analysis Case '{}': {error}", path.display()))?;
-    if let Some(message) = unsupported_material_message(&config, path) {
+    if let Some(message) = unsupported_config_message(&config, path) {
         return Err(message);
     }
     Ok(config)
 }
 
-/// Check whether an Analysis Case uses a material model the desktop GUI cannot
-/// edit or solve, without touching any GUI or project state.
+/// Check whether an Analysis Case uses features the desktop GUI cannot edit or
+/// solve (nonlinear materials or Phase-Field Fracture), without touching any
+/// GUI or project state.
 ///
 /// Unreadable or malformed files are ignored here so the normal open path owns
 /// their diagnostics.
-pub(crate) fn reject_unsupported_material(path: &Path) -> Result<(), String> {
+pub(crate) fn reject_unsupported_config(path: &Path) -> Result<(), String> {
     let Ok(config) = CaseConfig::from_file(path) else {
         return Ok(());
     };
-    match unsupported_material_message(&config, path) {
+    match unsupported_config_message(&config, path) {
         Some(message) => Err(message),
         None => Ok(()),
     }
