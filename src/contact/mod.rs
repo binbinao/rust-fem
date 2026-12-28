@@ -1,4 +1,5 @@
-//! Small-strain frictionless penalty contact configuration helpers.
+//! Small-strain frictionless penalty contact helpers, reference surface
+//! extraction, deterministic AABB broad phase, and NTS projection/gap.
 //!
 //! Phase 4C uses explicit master/slave boundary **Contact Pair** groups and a
 //! normal penalty stiffness that is either configured explicitly per pair or
@@ -8,11 +9,30 @@
 //! $$k_n = 10 \frac{E_{\text{ref}}}{h_{\text{ref}}}, \qquad
 //! E_{\text{ref}} = \frac{2 E_m E_s}{E_m + E_s}.$$
 //!
-//! The helpers here are pure and shared by validation and the contact solver
-//! so the automatic formula has a single implementation.
+//! The penalty helpers are pure and shared by validation and the contact solver
+//! so the automatic formula has a single implementation. Reference geometry is
+//! fixed in the reference configuration (small sliding): master facets and
+//! outward normals come from [`MeshTopology`], broad-phase candidates use
+//! deterministic reference AABBs, and the narrow phase projects candidate
+//! slave nodes onto closed master facets with a clamped closest-point
+//! convention.
 
 use crate::error::FemError;
 use crate::mesh::{Mesh, MeshTopology};
+
+mod broad_phase;
+mod geometry;
+mod nts;
+
+pub use broad_phase::{
+    Aabb, CONTACT_SEARCH_MARGIN_FACTOR, ContactCandidate, broad_phase_candidates,
+    broad_phase_candidates_with_margin_factor,
+};
+pub use geometry::{ContactPairGeometry, MasterFacet, extract_contact_pair_geometry};
+pub use nts::{
+    NtsProjection, PROJECTION_BOUNDARY_TOLERANCE, ProjectionLocation, narrow_phase_projections,
+    project_candidate,
+};
 
 /// Factor applied to $E_{\text{ref}} / h_{\text{ref}}$ for the automatic
 /// penalty stiffness.
