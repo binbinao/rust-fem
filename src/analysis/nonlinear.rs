@@ -158,12 +158,84 @@ struct LoadStepFailure {
     iterations: usize,
 }
 
+#[derive(Debug)]
 struct AcceptedTrial {
     u: Vec<f64>,
     trial_states: Vec<J2State>,
     relative_residual: f64,
     increment_norm: f64,
     converged: bool,
+}
+
+struct LineSearchTrial {
+    u: Vec<f64>,
+    trial_states: Vec<J2State>,
+    residual_norm: f64,
+}
+
+/// Backtracking line search over trial load-step states.
+///
+/// `trial_at` supplies the trial displacement, material trial states and free
+/// residual norm for a given step length `alpha`. Invalid or non-finite trials
+/// are rejected without touching the committed state.
+fn backtracking_line_search<F, G>(
+    residual_norm: f64,
+    delta_norm: f64,
+    denominator: f64,
+    residual_tolerance: f64,
+    displacement_tolerance: f64,
+    mut trial_at: F,
+    free_norm: G,
+) -> Result<AcceptedTrial, String>
+where
+    F: FnMut(f64) -> Result<LineSearchTrial, String>,
+    G: Fn(&[f64]) -> f64,
+{
+    let mut last_reason = "line search could not find an acceptable step".to_string();
+    let mut alpha = 1.0_f64;
+    for _ in 0..=MAX_BACKTRACKS {
+        match trial_at(alpha) {
+            Ok(trial) => {
+                if trial.u.iter().any(|value| !value.is_finite()) {
+                    last_reason = format!("trial displacement is non-finite at alpha={alpha:.3e}");
+                } else if !trial.residual_norm.is_finite() || trial.residual_norm < 0.0 {
+                    last_reason = format!("trial residual is non-finite at alpha={alpha:.3e}");
+                } else {
+                    let trial_relative_residual = trial.residual_norm / denominator;
+                    if !trial_relative_residual.is_finite() {
+                        last_reason =
+                            format!("trial relative residual is non-finite at alpha={alpha:.3e}");
+                    } else {
+                        let increment_norm = alpha * delta_norm;
+                        let u_norm = free_norm(&trial.u);
+                        let displacement_ratio = increment_norm / u_norm.max(1e-30);
+                        let converged = trial_relative_residual <= residual_tolerance
+                            && displacement_ratio <= displacement_tolerance;
+                        let armijo =
+                            trial.residual_norm <= (1.0 - ARMIJO_SLOPE * alpha) * residual_norm;
+                        if converged || armijo {
+                            return Ok(AcceptedTrial {
+                                u: trial.u,
+                                trial_states: trial.trial_states,
+                                relative_residual: trial_relative_residual,
+                                increment_norm,
+                                converged,
+                            });
+                        }
+                        last_reason = format!(
+                            "residual did not decrease sufficiently at alpha={alpha:.3e} (||R||={:.3e}, previous={residual_norm:.3e})",
+                            trial.residual_norm
+                        );
+                    }
+                }
+            }
+            Err(reason) => {
+                last_reason = format!("trial state rejected at alpha={alpha:.3e}: {reason}");
+            }
+        }
+        alpha *= 0.5;
+    }
+    Err(last_reason)
 }
 
 fn l2_norm(values: &[f64]) -> f64 {
@@ -186,6 +258,28 @@ fn validate_solver_config(nl: &NonlinearConfig) -> Result<(), FemError> {
     if !nl.initial_increment.is_finite() || nl.initial_increment <= 0.0 {
         return Err(FemError::Config(format!(
             "nonlinear.initial_increment must be finite and positive, got {}",
+            nl.initial_increment
+        )));
+    }
+    if !nl.min_increment.is_finite() || nl.min_increment <= 0.0 {
+        return Err(FemError::Config(format!(
+            "nonlinear.min_increment must be finite and positive, got {}",
+            nl.min_increment
+        )));
+    }
+    if !nl.max_increment.is_finite()
+        || nl.max_increment <= 0.0
+        || nl.max_increment > 1.0
+        || nl.min_increment > nl.max_increment
+    {
+        return Err(FemError::Config(format!(
+            "nonlinear.max_increment must satisfy 0 < min_increment <= max_increment <= 1, got {}",
+            nl.max_increment
+        )));
+    }
+    if nl.initial_increment < nl.min_increment || nl.initial_increment > nl.max_increment {
+        return Err(FemError::Config(format!(
+            "nonlinear.initial_increment must lie in [min_increment, max_increment], got {}",
             nl.initial_increment
         )));
     }
@@ -545,14 +639,17 @@ impl<'a> Workspace<'a> {
         validate_solver_config(&nl)?;
 
         let mut lambda = 0.0_f64;
-        let increment = nl.initial_increment;
+        let mut increment = nl.initial_increment.min(1.0);
         let mut u_full = vec![0.0_f64; self.dof_map.n_total];
         let mut committed = vec![J2State::default(); self.n_gp];
         let mut load_steps = Vec::new();
         let mut n_newton_iterations = 0usize;
-        let n_cutbacks = 0usize;
+        let mut n_cutbacks = 0usize;
         let mut attempts = 0usize;
+        let mut step_had_cutback = false;
         let mut last_relative_residual = 0.0_f64;
+        let max_steps = nl.max_steps as usize;
+        let max_iterations = nl.max_iterations as usize;
 
         loop {
             if lambda >= 1.0 - 1e-12 {
@@ -562,7 +659,7 @@ impl<'a> Workspace<'a> {
             if 1.0 - target <= 1e-12 {
                 target = 1.0;
             }
-            if attempts >= nl.max_steps as usize {
+            if attempts >= max_steps {
                 return Err(FemError::NonlinearSolveFailed {
                     load_factor: target,
                     iterations: n_newton_iterations,
@@ -582,18 +679,35 @@ impl<'a> Workspace<'a> {
                     last_relative_residual = outcome.summary.relative_residual;
                     u_full = outcome.u_full;
                     committed = outcome.trial_states;
-                    load_steps.push(outcome.summary);
                     lambda = target;
+                    load_steps.push(outcome.summary);
+                    if !step_had_cutback && outcome.iterations <= max_iterations / 2 {
+                        increment = (increment * 2.0).min(nl.max_increment);
+                    }
+                    step_had_cutback = false;
                 }
                 Err(failure) => {
                     n_newton_iterations += failure.iterations;
-                    return Err(FemError::NonlinearSolveFailed {
-                        load_factor: target,
-                        iterations: n_newton_iterations,
-                        cutbacks: n_cutbacks,
-                        relative_residual: failure.relative_residual,
-                        reason: failure.reason,
-                    });
+                    last_relative_residual = failure.relative_residual;
+                    // The failed attempt never mutated `u_full` or `committed`, so
+                    // the previous converged displacement and J2 Gauss-point state
+                    // remain intact when we reduce the increment and retry.
+                    n_cutbacks += 1;
+                    step_had_cutback = true;
+                    let reduced_increment = increment * 0.5;
+                    if reduced_increment < nl.min_increment {
+                        return Err(FemError::NonlinearSolveFailed {
+                            load_factor: target,
+                            iterations: n_newton_iterations,
+                            cutbacks: n_cutbacks,
+                            relative_residual: failure.relative_residual,
+                            reason: format!(
+                                "load step failed at load factor {target:.6}: {}; increment reduced to {reduced_increment:.3e}, below min_increment {:.3e}",
+                                failure.reason, nl.min_increment
+                            ),
+                        });
+                    }
+                    increment = reduced_increment;
                 }
             }
         }
@@ -755,58 +869,34 @@ impl<'a> Workspace<'a> {
             }
             let delta_norm = l2_norm(&delta_free);
 
-            let mut alpha = 1.0_f64;
-            let mut accepted: Option<AcceptedTrial> = None;
-            let mut last_line_search_reason =
-                "line search could not find an acceptable step".to_string();
-            for _ in 0..=MAX_BACKTRACKS {
-                u_trial.copy_from_slice(&u);
-                self.add_free_increment(&mut u_trial, &delta_free, alpha);
-                match self.evaluate(&u_trial, committed, false, false) {
-                    Ok(trial_eval) => {
-                        let trial_residual = self.free_residual(&trial_eval.f_int, lambda);
-                        let trial_residual_norm = l2_norm(&trial_residual);
-                        if !trial_residual_norm.is_finite() {
-                            last_line_search_reason =
-                                format!("trial residual is non-finite at alpha={alpha:.3e}");
-                        } else {
-                            let trial_relative_residual = trial_residual_norm / denominator;
-                            let increment_norm = alpha * delta_norm;
-                            let u_norm = self.free_norm(&u_trial);
-                            let displacement_ratio = increment_norm / u_norm.max(1e-30);
-                            let converged = trial_relative_residual <= nl.residual_tolerance
-                                && displacement_ratio <= nl.displacement_tolerance;
-                            let armijo =
-                                trial_residual_norm <= (1.0 - ARMIJO_SLOPE * alpha) * residual_norm;
-                            if converged || armijo {
-                                accepted = Some(AcceptedTrial {
-                                    u: u_trial.clone(),
-                                    trial_states: trial_eval.trial_states,
-                                    relative_residual: trial_relative_residual,
-                                    increment_norm,
-                                    converged,
-                                });
-                                break;
-                            }
-                            last_line_search_reason = format!(
-                                "residual did not decrease sufficiently at alpha={alpha:.3e} (||R||={trial_residual_norm:.3e}, previous={residual_norm:.3e})"
-                            );
+            let trial = backtracking_line_search(
+                residual_norm,
+                delta_norm,
+                denominator,
+                nl.residual_tolerance,
+                nl.displacement_tolerance,
+                |alpha| {
+                    u_trial.copy_from_slice(&u);
+                    self.add_free_increment(&mut u_trial, &delta_free, alpha);
+                    match self.evaluate(&u_trial, committed, false, false) {
+                        Ok(trial_eval) => {
+                            let trial_residual = self.free_residual(&trial_eval.f_int, lambda);
+                            Ok(LineSearchTrial {
+                                u: u_trial.clone(),
+                                trial_states: trial_eval.trial_states,
+                                residual_norm: l2_norm(&trial_residual),
+                            })
                         }
+                        Err(err) => Err(err.to_string()),
                     }
-                    Err(err) => {
-                        last_line_search_reason =
-                            format!("trial state rejected at alpha={alpha:.3e}: {err}");
-                    }
-                }
-                alpha *= 0.5;
-            }
-            let Some(trial) = accepted else {
-                return Err(LoadStepFailure {
-                    reason: format!("backtracking line search failed: {last_line_search_reason}"),
-                    relative_residual,
-                    iterations,
-                });
-            };
+                },
+                |trial_u| self.free_norm(trial_u),
+            )
+            .map_err(|reason| LoadStepFailure {
+                reason: format!("backtracking line search failed: {reason}"),
+                relative_residual,
+                iterations,
+            })?;
 
             u = trial.u;
             relative_residual = trial.relative_residual;
@@ -887,5 +977,95 @@ impl<'a> Workspace<'a> {
             .map(|(sum, &weight)| if weight > 0.0 { sum / weight } else { 0.0 })
             .collect();
         (nodal_von_mises, nodal_peeq)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_abs_diff_eq;
+
+    fn state_with_peeq(peeq: f64) -> J2State {
+        J2State {
+            plastic_strain: [0.0; 6],
+            equivalent_plastic_strain: peeq,
+        }
+    }
+
+    #[test]
+    fn line_search_rejects_invalid_trials_and_returns_only_accepted_state() {
+        let mut seen_alphas = Vec::new();
+        let accepted = backtracking_line_search(
+            10.0,
+            2.0,
+            10.0,
+            1.0e-8,
+            1.0e-8,
+            |alpha| {
+                seen_alphas.push(alpha);
+                if alpha == 1.0 {
+                    Err("corrupted trial state".to_string())
+                } else if alpha == 0.5 {
+                    Ok(LineSearchTrial {
+                        u: vec![f64::NAN],
+                        trial_states: vec![state_with_peeq(99.0)],
+                        residual_norm: 0.0,
+                    })
+                } else if alpha == 0.25 {
+                    Ok(LineSearchTrial {
+                        u: vec![1.0e12],
+                        trial_states: vec![state_with_peeq(0.25)],
+                        residual_norm: 0.0,
+                    })
+                } else {
+                    panic!("unexpected alpha {alpha}");
+                }
+            },
+            l2_norm,
+        )
+        .expect("valid trial must be accepted");
+
+        assert_eq!(seen_alphas.len(), 3);
+        assert_abs_diff_eq!(seen_alphas[0], 1.0, epsilon = 0.0);
+        assert_abs_diff_eq!(seen_alphas[1], 0.5, epsilon = 0.0);
+        assert_abs_diff_eq!(seen_alphas[2], 0.25, epsilon = 0.0);
+        assert_eq!(accepted.u, vec![1.0e12]);
+        assert_eq!(accepted.trial_states, vec![state_with_peeq(0.25)]);
+        assert!(accepted.converged);
+        assert_abs_diff_eq!(accepted.increment_norm, 0.5, epsilon = 1e-15);
+        assert_abs_diff_eq!(accepted.relative_residual, 0.0, epsilon = 0.0);
+    }
+
+    #[test]
+    fn line_search_fails_when_all_trials_are_rejected() {
+        let err = backtracking_line_search(
+            10.0,
+            1.0,
+            10.0,
+            1.0e-8,
+            1.0e-8,
+            |_alpha| {
+                Ok(LineSearchTrial {
+                    u: vec![f64::INFINITY],
+                    trial_states: vec![state_with_peeq(1.0)],
+                    residual_norm: f64::NAN,
+                })
+            },
+            l2_norm,
+        )
+        .expect_err("non-finite trials must be rejected");
+        assert!(err.contains("non-finite"), "reason: {err}");
+
+        let err = backtracking_line_search(
+            10.0,
+            1.0,
+            10.0,
+            1.0e-8,
+            1.0e-8,
+            |_alpha| Err("invalid strain state".to_string()),
+            l2_norm,
+        )
+        .expect_err("errored trials must be rejected");
+        assert!(err.contains("trial state rejected"), "reason: {err}");
     }
 }
