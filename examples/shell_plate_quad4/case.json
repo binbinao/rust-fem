@@ -1,0 +1,22 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "youngs_modulus": 200000000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "Shell"
+  },
+  "shell": {
+    "thickness": 0.01,
+    "pressure": 10000.0
+  },
+  "dirichlet": [
+    { "group": "left", "components": [0, 1, 2, 3, 5], "value": 0.0 },
+    { "group": "right", "components": [0, 1, 2, 3, 5], "value": 0.0 },
+    { "group": "bottom", "components": [0, 1, 2, 4, 5], "value": 0.0 },
+    { "group": "top", "components": [0, 1, 2, 4, 5], "value": 0.0 }
+  ],
+  "nodal_forces": [],
+  "body_force": [0.0, 0.0, 0.0],
+  "output_vtu": "shell_plate_out.vtu",
+  "output_json": "shell_plate_out.json"
+}
