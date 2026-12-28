@@ -476,6 +476,7 @@ fn j2_newton_and_load_step_failures_are_structured() {
         j2_material(YIELD),
         Some(NonlinearConfig {
             initial_increment: 0.25,
+            min_increment: 0.25,
             max_iterations: 1,
             ..Default::default()
         }),
@@ -512,9 +513,10 @@ fn j2_newton_and_load_step_failures_are_structured() {
         } => {
             assert_relative_eq!(load_factor, 0.25, epsilon = 1e-12);
             assert_eq!(iterations, 1);
-            assert_eq!(cutbacks, 0);
+            assert_eq!(cutbacks, 1);
             assert!(relative_residual.is_finite() && relative_residual >= 0.0);
-            assert!(!reason.is_empty());
+            assert!(reason.contains("max_iterations"), "reason: {reason}");
+            assert!(reason.contains("min_increment"), "reason: {reason}");
         }
         other => panic!("expected NonlinearSolveFailed, got {other:?}"),
     }
@@ -546,6 +548,234 @@ fn j2_newton_and_load_step_failures_are_structured() {
                 reason.contains("max_steps"),
                 "reason should mention max_steps, got: {reason}"
             );
+        }
+        other => panic!("expected NonlinearSolveFailed, got {other:?}"),
+    }
+}
+
+fn tension_case(nonlinear: NonlinearConfig) -> CaseConfig {
+    let mut cfg = base_case(j2_material(YIELD), Some(nonlinear));
+    cfg.dirichlet = vec![DirichletSpec {
+        group: Some("left".into()),
+        node: None,
+        components: vec![0, 1],
+        value: None,
+    }];
+    cfg.surface_tractions = vec![SurfaceTractionSpec {
+        group: "right".into(),
+        traction: [300.0, 0.0, 0.0],
+    }];
+    cfg
+}
+
+#[test]
+fn adaptive_load_stepping_grows_increment_capped_at_max_and_clamps_target_to_one() {
+    let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+    let cfg = tension_case(NonlinearConfig {
+        initial_increment: 0.1,
+        min_increment: 1e-4,
+        max_increment: 0.25,
+        max_iterations: 25,
+        max_steps: 1000,
+        ..Default::default()
+    });
+
+    let result = NonlinearStaticAnalysis::solve(&mesh, &cfg).expect("adaptive solve failed");
+    assert_eq!(result.n_cutbacks, 0);
+    let factors: Vec<f64> = result.load_steps.iter().map(|s| s.load_factor).collect();
+    let expected = [0.1, 0.3, 0.55, 0.8, 1.0];
+    assert_eq!(factors.len(), expected.len(), "factors = {factors:?}");
+    for (got, want) in factors.iter().zip(expected) {
+        assert_abs_diff_eq!(*got, want, epsilon = 1e-12);
+    }
+    assert_eq!(*factors.last().unwrap(), 1.0);
+    let converged_iterations: usize = result.load_steps.iter().map(|s| s.iterations).sum();
+    assert_eq!(result.n_newton_iterations, converged_iterations);
+    assert!(result.load_steps.iter().all(|step| step.iterations >= 1));
+}
+
+#[test]
+fn cutback_restores_state_and_converges_to_reference_result() {
+    // Single-element uniaxial tension reproduces a uniform strain field, so the
+    // cutback path can be replayed independently through the J2 material point.
+    let mesh = structured_quad(1, 1, 2.0, 1.0, false);
+    let traction = 300.0;
+    let mut cfg = base_case(
+        j2_material(YIELD),
+        Some(NonlinearConfig {
+            initial_increment: 0.25,
+            min_increment: 1e-4,
+            max_increment: 0.25,
+            max_iterations: 5,
+            max_steps: 1000,
+            ..Default::default()
+        }),
+    );
+    cfg.dirichlet = vec![
+        DirichletSpec {
+            group: Some("left".into()),
+            node: None,
+            components: vec![0],
+            value: None,
+        },
+        DirichletSpec {
+            group: None,
+            node: Some(0),
+            components: vec![1],
+            value: None,
+        },
+    ];
+    cfg.surface_tractions = vec![SurfaceTractionSpec {
+        group: "right".into(),
+        traction: [traction, 0.0, 0.0],
+    }];
+
+    let result = NonlinearStaticAnalysis::solve(&mesh, &cfg).expect("cutback solve failed");
+
+    assert_eq!(result.n_cutbacks, 5);
+    let factors: Vec<f64> = result.load_steps.iter().map(|s| s.load_factor).collect();
+    let expected_prefix = [0.25, 0.5, 0.75, 0.875, 0.9375];
+    assert!(
+        factors.len() > expected_prefix.len(),
+        "factors = {factors:?}"
+    );
+    for (got, want) in factors.iter().zip(expected_prefix) {
+        assert_abs_diff_eq!(*got, want, epsilon = 1e-12);
+    }
+    assert_abs_diff_eq!(*factors.last().unwrap(), 1.0, epsilon = 1e-12);
+    let converged_iterations: usize = result.load_steps.iter().map(|s| s.iterations).sum();
+    // Every rolled-back attempt exhausted max_iterations = 5 before halving.
+    assert_eq!(
+        result.n_newton_iterations,
+        converged_iterations + 5 * result.n_cutbacks
+    );
+
+    // Independent material-point replay over the converged load-factor path.
+    let material = J2Plasticity::new(E, NU, ElasticityKind::PlaneStrain, YIELD, HARDENING).unwrap();
+    let mut state = J2State::default();
+    let mut strain = [0.0_f64; 3];
+    for &factor in &factors {
+        let target_stress = [traction * factor, 0.0];
+        for _ in 0..30 {
+            let point = material.update(&strain, &state).unwrap();
+            let residual = [
+                point.stress[0] - target_stress[0],
+                point.stress[1] - target_stress[1],
+            ];
+            if (residual[0] * residual[0] + residual[1] * residual[1]).sqrt() < 1e-12 {
+                break;
+            }
+            let a = point.tangent[(0, 0)];
+            let b = point.tangent[(0, 1)];
+            let c = point.tangent[(1, 0)];
+            let d = point.tangent[(1, 1)];
+            let det = a * d - b * c;
+            let dex = (-d * residual[0] + b * residual[1]) / det;
+            let dey = (c * residual[0] - a * residual[1]) / det;
+            strain[0] += dex;
+            strain[1] += dey;
+        }
+        state = material.update(&strain, &state).unwrap().state;
+    }
+    let final_point = material.update(&strain, &state).unwrap();
+    let expected_vm = von_mises_stress(
+        final_point.stress_3d[0],
+        final_point.stress_3d[1],
+        final_point.stress_3d[2],
+        final_point.stress_3d[3],
+        final_point.stress_3d[4],
+        final_point.stress_3d[5],
+    );
+    let expected_peeq = state.equivalent_plastic_strain;
+    assert!(expected_peeq > 0.0);
+
+    for (node, p) in mesh.nodes.iter().enumerate() {
+        assert_relative_eq!(
+            result.u_full[2 * node],
+            strain[0] * p[0],
+            max_relative = 1e-9,
+            epsilon = 1e-12
+        );
+        assert_relative_eq!(
+            result.u_full[2 * node + 1],
+            strain[1] * p[1],
+            max_relative = 1e-9,
+            epsilon = 1e-12
+        );
+    }
+    let peeq = result.nodal_equivalent_plastic_strain.as_ref().unwrap();
+    for &value in peeq {
+        assert_relative_eq!(value, expected_peeq, max_relative = 1e-9, epsilon = 1e-12);
+    }
+    for &vm in &result.nodal_von_mises {
+        assert_relative_eq!(vm, expected_vm, max_relative = 1e-9, epsilon = 1e-9);
+    }
+    assert!(result.report.relative_residual <= 1e-8);
+    assert!(result.report.equilibrium_rel_error <= 1e-8);
+}
+
+#[test]
+fn min_increment_failure_reports_counts_and_writes_no_partial_output() {
+    let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+    let dir = common::temp_dir("nonlinear-min-increment");
+    let mut cfg = tension_case(NonlinearConfig {
+        initial_increment: 0.25,
+        min_increment: 1e-4,
+        max_increment: 0.25,
+        max_iterations: 1,
+        max_steps: 1000,
+        ..Default::default()
+    });
+    cfg.output_vtu = Some(dir.join("cutback_fail.vtu"));
+    cfg.output_json = Some(dir.join("cutback_fail.json"));
+
+    match NonlinearStaticAnalysis::run(&mesh, &cfg).unwrap_err() {
+        FemError::NonlinearSolveFailed {
+            load_factor,
+            iterations,
+            cutbacks,
+            relative_residual,
+            reason,
+        } => {
+            assert_relative_eq!(load_factor, 0.25 / 2048.0, epsilon = 1e-15);
+            assert_eq!(iterations, 12);
+            assert_eq!(cutbacks, 12);
+            assert!(relative_residual.is_finite() && relative_residual >= 0.0);
+            assert!(reason.contains("min_increment"), "reason: {reason}");
+            assert!(reason.contains("max_iterations"), "reason: {reason}");
+        }
+        other => panic!("expected NonlinearSolveFailed, got {other:?}"),
+    }
+    assert!(!cfg.output_vtu.as_ref().unwrap().exists());
+    assert!(!cfg.output_json.as_ref().unwrap().exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn max_steps_failure_counts_failed_cutback_attempts() {
+    let mesh = structured_quad(2, 1, 2.0, 1.0, false);
+    let cfg = tension_case(NonlinearConfig {
+        initial_increment: 0.5,
+        min_increment: 0.01,
+        max_increment: 0.5,
+        max_iterations: 1,
+        max_steps: 2,
+        ..Default::default()
+    });
+
+    match NonlinearStaticAnalysis::solve(&mesh, &cfg).unwrap_err() {
+        FemError::NonlinearSolveFailed {
+            load_factor,
+            iterations,
+            cutbacks,
+            relative_residual,
+            reason,
+        } => {
+            assert_relative_eq!(load_factor, 0.125, epsilon = 1e-12);
+            assert_eq!(iterations, 2);
+            assert_eq!(cutbacks, 2);
+            assert!(relative_residual.is_finite() && relative_residual >= 0.0);
+            assert!(reason.contains("max_steps"), "reason: {reason}");
         }
         other => panic!("expected NonlinearSolveFailed, got {other:?}"),
     }
