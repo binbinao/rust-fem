@@ -91,9 +91,10 @@ pub fn write_shell_json_result(
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        None,
-        None,
-        Some(metadata),
+        JsonExportOptions {
+            shell: Some(metadata),
+            ..Default::default()
+        },
     )
 }
 
@@ -110,9 +111,10 @@ pub fn write_phase_field_json_result(
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        None,
-        Some(&result.nodal_damage),
-        None,
+        JsonExportOptions {
+            nodal_damage: Some(&result.nodal_damage),
+            ..Default::default()
+        },
     )
 }
 
@@ -126,9 +128,7 @@ pub fn write_json_result(path: &Path, result: &AnalysisResult) -> Result<(), Fem
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        None,
-        None,
-        None,
+        JsonExportOptions::default(),
     )
 }
 
@@ -145,9 +145,10 @@ pub fn write_nonlinear_json_result(
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        result.nodal_equivalent_plastic_strain.as_deref(),
-        None,
-        None,
+        JsonExportOptions {
+            nodal_equivalent_plastic_strain: result.nodal_equivalent_plastic_strain.as_deref(),
+            ..Default::default()
+        },
     )
 }
 
@@ -161,15 +162,19 @@ struct ShellJsonMetadata {
     pressure: f64,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy, Default)]
+struct JsonExportOptions<'a> {
+    nodal_equivalent_plastic_strain: Option<&'a [f64]>,
+    nodal_damage: Option<&'a [f64]>,
+    shell: Option<ShellJsonMetadata>,
+}
+
 fn write_json_export(
     path: &Path,
     u_full: &[f64],
     reaction_sum: [f64; 3],
     n_free_dof: usize,
-    nodal_equivalent_plastic_strain: Option<&[f64]>,
-    nodal_damage: Option<&[f64]>,
-    shell: Option<ShellJsonMetadata>,
+    options: JsonExportOptions<'_>,
 ) -> Result<(), FemError> {
     #[derive(Serialize)]
     struct JsonResultExport<'a> {
@@ -188,9 +193,9 @@ fn write_json_export(
         u_full,
         reaction_sum,
         n_free_dof,
-        nodal_equivalent_plastic_strain,
-        nodal_damage,
-        shell,
+        nodal_equivalent_plastic_strain: options.nodal_equivalent_plastic_strain,
+        nodal_damage: options.nodal_damage,
+        shell: options.shell,
     };
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;

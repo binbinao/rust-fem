@@ -48,7 +48,10 @@ pub struct AnalysisResult {
 
 /// Number of degrees of freedom per node for linear Quad4 MITC4 shell
 /// analyses: 3 global translations followed by 3 global rotations.
-pub const SHELL_DOF_PER_NODE: usize = 6;
+///
+/// Re-exported from the shell element kernel so the element formulation and
+/// analysis layer share one source of truth.
+pub use crate::element::shell_quad4::SHELL_DOF_PER_NODE;
 
 /// Result of a linear static Quad4 MITC4 flat-facet shell analysis.
 ///
