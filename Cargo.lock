@@ -3289,6 +3289,7 @@ dependencies = [
  "approx 0.7.2",
  "faer",
  "nalgebra",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror 2.0.24",

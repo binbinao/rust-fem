@@ -1,7 +1,8 @@
 use nalgebra::DMatrix;
 
 use super::{
-    ElementResponse, FiniteElement, GaussPointData, ke_from_b_and_j, validate_3d_compute_inputs,
+    ElementResponse, FiniteElement, GaussGeometry, GaussPointData, ke_from_b_and_j,
+    validate_3d_compute_inputs,
 };
 use crate::error::FemError;
 use crate::material::ConstitutiveModel;
@@ -32,6 +33,40 @@ fn dshape_natural(xi: f64, eta: f64, zeta: f64) -> [[f64; 3]; 8] {
     dshape
 }
 
+fn shape_natural(natural: &[f64]) -> Vec<f64> {
+    let xi = natural.first().copied().unwrap_or(0.0);
+    let eta = natural.get(1).copied().unwrap_or(0.0);
+    let zeta = natural.get(2).copied().unwrap_or(0.0);
+    NODE_SIGNS
+        .iter()
+        .map(|&(s_xi, s_eta, s_zeta)| {
+            0.125 * (1.0 + s_xi * xi) * (1.0 + s_eta * eta) * (1.0 + s_zeta * zeta)
+        })
+        .collect()
+}
+
+pub(crate) fn gauss_geometry(coords: &[[f64; 3]]) -> Result<Vec<GaussGeometry>, FemError> {
+    let g = 1.0 / 3.0_f64.sqrt();
+    let mut geometry = Vec::with_capacity(8);
+    for xi in [-g, g] {
+        for eta in [-g, g] {
+            for zeta in [-g, g] {
+                let (b, det_j) = super::b_matrix_3d(&dshape_natural(xi, eta, zeta), coords)?;
+                let local_coords = vec![xi, eta, zeta];
+                let shape = shape_natural(&local_coords);
+                geometry.push(GaussGeometry {
+                    local_coords,
+                    weight: 1.0,
+                    det_j,
+                    shape,
+                    b,
+                });
+            }
+        }
+    }
+    Ok(geometry)
+}
+
 impl FiniteElement for Hex8 {
     fn dim(&self) -> usize {
         3
@@ -48,24 +83,18 @@ impl FiniteElement for Hex8 {
     ) -> Result<ElementResponse, FemError> {
         validate_3d_compute_inputs(8, coords, material)?;
         let d_mat = material.tangent();
+        let geometry = gauss_geometry(coords)?;
         let mut ke = DMatrix::<f64>::zeros(24, 24);
-        let mut gauss = Vec::with_capacity(8);
-
-        let g = 1.0 / 3.0_f64.sqrt();
-        for xi in [-g, g] {
-            for eta in [-g, g] {
-                for zeta in [-g, g] {
-                    let (b, det_j) = super::b_matrix_3d(&dshape_natural(xi, eta, zeta), coords)?;
-                    ke += ke_from_b_and_j(&b, &d_mat, det_j, 1.0);
-                    gauss.push(GaussPointData {
-                        local_coords: vec![xi, eta, zeta],
-                        weight: 1.0,
-                        det_j,
-                        strain: vec![0.0; 6],
-                        stress: vec![0.0; 6],
-                    });
-                }
-            }
+        let mut gauss = Vec::with_capacity(geometry.len());
+        for gp in geometry {
+            ke += ke_from_b_and_j(&gp.b, &d_mat, gp.det_j, gp.weight);
+            gauss.push(GaussPointData {
+                local_coords: gp.local_coords,
+                weight: gp.weight,
+                det_j: gp.det_j,
+                strain: vec![0.0; material.strain_dim()],
+                stress: vec![0.0; material.strain_dim()],
+            });
         }
         Ok(ElementResponse { ke, gauss })
     }
@@ -87,15 +116,7 @@ impl FiniteElement for Hex8 {
     }
 
     fn shape_at(&self, natural: &[f64]) -> Vec<f64> {
-        let xi = natural.first().copied().unwrap_or(0.0);
-        let eta = natural.get(1).copied().unwrap_or(0.0);
-        let zeta = natural.get(2).copied().unwrap_or(0.0);
-        NODE_SIGNS
-            .iter()
-            .map(|&(s_xi, s_eta, s_zeta)| {
-                0.125 * (1.0 + s_xi * xi) * (1.0 + s_eta * eta) * (1.0 + s_zeta * zeta)
-            })
-            .collect()
+        shape_natural(natural)
     }
 }
 

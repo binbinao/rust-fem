@@ -141,6 +141,40 @@ pub fn element_for_cell(cell_type: CellType) -> Result<Box<dyn FiniteElement>, F
     }
 }
 
+/// Geometry-only Gauss-point precomputation produced from one element's
+/// natural quadrature rule and physical node coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GaussGeometry {
+    pub local_coords: Vec<f64>,
+    pub weight: f64,
+    pub det_j: f64,
+    pub shape: Vec<f64>,
+    pub b: DMatrix<f64>,
+}
+
+/// Build geometry-only Gauss-point data for a supported domain element.
+///
+/// This is the single source of quadrature points, weights, shape functions,
+/// `B` matrices and `det(J)` used by both element stiffness assembly and the
+/// shared [`crate::workspace::FemWorkspace`](crate::workspace::FemWorkspace)
+/// precomputation. Jacobian checks reject `det_j <= 1e-14` (never masked with
+/// `abs`).
+pub(crate) fn element_gauss_geometry(
+    cell_type: CellType,
+    coords: &[[f64; 3]],
+) -> Result<Vec<GaussGeometry>, FemError> {
+    match cell_type {
+        CellType::Tri3 => tri3::gauss_geometry(coords),
+        CellType::Quad4 => quad4::gauss_geometry(coords),
+        CellType::Tet4 => tet4::gauss_geometry(coords),
+        CellType::Hex8 => hex8::gauss_geometry(coords),
+        _ => Err(FemError::Mesh(format!(
+            "unsupported cell type {:?}",
+            cell_type
+        ))),
+    }
+}
+
 pub(crate) fn validate_u_and_material(
     n_nodes: usize,
     dim: usize,

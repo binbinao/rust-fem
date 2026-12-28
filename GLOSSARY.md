@@ -151,3 +151,55 @@ _Avoid_: 发布流程、CI
 **Gmsh Prerequisite（Gmsh 外部前提）**：
 用户本机已安装且可执行的 Gmsh CLI（>= 4.0），通过 `RUST_FEM_GMSH`、`PATH` 或 Homebrew 路径发现，不随 `.app` 捆绑。
 _Avoid_: Gmsh 依赖（指代库时）、Bundled Gmsh
+
+**Shell Element（壳单元）**：
+Phase 4 中的线性小变形 Reissner–Mindlin 平坦壳；第一版限定为 Quad4 MITC4、单层各向同性线弹性与每节点 3 平动 + 3 转动（6 DOF/node，含钻孔转动稳定化）；暂不包含 Tri3 壳、几何非线性、复合材料、壳-实体混合或壳接触。
+_Avoid_: Plate Element（纯板单元）、Solid-Shell、Cable Element
+
+**Contact Pair（接触对）**：
+由两个边界 **Physical Group** 指定的主/从接触面组；Phase 4 第一版仅支持显式接触对，不支持自接触或自动全局多体配对。
+_Avoid_: Contact Set、Body Pair
+
+**Penalty Contact（罚函数接触）**：
+Phase 4 中通过法向接触罚刚度约束不可穿透的摩擦less小变形接触；接触罚函数是接触正则化，不属于 Dirichlet 约束的 penalty 弹簧。
+_Avoid_: Penalty Dirichlet、Penalty BC
+
+**Node-to-Segment Contact（节点-线段/面接触）**：
+将接触从节点投影到主边界边（2D）或面片（3D）并计算法向间隙的接触离散；Phase 4 第一版采用摩擦less NTS，不使用 mortar 或 Lagrange 乘子。
+_Avoid_: Node-to-Node Contact、Mortar Contact
+
+**Mesh Topology（网格拓扑）**：
+从 **Mesh** 节点、单元和 **Physical Group** 派生的邻接与几何关系，包括节点↔单元、face/edge↔单元、外法线、面/边尺寸与重复节点查询；不修改原始 Mesh 数据。
+_Avoid_: Mesh Geometry（指原始坐标时）、Element Connectivity（仅单元节点列表）
+
+**Small Sliding（小滑动）**：
+Phase 4 接触的几何假设：主面投影、主面外法线与接触配对固定在参考构型，间隙按节点位移近似修正，不在变形后几何上重新搜索或重投影。
+_Avoid_: Finite Sliding、Large Sliding
+
+**Active-Set Contact（活跃集接触）**：
+Phase 4 摩擦less接触的求解方式：每次 Newton 迭代根据当前法向间隙刷新活跃接触节点，只对活跃节点施加法向罚反力与罚切线；分离后接触力归零且无拉力。
+_Avoid_: Penalty-Only Contact、Mortar Active Set
+
+**Flat Facet Shell（平坦面片壳）**：
+**Shell Element** 的几何假设：单个壳单元节点近似共面并拒绝超容差翘曲；相邻单元可形成折板或任意空间定向。
+_Avoid_: Warped Shell、Curved Shell
+
+**MITC4（四节点混合插值壳）**：
+四节点 Reissner–Mindlin **Shell Element** 的假定横向剪切插值，用于避免剪切锁定；Phase 4 第一版空间积分采用 2×2 Gauss，厚度方向 3 点 Gauss–Legendre，剪切修正系数 5/6。
+_Avoid_: Full-Integration Mindlin Shell、DKT Shell
+
+**Drilling Rotation（钻孔转动 / 法向自转）**：
+壳节点绕局部/全局法向的转动自由度；Phase 4 通过小幅稳定化刚度约束其奇异性，且不污染刚体模态与膜弯曲响应。
+_Avoid_: In-Plane Rotation（歧义）、Twist DOF
+
+**Shell Pressure（壳面压力）**：
+作用在 **Shell Element** 中面上的均匀法向载荷；正方向按壳单元节点右手定则定义的局部法线约定。
+_Avoid_: Surface Traction（指 3D 实体边界面力时）、Edge Pressure
+
+**Contact Pressure（接触压力）**：
+**Penalty Contact** 中活跃接触法向罚反力的标量度量；作为节点标量场输出用于诊断接触状态与穿透尺度。
+_Avoid_: Contact Stress Tensor、Traction
+
+**Penetration（穿透量）**：
+从节点沿参考主面法线方向的侵入间隙量；罚函数接触中非负穿透对应非零 **Contact Pressure**。
+_Avoid_: Overlap、Interference（除非明确指几何建模过盈）

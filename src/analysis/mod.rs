@@ -2,13 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::assembly::{NodalForce, SurfaceTraction, SystemResult, assemble_and_solve};
-use crate::element::{element_field_at, element_for_cell};
+use nalgebra::DVector;
+
+use crate::assembly::{
+    NodalForce, SurfaceTraction, SystemResult, assemble_and_solve_with_topology,
+};
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, DirichletSpec};
 use crate::io::{write_json_result, write_vtu_result};
-use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
-use crate::mesh::{CellType, Mesh};
+use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic, von_mises_stress};
+use crate::mesh::{CellType, Mesh, MeshTopology};
+use crate::workspace::FemWorkspace;
 
 mod nonlinear;
 mod phase_field;
@@ -161,81 +165,19 @@ pub fn build_dirichlet_dofs(
 }
 
 /// Compute integrated surface traction resultant `[Fx, Fy, Fz]` on boundary faces/edges.
-fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64; 3], FemError> {
+fn traction_resultant(
+    topology: &MeshTopology<'_>,
+    tractions: &[SurfaceTraction],
+) -> Result<[f64; 3], FemError> {
+    let mesh = topology.mesh();
     let mut f_tot = [0.0_f64; 3];
 
     for st in tractions {
         let tag = mesh.find_physical_tag(mesh.dim - 1, &st.physical_name_or_tag)?;
-        let bcells = mesh.boundary_cells(tag)?;
-        for cell in bcells {
-            match (mesh.dim, cell.cell_type) {
-                (2, CellType::Line2) => {
-                    let x0 = mesh.nodes[cell.nodes[0]];
-                    let x1 = mesh.nodes[cell.nodes[1]];
-                    let l = ((x1[0] - x0[0]).powi(2) + (x1[1] - x0[1]).powi(2)).sqrt();
-                    for (f, &t) in f_tot.iter_mut().zip(st.traction.iter()) {
-                        *f += t * l;
-                    }
-                }
-                (3, CellType::Tri3) | (3, CellType::Quad4) => {
-                    let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-                    let area = match cell.cell_type {
-                        CellType::Tri3 => {
-                            let u = [
-                                coords[1][0] - coords[0][0],
-                                coords[1][1] - coords[0][1],
-                                coords[1][2] - coords[0][2],
-                            ];
-                            let v = [
-                                coords[2][0] - coords[0][0],
-                                coords[2][1] - coords[0][1],
-                                coords[2][2] - coords[0][2],
-                            ];
-                            let cx = u[1] * v[2] - u[2] * v[1];
-                            let cy = u[2] * v[0] - u[0] * v[2];
-                            let cz = u[0] * v[1] - u[1] * v[0];
-                            0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
-                        }
-                        CellType::Quad4 => {
-                            let mut area = 0.0;
-                            let xi_g = 1.0 / 3.0_f64.sqrt();
-                            for (xi, eta) in
-                                [(-xi_g, -xi_g), (xi_g, -xi_g), (xi_g, xi_g), (-xi_g, xi_g)]
-                            {
-                                let dn = [
-                                    [-0.25 * (1.0 - eta), -0.25 * (1.0 - xi)],
-                                    [0.25 * (1.0 - eta), -0.25 * (1.0 + xi)],
-                                    [0.25 * (1.0 + eta), 0.25 * (1.0 + xi)],
-                                    [-0.25 * (1.0 + eta), 0.25 * (1.0 - xi)],
-                                ];
-                                let mut j_s = [[0.0_f64; 2]; 3];
-                                for a in 0..4 {
-                                    for i in 0..3 {
-                                        for j in 0..2 {
-                                            j_s[i][j] += dn[a][j] * coords[a][i];
-                                        }
-                                    }
-                                }
-                                let g00 = j_s[0][0] * j_s[0][0]
-                                    + j_s[1][0] * j_s[1][0]
-                                    + j_s[2][0] * j_s[2][0];
-                                let g01 = j_s[0][0] * j_s[0][1]
-                                    + j_s[1][0] * j_s[1][1]
-                                    + j_s[2][0] * j_s[2][1];
-                                let g11 = j_s[0][1] * j_s[0][1]
-                                    + j_s[1][1] * j_s[1][1]
-                                    + j_s[2][1] * j_s[2][1];
-                                area += (g00 * g11 - g01 * g01).max(0.0).sqrt();
-                            }
-                            area
-                        }
-                        _ => unreachable!(),
-                    };
-                    for (f, &t) in f_tot.iter_mut().zip(st.traction.iter()) {
-                        *f += t * area;
-                    }
-                }
-                _ => {}
+        for cell_index in topology.boundary_cell_indices(tag)? {
+            let size = topology.boundary_cell_size(cell_index)?;
+            for (f, &t) in f_tot.iter_mut().zip(st.traction.iter()) {
+                *f += t * size;
             }
         }
     }
@@ -243,19 +185,8 @@ fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64
     Ok(f_tot)
 }
 
-fn compute_domain_volume(mesh: &Mesh, mat: &LinearElastic) -> Result<f64, FemError> {
-    let mut vol = 0.0;
-    for cell in mesh.domain_cells() {
-        let elem = element_for_cell(cell.cell_type)?;
-        let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let resp = elem
-            .compute(&coords, mat)
-            .map_err(|e| e.with_element_id(cell.id))?;
-        for gp in &resp.gauss {
-            vol += gp.weight * gp.det_j;
-        }
-    }
-    Ok(vol)
+fn compute_domain_volume(mesh: &Mesh) -> Result<f64, FemError> {
+    Ok(FemWorkspace::new(mesh)?.domain_volume())
 }
 
 /// Volume-weighted nodal average of stress tensor components (visualization only,
@@ -267,24 +198,33 @@ fn compute_nodal_von_mises(
     u_full: &[f64],
 ) -> Result<Vec<f64>, FemError> {
     let dim = mesh.dim;
+    let mat_ok = (dim == 2
+        && matches!(
+            mat.kind,
+            ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain
+        ))
+        || (dim == 3 && mat.kind == ElasticityKind::ThreeDimensional);
+    if !mat_ok {
+        return Err(FemError::Config(
+            "material kind incompatible with mesh dimension".into(),
+        ));
+    }
+    let workspace = FemWorkspace::new(mesh)?;
     let mut s_sum = vec![[0.0_f64; 6]; mesh.nodes.len()];
     let mut w_sum = vec![0.0_f64; mesh.nodes.len()];
 
-    for cell in mesh.domain_cells() {
-        let elem = element_for_cell(cell.cell_type)?;
-        let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let mut u_e = Vec::with_capacity(cell.nodes.len() * dim);
-        for &n in &cell.nodes {
+    for element in workspace.cells() {
+        let mut u_e = Vec::with_capacity(element.nodes.len() * dim);
+        for &n in &element.nodes {
             for c in 0..dim {
                 u_e.push(u_full[n * dim + c]);
             }
         }
-        let resp = elem
-            .compute(&coords, mat)
-            .map_err(|e| e.with_element_id(cell.id))?;
-        for gp in &resp.gauss {
-            let (_, stress) = element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, mat)
-                .map_err(|e| e.with_element_id(cell.id))?;
+        let u_vec = DVector::from_column_slice(&u_e);
+        for gp in &element.gauss {
+            let strain_vec = &gp.b * &u_vec;
+            let strain: Vec<f64> = strain_vec.iter().copied().collect();
+            let stress = mat.stress(&strain);
             // Voigt order: [sxx, syy, szz, txy, tyz, tzx].
             // 2D stress is [sxx, syy, txy]; PlaneStrain szz = nu*(sxx + syy).
             let stress6 = match mat.kind {
@@ -297,8 +237,8 @@ fn compute_nodal_von_mises(
                     stress[0], stress[1], stress[2], stress[3], stress[4], stress[5],
                 ],
             };
-            let vol_w = gp.weight * gp.det_j;
-            for &node in &cell.nodes {
+            let vol_w = gp.fac;
+            for &node in &element.nodes {
                 for k in 0..6 {
                     s_sum[node][k] += vol_w * stress6[k];
                 }
@@ -344,13 +284,19 @@ impl LinearStaticAnalysis {
             })
             .collect();
 
-        let res = assemble_and_solve(
+        let boundary_topology = if tractions.is_empty() {
+            None
+        } else {
+            Some(MeshTopology::for_analysis(mesh)?)
+        };
+        let res = assemble_and_solve_with_topology(
             mesh,
             &mat,
             &dirichlet,
             &nodal_forces,
             &tractions,
             cfg.body_force,
+            boundary_topology.as_ref(),
         )?;
         if !res.relative_residual.is_finite() || res.relative_residual >= 1e-10 {
             return Err(FemError::SolverFailed(format!(
@@ -368,13 +314,16 @@ impl LinearStaticAnalysis {
             }
         }
 
-        let mut f_total = traction_resultant(mesh, &tractions)?;
+        let mut f_total = match &boundary_topology {
+            Some(topology) => traction_resultant(topology, &tractions)?,
+            None => [0.0_f64; 3],
+        };
         for nf in &nodal_forces {
             for (f, &nf_val) in f_total.iter_mut().take(dim).zip(nf.force.iter()) {
                 *f += nf_val;
             }
         }
-        let domain_vol = compute_domain_volume(mesh, &mat)?;
+        let domain_vol = compute_domain_volume(mesh)?;
         for (f, &bf) in f_total.iter_mut().take(dim).zip(cfg.body_force.iter()) {
             *f += bf * domain_vol;
         }
@@ -836,9 +785,8 @@ $EndElements
             physical_groups: Vec::new(),
         };
         // Check orientation of [1,3,4]: (0,0)->(0,1)->(2,0): cross = (0)*(0)-(1)*(2) = -2 < 0. Inverted.
-        let mat = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
         assert!(matches!(
-            super::compute_domain_volume(&mesh, &mat),
+            super::compute_domain_volume(&mesh),
             Err(FemError::NegativeJacobian { element_id: 42, .. })
         ));
     }

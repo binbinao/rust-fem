@@ -1,7 +1,8 @@
 use nalgebra::DMatrix;
 
 use super::{
-    ElementResponse, FiniteElement, GaussPointData, ke_from_b_and_j, validate_3d_compute_inputs,
+    ElementResponse, FiniteElement, GaussGeometry, GaussPointData, ke_from_b_and_j,
+    validate_3d_compute_inputs,
 };
 use crate::error::FemError;
 use crate::material::ConstitutiveModel;
@@ -22,6 +23,35 @@ fn dshape_natural() -> [[f64; 3]; 4] {
     ]
 }
 
+fn shape_natural(natural: &[f64]) -> Vec<f64> {
+    let xi = natural.first().copied().unwrap_or(0.0);
+    let eta = natural.get(1).copied().unwrap_or(0.0);
+    let zeta = natural.get(2).copied().unwrap_or(0.0);
+    vec![1.0 - xi - eta - zeta, xi, eta, zeta]
+}
+
+pub(crate) fn gauss_geometry(coords: &[[f64; 3]]) -> Result<Vec<GaussGeometry>, FemError> {
+    let gps = [
+        [GAUSS_A, GAUSS_B, GAUSS_B],
+        [GAUSS_B, GAUSS_A, GAUSS_B],
+        [GAUSS_B, GAUSS_B, GAUSS_A],
+        [GAUSS_B, GAUSS_B, GAUSS_B],
+    ];
+    let dnat = dshape_natural();
+    let mut geometry = Vec::with_capacity(gps.len());
+    for point in gps {
+        let (b, det_j) = super::b_matrix_3d(&dnat, coords)?;
+        geometry.push(GaussGeometry {
+            local_coords: point.to_vec(),
+            weight: 1.0 / 24.0,
+            det_j,
+            shape: shape_natural(&point),
+            b,
+        });
+    }
+    Ok(geometry)
+}
+
 impl FiniteElement for Tet4 {
     fn dim(&self) -> usize {
         3
@@ -38,25 +68,17 @@ impl FiniteElement for Tet4 {
     ) -> Result<ElementResponse, FemError> {
         validate_3d_compute_inputs(4, coords, material)?;
         let d_mat = material.tangent();
+        let geometry = gauss_geometry(coords)?;
         let mut ke = DMatrix::<f64>::zeros(12, 12);
-        let mut gauss = Vec::with_capacity(4);
-
-        let gps = [
-            [GAUSS_A, GAUSS_B, GAUSS_B],
-            [GAUSS_B, GAUSS_A, GAUSS_B],
-            [GAUSS_B, GAUSS_B, GAUSS_A],
-            [GAUSS_B, GAUSS_B, GAUSS_B],
-        ];
-        let dnat = dshape_natural();
-        for pt in gps {
-            let (b, det_j) = super::b_matrix_3d(&dnat, coords)?;
-            ke += ke_from_b_and_j(&b, &d_mat, det_j, 1.0 / 24.0);
+        let mut gauss = Vec::with_capacity(geometry.len());
+        for gp in geometry {
+            ke += ke_from_b_and_j(&gp.b, &d_mat, gp.det_j, gp.weight);
             gauss.push(GaussPointData {
-                local_coords: pt.to_vec(),
-                weight: 1.0 / 24.0,
-                det_j,
-                strain: vec![0.0; 6],
-                stress: vec![0.0; 6],
+                local_coords: gp.local_coords,
+                weight: gp.weight,
+                det_j: gp.det_j,
+                strain: vec![0.0; material.strain_dim()],
+                stress: vec![0.0; material.strain_dim()],
             });
         }
         Ok(ElementResponse { ke, gauss })
@@ -78,10 +100,7 @@ impl FiniteElement for Tet4 {
     }
 
     fn shape_at(&self, natural: &[f64]) -> Vec<f64> {
-        let xi = natural.first().copied().unwrap_or(0.0);
-        let eta = natural.get(1).copied().unwrap_or(0.0);
-        let zeta = natural.get(2).copied().unwrap_or(0.0);
-        vec![1.0 - xi - eta - zeta, xi, eta, zeta]
+        shape_natural(natural)
     }
 }
 

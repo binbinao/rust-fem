@@ -1,15 +1,16 @@
 //! Global stiffness/load assembly, free-DOF Dirichlet elimination, and reaction recovery.
 
-use std::collections::BTreeMap;
-
 use nalgebra::DMatrix;
 
 use crate::dof::DofMap;
-use crate::element::element_for_cell;
+use crate::element::ke_from_b_and_j;
 use crate::error::FemError;
-use crate::material::{ElasticityKind, LinearElastic};
-use crate::mesh::{CellType, Mesh};
-use crate::solver::solve_spd_triplets;
+use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
+use crate::mesh::{Mesh, MeshTopology};
+use crate::parallel::{Parallelism, process_ordered};
+use crate::solver::SpdSolver;
+use crate::sparse::{LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace};
+use crate::workspace::FemWorkspace;
 
 /// Result of a linear elastic static solve.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,182 +57,101 @@ pub(crate) fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Res
     Ok(())
 }
 
-/// Shape functions and natural derivatives `[dN/dxi, dN/deta]` for 3D boundary faces.
-fn face_shape_and_derivs(cell_type: CellType, xi: f64, eta: f64) -> (Vec<f64>, Vec<[f64; 2]>) {
-    match cell_type {
-        CellType::Tri3 => (
-            vec![1.0 - xi - eta, xi, eta],
-            vec![[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0]],
-        ),
-        CellType::Quad4 => {
-            let n = vec![
-                0.25 * (1.0 - xi) * (1.0 - eta),
-                0.25 * (1.0 + xi) * (1.0 - eta),
-                0.25 * (1.0 + xi) * (1.0 + eta),
-                0.25 * (1.0 - xi) * (1.0 + eta),
-            ];
-            let dn = vec![
-                [-0.25 * (1.0 - eta), -0.25 * (1.0 - xi)],
-                [0.25 * (1.0 - eta), -0.25 * (1.0 + xi)],
-                [0.25 * (1.0 + eta), 0.25 * (1.0 + xi)],
-                [-0.25 * (1.0 + eta), 0.25 * (1.0 - xi)],
-            ];
-            (n, dn)
-        }
-        _ => unreachable!("unsupported face cell type"),
-    }
-}
-
-pub(crate) fn boundary_line_length_2d(x0: [f64; 3], x1: [f64; 3]) -> f64 {
-    let dx = x1[0] - x0[0];
-    let dy = x1[1] - x0[1];
-    (dx * dx + dy * dy).sqrt()
-}
-
-pub(crate) fn boundary_face_quadrature(cell_type: CellType) -> Vec<(f64, f64, f64)> {
-    let xi_g = 1.0 / 3.0_f64.sqrt();
-    let sixth = 1.0 / 6.0;
-    match cell_type {
-        CellType::Tri3 => vec![
-            (4.0 * sixth, sixth, sixth),
-            (sixth, 4.0 * sixth, sixth),
-            (sixth, sixth, sixth),
-        ],
-        CellType::Quad4 => vec![
-            (-xi_g, -xi_g, 1.0),
-            (xi_g, -xi_g, 1.0),
-            (xi_g, xi_g, 1.0),
-            (-xi_g, xi_g, 1.0),
-        ],
-        _ => Vec::new(),
-    }
-}
-
-pub(crate) struct BoundaryFacePoint {
-    pub shape: Vec<f64>,
-    pub area_element: f64,
-}
-
-pub(crate) fn boundary_face_point(
-    cell_type: CellType,
-    coords: &[[f64; 3]],
-    xi: f64,
-    eta: f64,
-    weight: f64,
-) -> BoundaryFacePoint {
-    let (shape, dn) = face_shape_and_derivs(cell_type, xi, eta);
-    let mut j_s = [[0.0_f64; 2]; 3];
-    for (a, dna) in dn.iter().enumerate() {
-        for i in 0..3 {
-            for j in 0..2 {
-                j_s[i][j] += dna[j] * coords[a][i];
-            }
-        }
-    }
-    let g00 = j_s[0][0] * j_s[0][0] + j_s[1][0] * j_s[1][0] + j_s[2][0] * j_s[2][0];
-    let g01 = j_s[0][0] * j_s[0][1] + j_s[1][0] * j_s[1][1] + j_s[2][0] * j_s[2][1];
-    let g11 = j_s[0][1] * j_s[0][1] + j_s[1][1] * j_s[1][1] + j_s[2][1] * j_s[2][1];
-    let area_element = (g00 * g11 - g01 * g01).max(0.0).sqrt() * weight;
-    BoundaryFacePoint {
-        shape,
-        area_element,
-    }
-}
-
 pub(crate) fn integrate_surface_traction(
-    mesh: &Mesh,
+    topology: &MeshTopology<'_>,
     st: &SurfaceTraction,
     f_ext: &mut [f64],
 ) -> Result<(), FemError> {
+    let mesh = topology.mesh();
     validate_vector_3d(&st.traction, mesh.dim, "surface traction")?;
     let tag = mesh.find_physical_tag(mesh.dim - 1, &st.physical_name_or_tag)?;
-    let bcells = mesh.boundary_cells(tag)?;
+    let bcells = topology.boundary_cell_indices(tag)?;
     let dim = mesh.dim;
 
-    for cell in bcells {
-        match (dim, cell.cell_type) {
-            (2, CellType::Line2) => {
-                if cell.nodes.len() != 2 || cell.nodes.iter().any(|&n| n >= mesh.nodes.len()) {
-                    return Err(FemError::Mesh(format!(
-                        "invalid boundary Line2 connectivity: {:?}",
-                        cell.nodes
-                    )));
+    for cell_index in bcells {
+        let cell = &mesh.cells[cell_index];
+        let quadrature = topology.boundary_cell_quadrature(cell_index)?;
+        for point in quadrature {
+            for a in 0..cell.nodes.len() {
+                for i in 0..dim {
+                    f_ext[cell.nodes[a] * dim + i] +=
+                        point.shape[a] * st.traction[i] * point.measure_element;
                 }
-                let x0 = mesh.nodes[cell.nodes[0]];
-                let x1 = mesh.nodes[cell.nodes[1]];
-                let l = boundary_line_length_2d(x0, x1);
-                if !l.is_finite() || l < 1e-14 {
-                    return Err(FemError::Mesh(format!(
-                        "degenerate Line2 boundary edge length {l} in cell {}",
-                        cell.id
-                    )));
-                }
-                let xi_gauss = 1.0 / 3.0_f64.sqrt();
-                for xi in [-xi_gauss, xi_gauss] {
-                    let shape = [0.5 * (1.0 - xi), 0.5 * (1.0 + xi)];
-                    let d_length = (l / 2.0) * 1.0;
-                    for a in 0..2 {
-                        for i in 0..2 {
-                            f_ext[cell.nodes[a] * dim + i] += shape[a] * st.traction[i] * d_length;
-                        }
-                    }
-                }
-            }
-            (3, CellType::Tri3) | (3, CellType::Quad4) => {
-                let expected = cell.cell_type.node_count();
-                if cell.nodes.len() != expected || cell.nodes.iter().any(|&n| n >= mesh.nodes.len())
-                {
-                    return Err(FemError::Mesh(format!(
-                        "invalid boundary face connectivity: {:?}",
-                        cell.nodes
-                    )));
-                }
-                let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-
-                for (xi, eta, w) in boundary_face_quadrature(cell.cell_type) {
-                    let point = boundary_face_point(cell.cell_type, &coords, xi, eta, w);
-                    let d_a = point.area_element;
-                    if !d_a.is_finite() || d_a <= 1e-14 {
-                        return Err(FemError::Mesh(format!(
-                            "degenerate boundary face area element {d_a} in cell {}",
-                            cell.id
-                        )));
-                    }
-                    for a in 0..expected {
-                        for i in 0..3 {
-                            f_ext[cell.nodes[a] * dim + i] += point.shape[a] * st.traction[i] * d_a;
-                        }
-                    }
-                }
-            }
-            _ => {
-                return Err(FemError::Mesh(format!(
-                    "unsupported boundary cell type {:?} for mesh dimension {dim}",
-                    cell.cell_type
-                )));
             }
         }
     }
     Ok(())
 }
 
-/// Assemble the linear elastic system, eliminate Dirichlet DOFs (including non-zero
-/// prescribed displacements), solve for free displacements, and recover reactions.
+/// Integrate every surface traction, building the shared boundary topology
+/// once when the caller has not already supplied one.
+pub(crate) fn integrate_surface_tractions(
+    mesh: &Mesh,
+    boundary_topology: Option<&MeshTopology<'_>>,
+    tractions: &[SurfaceTraction],
+    f_ext: &mut [f64],
+) -> Result<(), FemError> {
+    if tractions.is_empty() {
+        return Ok(());
+    }
+    if let Some(topology) = boundary_topology {
+        for st in tractions {
+            integrate_surface_traction(topology, st, f_ext)?;
+        }
+        return Ok(());
+    }
+    let topology = MeshTopology::for_analysis(mesh)?;
+    for st in tractions {
+        integrate_surface_traction(&topology, st, f_ext)?;
+    }
+    Ok(())
+}
+
+/// Free-DOF linear elastic system produced by assembly before factorization.
 ///
-/// # Error mapping
-/// If the reduced stiffness matrix is singular or not positive definite due to missing
-/// rigid-body constraints, Cholesky factorization inside [`solve_spd_triplets`] returns
-/// [`FemError::SolverFailed`]; this function maps that factorization failure to
-/// [`FemError::MissingConstraint`] with diagnostic context so under-constrained models
-/// report cleanly rather than panicking or returning non-finite values.
-pub fn assemble_and_solve(
+/// Kept crate-private so the opt-in core benchmark can measure assembly and
+/// solver phases separately without duplicating assembly logic or changing the
+/// public [`assemble_and_solve`] contract.
+pub(crate) struct AssembledLinearSystem {
+    pub(crate) dof_map: DofMap,
+    pub(crate) matrix: LowerCsrMatrix,
+    pub(crate) b_free: Vec<f64>,
+    f_ext_full: Vec<f64>,
+    elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
+}
+
+pub(crate) fn assemble_free_system(
     mesh: &Mesh,
     material: &LinearElastic,
     dirichlet: &[(usize, usize, f64)],
     nodal_forces: &[NodalForce],
     tractions: &[SurfaceTraction],
     body_force: [f64; 3],
-) -> Result<SystemResult, FemError> {
+    boundary_topology: Option<&MeshTopology<'_>>,
+) -> Result<AssembledLinearSystem, FemError> {
+    assemble_free_system_with_parallelism(
+        mesh,
+        material,
+        dirichlet,
+        nodal_forces,
+        tractions,
+        body_force,
+        Parallelism::Parallel,
+        boundary_topology,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_free_system_with_parallelism(
+    mesh: &Mesh,
+    material: &LinearElastic,
+    dirichlet: &[(usize, usize, f64)],
+    nodal_forces: &[NodalForce],
+    tractions: &[SurfaceTraction],
+    body_force: [f64; 3],
+    parallelism: Parallelism,
+    boundary_topology: Option<&MeshTopology<'_>>,
+) -> Result<AssembledLinearSystem, FemError> {
     let dim = mesh.dim;
     let kind_ok = (dim == 2
         && matches!(
@@ -285,76 +205,76 @@ pub fn assemble_and_solve(
         }
     }
 
-    for st in tractions {
-        integrate_surface_traction(mesh, st, &mut f_ext_full)?;
-    }
+    integrate_surface_tractions(mesh, boundary_topology, tractions, &mut f_ext_full)?;
 
-    let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     let mut elim_rhs = vec![0.0_f64; dof_map.n_free]; // -(K_fc * u_c) contributions
 
     // Cache element stiffnesses and global index maps for reaction recovery pass.
     let mut elem_cache: Vec<(DMatrix<f64>, Vec<usize>)> =
         Vec::with_capacity(mesh.domain_cells().len());
 
-    for cell in mesh.domain_cells() {
-        if cell.nodes.iter().any(|&n| n >= mesh.nodes.len()) {
-            return Err(FemError::Mesh(format!(
-                "cell {} references out-of-bounds node",
-                cell.id
-            )));
-        }
-        let elem = element_for_cell(cell.cell_type)?;
-        let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let resp = elem
-            .compute(&coords, material)
-            .map_err(|e| e.with_element_id(cell.id))?;
-        let ke = resp.ke;
-        let n_edof = elem.n_nodes() * dim;
-        if ke.nrows() != n_edof || ke.ncols() != n_edof {
-            return Err(FemError::Config(format!(
-                "element stiffness dimension {}x{} does not match expected {n_edof}",
-                ke.nrows(),
-                ke.ncols()
-            )));
-        }
+    let workspace = FemWorkspace::new(mesh)?;
+    let free_pattern =
+        build_free_dof_pattern_for_workspace(&workspace, dof_map.n_free, &dof_map.free_index)?;
+    let mut matrix = free_pattern.zeros_matrix();
+    let d_mat = material.tangent();
+    let cells = workspace.cells();
 
-        for gp in &resp.gauss {
-            let shape = elem.shape_at(&gp.local_coords);
-            let fac = gp.weight * gp.det_j;
-            for a in 0..elem.n_nodes() {
-                for i in 0..dim {
-                    f_ext_full[cell.nodes[a] * dim + i] += shape[a] * body_force[i] * fac;
-                }
-            }
-        }
-
-        let mut global_idx = Vec::with_capacity(n_edof);
-        for &node in &cell.nodes {
-            for c in 0..dim {
-                global_idx.push(node * dim + c);
-            }
-        }
-
-        for i in 0..n_edof {
-            let gi = global_idx[i];
-            let Some(ri) = dof_map.free_index[gi] else {
-                continue;
-            };
-            for j in 0..n_edof {
-                let gj = global_idx[j];
-                let kval = ke[(i, j)];
-                if let Some(ci) = dof_map.free_index[gj] {
-                    if ri >= ci {
-                        *k_lower.entry((ri, ci)).or_insert(0.0) += kval;
+    process_ordered(
+        cells,
+        parallelism,
+        |element, _cell_index| {
+            let n_edof = element.dofs.len();
+            let mut ke = DMatrix::<f64>::zeros(n_edof, n_edof);
+            let mut body_local = vec![0.0_f64; n_edof];
+            for gauss in &element.gauss {
+                ke += &ke_from_b_and_j(&gauss.b, &d_mat, gauss.det_j, gauss.weight);
+                for a in 0..element.nodes.len() {
+                    for i in 0..dim {
+                        body_local[a * dim + i] += gauss.shape[a] * body_force[i] * gauss.fac;
                     }
-                } else {
-                    elim_rhs[ri] -= kval * dof_map.prescribed_value[gj];
                 }
             }
-        }
+            Ok(LinearElementContribution { ke, body_local })
+        },
+        |cell_index, contribution| {
+            let element = &cells[cell_index];
+            let ke = contribution.ke;
+            let n_edof = element.dofs.len();
+            if ke.nrows() != n_edof || ke.ncols() != n_edof {
+                return Err(FemError::Config(format!(
+                    "element stiffness dimension {}x{} does not match expected {n_edof}",
+                    ke.nrows(),
+                    ke.ncols()
+                )));
+            }
 
-        elem_cache.push((ke, global_idx));
-    }
+            let scatter = free_pattern.scatter_for_cell(cell_index);
+            for i in 0..n_edof {
+                let gi = element.dofs[i];
+                let Some(ri) = dof_map.free_index[gi] else {
+                    continue;
+                };
+                for j in 0..n_edof {
+                    let gj = element.dofs[j];
+                    let kval = ke[(i, j)];
+                    if dof_map.free_index[gj].is_some() {
+                        let position = scatter[i * n_edof + j];
+                        if position != NO_ENTRY {
+                            matrix.values_mut()[position] += kval;
+                        }
+                    } else {
+                        elim_rhs[ri] -= kval * dof_map.prescribed_value[gj];
+                    }
+                }
+            }
+            for (local, &value) in contribution.body_local.iter().enumerate() {
+                f_ext_full[element.dofs[local]] += value;
+            }
+            elem_cache.push((ke, element.dofs.clone()));
+            Ok(())
+        },
+    )?;
 
     let mut b_free = vec![0.0_f64; dof_map.n_free];
     for (dof, &ext_val) in f_ext_full.iter().enumerate() {
@@ -363,10 +283,76 @@ pub fn assemble_and_solve(
         }
     }
 
-    let triplets_vec: Vec<(usize, usize, f64)> =
-        k_lower.into_iter().map(|((r, c), v)| (r, c, v)).collect();
+    Ok(AssembledLinearSystem {
+        dof_map,
+        matrix,
+        b_free,
+        f_ext_full,
+        elem_cache,
+    })
+}
 
-    let u_free = solve_spd_triplets(dof_map.n_free, &triplets_vec, &b_free).map_err(|err| match err {
+struct LinearElementContribution {
+    ke: DMatrix<f64>,
+    body_local: Vec<f64>,
+}
+
+/// Assemble the linear elastic system, eliminate Dirichlet DOFs (including non-zero
+/// prescribed displacements), solve for free displacements, and recover reactions.
+///
+/// # Error mapping
+/// If the reduced stiffness matrix is singular or not positive definite due to missing
+/// rigid-body constraints, Cholesky factorization inside [`SpdSolver::solve`] returns
+/// [`FemError::SolverFailed`]; this function maps that factorization failure to
+/// [`FemError::MissingConstraint`] with diagnostic context so under-constrained models
+/// report cleanly rather than panicking or returning non-finite values.
+pub fn assemble_and_solve(
+    mesh: &Mesh,
+    material: &LinearElastic,
+    dirichlet: &[(usize, usize, f64)],
+    nodal_forces: &[NodalForce],
+    tractions: &[SurfaceTraction],
+    body_force: [f64; 3],
+) -> Result<SystemResult, FemError> {
+    assemble_and_solve_with_topology(
+        mesh,
+        material,
+        dirichlet,
+        nodal_forces,
+        tractions,
+        body_force,
+        None,
+    )
+}
+
+pub(crate) fn assemble_and_solve_with_topology(
+    mesh: &Mesh,
+    material: &LinearElastic,
+    dirichlet: &[(usize, usize, f64)],
+    nodal_forces: &[NodalForce],
+    tractions: &[SurfaceTraction],
+    body_force: [f64; 3],
+    boundary_topology: Option<&MeshTopology<'_>>,
+) -> Result<SystemResult, FemError> {
+    let AssembledLinearSystem {
+        dof_map,
+        matrix,
+        b_free,
+        f_ext_full,
+        elem_cache,
+    } = assemble_free_system(
+        mesh,
+        material,
+        dirichlet,
+        nodal_forces,
+        tractions,
+        body_force,
+        boundary_topology,
+    )?;
+
+    let n_total = dof_map.n_total;
+    let mut solver = SpdSolver::new();
+    let u_free = solver.solve(&matrix, &b_free).map_err(|err| match err {
         FemError::SolverFailed(msg)
             if msg.contains("Cholesky") || msg.contains("non-SPD") || msg.contains("singular") =>
         {
@@ -388,16 +374,29 @@ pub fn assemble_and_solve(
 
     // Full uneliminated K * u_full via element-level matrix-vector products.
     let mut ku_global = vec![0.0_f64; n_total];
-    for (ke, global_idx) in &elem_cache {
-        let n_edof = global_idx.len();
-        for i in 0..n_edof {
-            let mut sum = 0.0;
-            for j in 0..n_edof {
-                sum += ke[(i, j)] * u_full[global_idx[j]];
+    process_ordered(
+        &elem_cache,
+        Parallelism::Parallel,
+        |(ke, global_idx), _cell_index| {
+            let n_edof = global_idx.len();
+            let mut local = vec![0.0_f64; n_edof];
+            for i in 0..n_edof {
+                let mut sum = 0.0;
+                for j in 0..n_edof {
+                    sum += ke[(i, j)] * u_full[global_idx[j]];
+                }
+                local[i] = sum;
             }
-            ku_global[global_idx[i]] += sum;
-        }
-    }
+            Ok(local)
+        },
+        |cell_index, local| {
+            let global_idx = &elem_cache[cell_index].1;
+            for (i, &value) in local.iter().enumerate() {
+                ku_global[global_idx[i]] += value;
+            }
+            Ok(())
+        },
+    )?;
 
     let mut reaction_forces = vec![0.0_f64; n_total];
     for dof in 0..n_total {
@@ -434,10 +433,13 @@ pub fn assemble_and_solve(
 
 #[cfg(test)]
 mod tests {
-    use super::{NodalForce, SurfaceTraction, assemble_and_solve};
+    use super::{
+        NodalForce, SurfaceTraction, assemble_and_solve, assemble_free_system_with_parallelism,
+    };
     use crate::error::FemError;
     use crate::material::{ElasticityKind, LinearElastic};
     use crate::mesh::{structured_hex, structured_quad};
+    use crate::parallel::Parallelism;
     use approx::{assert_abs_diff_eq, assert_relative_eq};
 
     #[test]
@@ -792,5 +794,117 @@ mod tests {
         // Top face area = 2.0 * 1.0 = 2.0, F_z = 2e5 N.
         assert_relative_eq!(reaction_sum[2], -2e5, max_relative = 1e-10);
         assert!(reaction_sum[0].abs() < 1e-4 && reaction_sum[1].abs() < 1e-4);
+    }
+
+    fn assert_linear_assembly_matches(
+        mesh: &crate::mesh::Mesh,
+        material: &LinearElastic,
+        dirichlet: &[(usize, usize, f64)],
+        nodal_forces: &[NodalForce],
+        tractions: &[SurfaceTraction],
+        body_force: [f64; 3],
+    ) {
+        let serial = assemble_free_system_with_parallelism(
+            mesh,
+            material,
+            dirichlet,
+            nodal_forces,
+            tractions,
+            body_force,
+            Parallelism::Serial,
+            None,
+        )
+        .expect("serial assembly");
+        let parallel = assemble_free_system_with_parallelism(
+            mesh,
+            material,
+            dirichlet,
+            nodal_forces,
+            tractions,
+            body_force,
+            Parallelism::Parallel,
+            None,
+        )
+        .expect("parallel assembly");
+
+        assert_eq!(serial.matrix.pattern(), parallel.matrix.pattern());
+        assert_eq!(serial.matrix.values().len(), parallel.matrix.values().len());
+        for (got, expected) in parallel.matrix.values().iter().zip(serial.matrix.values()) {
+            assert_relative_eq!(*got, *expected, max_relative = 1e-12, epsilon = 1e-6);
+        }
+        assert_eq!(serial.b_free.len(), parallel.b_free.len());
+        for (got, expected) in parallel.b_free.iter().zip(&serial.b_free) {
+            assert_relative_eq!(*got, *expected, max_relative = 1e-12, epsilon = 1e-6);
+        }
+        assert_eq!(serial.f_ext_full.len(), parallel.f_ext_full.len());
+        for (got, expected) in parallel.f_ext_full.iter().zip(&serial.f_ext_full) {
+            assert_relative_eq!(*got, *expected, max_relative = 1e-12, epsilon = 1e-6);
+        }
+        assert_eq!(serial.elem_cache.len(), parallel.elem_cache.len());
+        for ((ser_ke, ser_idx), (par_ke, par_idx)) in
+            serial.elem_cache.iter().zip(&parallel.elem_cache)
+        {
+            assert_eq!(ser_idx, par_idx);
+            assert_eq!(ser_ke.shape(), par_ke.shape());
+            for row in 0..ser_ke.nrows() {
+                for col in 0..ser_ke.ncols() {
+                    assert_relative_eq!(
+                        par_ke[(row, col)],
+                        ser_ke[(row, col)],
+                        max_relative = 1e-12,
+                        epsilon = 1e-6
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn serial_and_parallel_linear_assembly_agree_in_2d_and_3d() {
+        let mesh2 = structured_quad(8, 8, 2.0, 1.0, false);
+        let mat2 = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
+        let mut dir2 = Vec::new();
+        for (node, p) in mesh2.nodes.iter().enumerate() {
+            if p[0].abs() < 1e-14 {
+                dir2.push((node, 0, 0.0));
+                if p[1].abs() < 1e-14 {
+                    dir2.push((node, 1, 0.0));
+                }
+            }
+        }
+        let nodal2 = [NodalForce {
+            node: 40,
+            force: [1.0e3, -2.0e3, 0.0],
+        }];
+        let traction2 = [SurfaceTraction {
+            physical_name_or_tag: "right".into(),
+            traction: [1.0e6, 0.0, 0.0],
+        }];
+        assert_linear_assembly_matches(
+            &mesh2,
+            &mat2,
+            &dir2,
+            &nodal2,
+            &traction2,
+            [2.0e3, -1.0e3, 0.0],
+        );
+
+        let mesh3 = structured_hex(4, 4, 4, 1.0, 1.0, 1.0, false);
+        let mat3 = LinearElastic::new(200e9, 0.3, ElasticityKind::ThreeDimensional).unwrap();
+        let mut dir3 = Vec::new();
+        for (node, p) in mesh3.nodes.iter().enumerate() {
+            if p[0].abs() < 1e-14 {
+                dir3.push((node, 0, 0.0));
+                if p[1].abs() < 1e-14 && p[2].abs() < 1e-14 {
+                    dir3.push((node, 1, 0.0));
+                    dir3.push((node, 2, 0.0));
+                }
+            }
+        }
+        let traction3 = [SurfaceTraction {
+            physical_name_or_tag: "right".into(),
+            traction: [1.0e5, 0.0, 0.0],
+        }];
+        assert_linear_assembly_matches(&mesh3, &mat3, &dir3, &[], &traction3, [0.0, 0.0, -10.0]);
     }
 }
