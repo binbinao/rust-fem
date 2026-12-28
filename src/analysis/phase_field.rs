@@ -24,13 +24,14 @@ use crate::io::config::{CaseConfig, FractureConfig, NonlinearConfig};
 use crate::io::{write_phase_field_json_result, write_phase_field_vtu_result};
 use crate::material::{ElasticityKind, PhaseFieldAT2, PhaseFieldState, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
+use crate::parallel::{Parallelism, process_ordered};
 use crate::solver::SpdSolver;
 use crate::sparse::{
     FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern,
     build_free_dof_pattern_for_workspace,
 };
 use crate::validation::resolve_fracture_group_nodes;
-use crate::workspace::FemWorkspace;
+use crate::workspace::{ElementData, FemWorkspace};
 
 use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
 
@@ -112,6 +113,18 @@ impl PhaseFieldStaticAnalysis {
         workspace.solve(cfg)
     }
 
+    /// Crate-private entry point used by the opt-in benchmark and determinism
+    /// tests to compare serial and parallel assembly on the same input.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn solve_with_parallelism(
+        mesh: &Mesh,
+        cfg: &CaseConfig,
+        parallelism: Parallelism,
+    ) -> Result<PhaseFieldAnalysisResult, FemError> {
+        let workspace = Workspace::new_with_parallelism(mesh, cfg, parallelism)?;
+        workspace.solve(cfg)
+    }
+
     pub fn run(mesh: &Mesh, cfg: &CaseConfig) -> Result<PhaseFieldAnalysisResult, FemError> {
         let result = Self::solve(mesh, cfg)?;
         if let Some(path) = &cfg.output_vtu {
@@ -139,6 +152,8 @@ struct Workspace<'a> {
     nodal_forces: Vec<NodalForce>,
     tractions: Vec<SurfaceTraction>,
     body_force: [f64; 3],
+    parallelism: Parallelism,
+    cell_gp_offsets: Vec<usize>,
 }
 
 struct MechanicalEvaluation {
@@ -146,6 +161,19 @@ struct MechanicalEvaluation {
     tangent: Option<LowerCsrMatrix>,
     psi_plus: Vec<f64>,
     gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
+}
+
+struct MechanicalElementEvaluation {
+    f_int: Vec<f64>,
+    tangent: Option<Vec<f64>>,
+    psi_plus: Vec<f64>,
+    gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
+}
+
+struct PhaseElementContribution {
+    matrix: Vec<f64>,
+    rhs: Vec<f64>,
+    elim: Vec<f64>,
 }
 
 struct MechanicalOutcome {
@@ -204,8 +232,58 @@ fn validate_solver_config(nl: &NonlinearConfig) -> Result<(), FemError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn merge_mechanical_evaluation(
+    cell: &ElementData,
+    scatter: &[usize],
+    gp_offset: usize,
+    contribution: MechanicalElementEvaluation,
+    f_int: &mut [f64],
+    tangent: &mut Option<LowerCsrMatrix>,
+    psi_plus: &mut [f64],
+    gp_stress_3d: &mut [[f64; MAX_STRAIN_DIM]],
+) {
+    let MechanicalElementEvaluation {
+        f_int: local_f,
+        tangent: local_tangent,
+        psi_plus: local_psi_plus,
+        gp_stress_3d: local_stress,
+    } = contribution;
+    let ndof = cell.dofs.len();
+    for (col, &value) in local_f.iter().enumerate() {
+        f_int[cell.dofs[col]] += value;
+    }
+    if let (Some(tangent_matrix), Some(local_tangent)) = (tangent.as_mut(), local_tangent) {
+        for i in 0..ndof {
+            for j in 0..ndof {
+                let position = scatter[i * ndof + j];
+                if position == NO_ENTRY {
+                    continue;
+                }
+                let value = local_tangent[i * ndof + j];
+                if value != 0.0 {
+                    tangent_matrix.values_mut()[position] += value;
+                }
+            }
+        }
+    }
+    let gp_len = cell.gauss.len();
+    psi_plus[gp_offset..gp_offset + gp_len].copy_from_slice(&local_psi_plus);
+    if !local_stress.is_empty() {
+        gp_stress_3d[gp_offset..gp_offset + gp_len].copy_from_slice(&local_stress);
+    }
+}
+
 impl<'a> Workspace<'a> {
     fn new(mesh: &'a Mesh, cfg: &CaseConfig) -> Result<Self, FemError> {
+        Self::new_with_parallelism(mesh, cfg, Parallelism::Parallel)
+    }
+
+    fn new_with_parallelism(
+        mesh: &'a Mesh,
+        cfg: &CaseConfig,
+        parallelism: Parallelism,
+    ) -> Result<Self, FemError> {
         let fracture = cfg.fracture.clone().ok_or_else(|| {
             FemError::Config(
                 "PhaseFieldStaticAnalysis requires a fracture configuration block".into(),
@@ -360,6 +438,12 @@ impl<'a> Workspace<'a> {
                 f_ext_free_unit_norm_sq += value * value;
             }
         }
+        let mut cell_gp_offsets = Vec::with_capacity(workspace.cells().len());
+        let mut gp_offset = 0usize;
+        for cell in workspace.cells() {
+            cell_gp_offsets.push(gp_offset);
+            gp_offset += cell.gauss.len();
+        }
 
         Ok(Self {
             mesh,
@@ -376,6 +460,8 @@ impl<'a> Workspace<'a> {
             nodal_forces,
             tractions,
             body_force: cfg.body_force,
+            parallelism,
+            cell_gp_offsets,
         })
     }
 
@@ -442,81 +528,118 @@ impl<'a> Workspace<'a> {
         };
         let mut tangent = need_tangent.then(|| self.mechanical_pattern.zeros_matrix());
         let strain_dim = self.material.strain_dim();
-        let mut db_buf = if need_tangent {
-            vec![[0.0_f64; MAX_STRAIN_DIM]; self.workspace.max_edof()]
-        } else {
-            Vec::new()
-        };
         let material = &self.material;
+        let cells = self.workspace.cells();
 
-        let mut gp_index = 0usize;
-        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
-            let scatter = self.mechanical_pattern.scatter_for_cell(cell_index);
-            for gp in &cell.gauss {
+        process_ordered(
+            cells,
+            self.parallelism,
+            |cell, cell_index| {
+                let scatter = self.mechanical_pattern.scatter_for_cell(cell_index);
+                let gp_offset = self.cell_gp_offsets[cell_index];
                 let ndof = cell.dofs.len();
-                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
-                for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
-                    let mut sum = 0.0_f64;
-                    for col in 0..ndof {
-                        sum += gp.b[(row, col)] * u[cell.dofs[col]];
-                    }
-                    *strain_value = sum;
-                }
-                let mut damage_gp = 0.0_f64;
-                for a in 0..cell.nodes.len() {
-                    damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
-                }
-                let damage_gp = damage_gp.clamp(0.0, 1.0);
-                let state = PhaseFieldState {
-                    history: history[gp_index],
+                let mut local_f = vec![0.0_f64; ndof];
+                let mut local_tangent = need_tangent.then(|| vec![0.0_f64; ndof * ndof]);
+                let mut local_psi_plus = Vec::with_capacity(cell.gauss.len());
+                let mut local_stress = if need_stress {
+                    Vec::with_capacity(cell.gauss.len())
+                } else {
+                    Vec::new()
                 };
-                let point = material
-                    .update(&strain[..strain_dim], damage_gp, &state)
-                    .map_err(|err| err.with_element_id(cell.cell_id))?;
-                psi_plus[gp_index] = point.psi_plus;
-                if need_stress {
-                    gp_stress_3d[gp_index] = point.stress_3d;
-                }
-                let fac = gp.fac;
-                for col in 0..ndof {
-                    let mut value = 0.0_f64;
-                    for row in 0..strain_dim {
-                        value += gp.b[(row, col)] * point.stress[row];
+                let mut db_buf = if need_tangent {
+                    vec![[0.0_f64; MAX_STRAIN_DIM]; ndof]
+                } else {
+                    Vec::new()
+                };
+
+                for (gp_local, gp) in cell.gauss.iter().enumerate() {
+                    let gp_index = gp_offset + gp_local;
+                    let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                    for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
+                        let mut sum = 0.0_f64;
+                        for col in 0..ndof {
+                            sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                        }
+                        *strain_value = sum;
                     }
-                    f_int[cell.dofs[col]] += value * fac;
-                }
-                if let Some(tangent_matrix) = tangent.as_mut() {
-                    let tangent = material
-                        .tangent(&strain[..strain_dim], damage_gp)
+                    let mut damage_gp = 0.0_f64;
+                    for a in 0..cell.nodes.len() {
+                        damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
+                    }
+                    let damage_gp = damage_gp.clamp(0.0, 1.0);
+                    let state = PhaseFieldState {
+                        history: history[gp_index],
+                    };
+                    let point = material
+                        .update(&strain[..strain_dim], damage_gp, &state)
                         .map_err(|err| err.with_element_id(cell.cell_id))?;
-                    for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
-                        for row in 0..strain_dim {
-                            let mut sum = 0.0_f64;
-                            for inner in 0..strain_dim {
-                                sum += tangent[(row, inner)] * gp.b[(inner, col)];
-                            }
-                            db_col[row] = sum;
-                        }
+                    local_psi_plus.push(point.psi_plus);
+                    if need_stress {
+                        local_stress.push(point.stress_3d);
                     }
-                    for i in 0..ndof {
-                        for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
-                            let position = scatter[i * ndof + j];
-                            if position == NO_ENTRY {
-                                continue;
+                    let fac = gp.fac;
+                    for (col, local_f_col) in local_f.iter_mut().enumerate().take(ndof) {
+                        let mut value = 0.0_f64;
+                        for row in 0..strain_dim {
+                            value += gp.b[(row, col)] * point.stress[row];
+                        }
+                        *local_f_col += value * fac;
+                    }
+                    if let Some(local_tangent) = local_tangent.as_mut() {
+                        let tangent = material
+                            .tangent(&strain[..strain_dim], damage_gp)
+                            .map_err(|err| err.with_element_id(cell.cell_id))?;
+                        for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                            for row in 0..strain_dim {
+                                let mut sum = 0.0_f64;
+                                for inner in 0..strain_dim {
+                                    sum += tangent[(row, inner)] * gp.b[(inner, col)];
+                                }
+                                db_col[row] = sum;
                             }
-                            let mut value = 0.0_f64;
-                            for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
-                                value += gp.b[(row, i)] * db_value;
-                            }
-                            if value != 0.0 {
-                                tangent_matrix.values_mut()[position] += value * fac;
+                        }
+                        for i in 0..ndof {
+                            for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
+                                let position = scatter[i * ndof + j];
+                                if position == NO_ENTRY {
+                                    continue;
+                                }
+                                let mut value = 0.0_f64;
+                                for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
+                                    value += gp.b[(row, i)] * db_value;
+                                }
+                                if value != 0.0 {
+                                    local_tangent[i * ndof + j] += value * fac;
+                                }
                             }
                         }
                     }
                 }
-                gp_index += 1;
-            }
-        }
+
+                Ok(MechanicalElementEvaluation {
+                    f_int: local_f,
+                    tangent: local_tangent,
+                    psi_plus: local_psi_plus,
+                    gp_stress_3d: local_stress,
+                })
+            },
+            |cell_index, contribution| {
+                let cell = &cells[cell_index];
+                let scatter = self.mechanical_pattern.scatter_for_cell(cell_index);
+                let gp_offset = self.cell_gp_offsets[cell_index];
+                merge_mechanical_evaluation(
+                    cell,
+                    scatter,
+                    gp_offset,
+                    contribution,
+                    &mut f_int,
+                    &mut tangent,
+                    &mut psi_plus,
+                    &mut gp_stress_3d,
+                );
+                Ok(())
+            },
+        )?;
 
         Ok(MechanicalEvaluation {
             f_int,
@@ -629,48 +752,88 @@ impl<'a> Workspace<'a> {
         let mut elim_rhs = vec![0.0_f64; n_free];
         let phase_dof_map = &self.phase_dof_map;
         let dim = self.mesh.dim;
+        let cells = self.workspace.cells();
 
-        let mut gp_index = 0usize;
-        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
-            let scatter = self.phase_pattern.scatter_for_cell(cell_index);
-            for gp in &cell.gauss {
+        process_ordered(
+            cells,
+            self.parallelism,
+            |cell, cell_index| {
+                let scatter = self.phase_pattern.scatter_for_cell(cell_index);
+                let gp_offset = self.cell_gp_offsets[cell_index];
                 let n = cell.nodes.len();
-                let history_gp = history[gp_index];
-                let reaction = 2.0 * history_gp + gc_over_l;
-                let fac = gp.fac;
-                for a in 0..n {
-                    let node_a = cell.nodes[a];
-                    let shape_a = gp.shape[a];
-                    let grad_a = gp.grads[a];
-                    let free_a = phase_dof_map.free_index[node_a];
-                    if let Some(ri) = free_a {
-                        rhs[ri] += 2.0 * history_gp * shape_a * fac;
-                    }
-                    for b in 0..n {
-                        let node_b = cell.nodes[b];
-                        let grad_b = gp.grads[b];
-                        let mut grad_dot = 0.0_f64;
-                        for axis in 0..dim {
-                            grad_dot += grad_a[axis] * grad_b[axis];
+                let mut local_matrix = vec![0.0_f64; n * n];
+                let mut local_rhs = vec![0.0_f64; n];
+                let mut local_elim = vec![0.0_f64; n];
+
+                for (gp_local, gp) in cell.gauss.iter().enumerate() {
+                    let history_gp = history[gp_offset + gp_local];
+                    let reaction = 2.0 * history_gp + gc_over_l;
+                    let fac = gp.fac;
+                    for a in 0..n {
+                        let node_a = cell.nodes[a];
+                        let shape_a = gp.shape[a];
+                        let grad_a = gp.grads[a];
+                        let free_a = phase_dof_map.free_index[node_a];
+                        if free_a.is_some() {
+                            local_rhs[a] += 2.0 * history_gp * shape_a * fac;
                         }
-                        let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
-                        match (free_a, phase_dof_map.free_index[node_b]) {
-                            (Some(_), Some(_)) => {
-                                let position = scatter[a * n + b];
-                                if position != NO_ENTRY {
-                                    matrix.values_mut()[position] += local;
+                        for b in 0..n {
+                            let node_b = cell.nodes[b];
+                            let grad_b = gp.grads[b];
+                            let mut grad_dot = 0.0_f64;
+                            for axis in 0..dim {
+                                grad_dot += grad_a[axis] * grad_b[axis];
+                            }
+                            let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
+                            match (free_a, phase_dof_map.free_index[node_b]) {
+                                (Some(_), Some(_)) => {
+                                    let position = scatter[a * n + b];
+                                    if position != NO_ENTRY {
+                                        local_matrix[a * n + b] += local;
+                                    }
                                 }
+                                (Some(_), None) => {
+                                    local_elim[a] -= local * phase_dof_map.prescribed_value[node_b];
+                                }
+                                _ => {}
                             }
-                            (Some(ri), None) => {
-                                elim_rhs[ri] -= local * phase_dof_map.prescribed_value[node_b];
-                            }
-                            _ => {}
                         }
                     }
                 }
-                gp_index += 1;
-            }
-        }
+
+                Ok(PhaseElementContribution {
+                    matrix: local_matrix,
+                    rhs: local_rhs,
+                    elim: local_elim,
+                })
+            },
+            |cell_index, contribution| {
+                let cell = &cells[cell_index];
+                let scatter = self.phase_pattern.scatter_for_cell(cell_index);
+                let n = cell.nodes.len();
+                for a in 0..n {
+                    let node_a = cell.nodes[a];
+                    let free_a = phase_dof_map.free_index[node_a];
+                    if let Some(ri) = free_a {
+                        rhs[ri] += contribution.rhs[a];
+                        elim_rhs[ri] += contribution.elim[a];
+                    }
+                    for b in 0..n {
+                        let node_b = cell.nodes[b];
+                        if free_a.is_some() && phase_dof_map.free_index[node_b].is_some() {
+                            let position = scatter[a * n + b];
+                            if position != NO_ENTRY {
+                                let value = contribution.matrix[a * n + b];
+                                if value != 0.0 {
+                                    matrix.values_mut()[position] += value;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
 
         for i in 0..n_free {
             rhs[i] += elim_rhs[i];
@@ -1004,5 +1167,192 @@ impl<'a> Workspace<'a> {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::config::{DirichletSpec, FractureConfig, FractureModel, MaterialSpec};
+    use crate::material::MaterialModel;
+    use crate::mesh::{structured_hex, structured_quad};
+    use approx::assert_abs_diff_eq;
+
+    fn affine_dirichlet_for_test(
+        mesh: &Mesh,
+        strain_2d: [f64; 3],
+        strain_3d: [f64; 6],
+    ) -> Vec<DirichletSpec> {
+        let mut specs = Vec::new();
+        for (node, p) in mesh.nodes.iter().enumerate() {
+            let on_boundary = if mesh.dim == 2 {
+                p[0].abs() < 1e-12
+                    || (p[0] - 1.0).abs() < 1e-12
+                    || p[1].abs() < 1e-12
+                    || (p[1] - 1.0).abs() < 1e-12
+            } else {
+                p[0].abs() < 1e-12
+                    || (p[0] - 1.0).abs() < 1e-12
+                    || p[1].abs() < 1e-12
+                    || (p[1] - 1.0).abs() < 1e-12
+                    || p[2].abs() < 1e-12
+                    || (p[2] - 1.0).abs() < 1e-12
+            };
+            if !on_boundary {
+                continue;
+            }
+            let displacement = if mesh.dim == 2 {
+                [
+                    strain_2d[0] * p[0] + 0.5 * strain_2d[2] * p[1],
+                    strain_2d[1] * p[1] + 0.5 * strain_2d[2] * p[0],
+                    0.0,
+                ]
+            } else {
+                [
+                    strain_3d[0] * p[0] + 0.5 * strain_3d[3] * p[1] + 0.5 * strain_3d[5] * p[2],
+                    strain_3d[1] * p[1] + 0.5 * strain_3d[3] * p[0] + 0.5 * strain_3d[4] * p[2],
+                    strain_3d[2] * p[2] + 0.5 * strain_3d[4] * p[1] + 0.5 * strain_3d[5] * p[0],
+                ]
+            };
+            for (comp, &value) in displacement.iter().enumerate().take(mesh.dim) {
+                specs.push(DirichletSpec {
+                    group: None,
+                    node: Some(node),
+                    components: vec![comp],
+                    value: Some(value),
+                });
+            }
+        }
+        specs
+    }
+
+    fn phase_field_case_config(
+        kind: ElasticityKind,
+        mesh: &Mesh,
+        strain_2d: [f64; 3],
+        strain_3d: [f64; 6],
+    ) -> CaseConfig {
+        CaseConfig {
+            mesh_path: "unused.msh".into(),
+            material: MaterialSpec {
+                model: MaterialModel::LinearElastic,
+                youngs_modulus: 210_000.0,
+                poisson_ratio: 0.3,
+                kind,
+                yield_stress: None,
+                hardening_modulus: None,
+            },
+            dirichlet: affine_dirichlet_for_test(mesh, strain_2d, strain_3d),
+            surface_tractions: Vec::new(),
+            nodal_forces: Vec::new(),
+            body_force: [0.0, 0.0, 0.0],
+            output_vtu: None,
+            output_json: None,
+            nonlinear: Some(NonlinearConfig {
+                initial_increment: 0.25,
+                ..NonlinearConfig::default()
+            }),
+            fracture: Some(FractureConfig {
+                model: FractureModel::PhaseFieldAT2,
+                critical_energy_release_rate: 2.7,
+                length_scale: 0.1,
+                residual_stiffness: 1.0e-8,
+                initial_crack_group: None,
+                damage_tolerance: 1.0e-6,
+            }),
+        }
+    }
+
+    fn assert_phase_field_results_agree(
+        serial: &PhaseFieldAnalysisResult,
+        parallel: &PhaseFieldAnalysisResult,
+    ) {
+        assert_eq!(serial.n_staggers, parallel.n_staggers);
+        assert_eq!(serial.n_cutbacks, parallel.n_cutbacks);
+        assert_eq!(serial.load_steps.len(), parallel.load_steps.len());
+        for (got, expected) in parallel.u_full.iter().zip(&serial.u_full) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-10);
+        }
+        for (got, expected) in parallel.reaction_forces.iter().zip(&serial.reaction_forces) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-6);
+        }
+        for (got, expected) in parallel.nodal_von_mises.iter().zip(&serial.nodal_von_mises) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-6);
+        }
+        for (got, expected) in parallel.nodal_damage.iter().zip(&serial.nodal_damage) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-12);
+        }
+        for (got, expected) in parallel.load_steps.iter().zip(&serial.load_steps) {
+            assert_abs_diff_eq!(got.load_factor, expected.load_factor, epsilon = 1e-14);
+            assert_eq!(got.staggers, expected.staggers);
+            assert_abs_diff_eq!(got.max_damage, expected.max_damage, epsilon = 1e-12);
+            assert_abs_diff_eq!(
+                got.relative_residual,
+                expected.relative_residual,
+                epsilon = 1e-12
+            );
+            assert_abs_diff_eq!(
+                got.displacement_increment_norm,
+                expected.displacement_increment_norm,
+                epsilon = 1e-10
+            );
+            assert_abs_diff_eq!(
+                got.max_displacement_norm,
+                expected.max_displacement_norm,
+                epsilon = 1e-10
+            );
+        }
+        assert_abs_diff_eq!(
+            parallel.report.relative_residual,
+            serial.report.relative_residual,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            parallel.report.equilibrium_rel_error,
+            serial.report.equilibrium_rel_error,
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn serial_and_parallel_phase_field_assembly_agrees_in_2d_and_3d() {
+        let quad = structured_quad(8, 8, 1.0, 1.0, false);
+        let hex = structured_hex(4, 4, 4, 1.0, 1.0, 1.0, false);
+        let cases: Vec<(ElasticityKind, Mesh, [f64; 3], [f64; 6])> = vec![
+            (
+                ElasticityKind::PlaneStrain,
+                quad,
+                [0.0005, -0.0001, 0.0001],
+                [0.0; 6],
+            ),
+            (
+                ElasticityKind::ThreeDimensional,
+                hex,
+                [0.0; 3],
+                [0.0005, -0.0001, -0.0001, 0.0001, 0.0, 0.0],
+            ),
+        ];
+
+        for (kind, mesh, strain_2d, strain_3d) in cases {
+            let cfg = phase_field_case_config(kind, &mesh, strain_2d, strain_3d);
+            let serial =
+                PhaseFieldStaticAnalysis::solve_with_parallelism(&mesh, &cfg, Parallelism::Serial)
+                    .unwrap_or_else(|err| panic!("serial phase-field solve failed: {err}"));
+            let parallel = PhaseFieldStaticAnalysis::solve_with_parallelism(
+                &mesh,
+                &cfg,
+                Parallelism::Parallel,
+            )
+            .unwrap_or_else(|err| panic!("parallel phase-field solve failed: {err}"));
+            assert_phase_field_results_agree(&serial, &parallel);
+
+            let parallel_repeat = PhaseFieldStaticAnalysis::solve_with_parallelism(
+                &mesh,
+                &cfg,
+                Parallelism::Parallel,
+            )
+            .unwrap_or_else(|err| panic!("repeat parallel phase-field solve failed: {err}"));
+            assert_phase_field_results_agree(&parallel, &parallel_repeat);
+        }
     }
 }

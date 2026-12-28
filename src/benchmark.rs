@@ -22,12 +22,13 @@
 use std::time::{Duration, Instant};
 
 use crate::analysis::{NonlinearStaticAnalysis, PhaseFieldStaticAnalysis};
-use crate::assembly::{SurfaceTraction, assemble_free_system};
+use crate::assembly::{SurfaceTraction, assemble_free_system_with_parallelism};
 use crate::io::config::{
     CaseConfig, DirichletSpec, FractureConfig, FractureModel, MaterialSpec, NonlinearConfig,
 };
 use crate::material::{ElasticityKind, LinearElastic, MaterialModel};
 use crate::mesh::{Mesh, structured_hex, structured_quad};
+use crate::parallel::Parallelism;
 use crate::solver::SpdSolver;
 
 const LINEAR_E: f64 = 210.0e9;
@@ -59,6 +60,13 @@ impl Mode {
             Self::Serial => "serial",
             Self::Parallel => "parallel",
             Self::SymbolicReuse => "symbolic-reuse",
+        }
+    }
+
+    fn parallelism(self) -> Parallelism {
+        match self {
+            Self::Serial => Parallelism::Serial,
+            Self::Parallel | Self::SymbolicReuse => Parallelism::Parallel,
         }
     }
 }
@@ -473,19 +481,23 @@ fn phase_field_config(mesh: &Mesh) -> CaseConfig {
 }
 
 fn run_linear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
-    // 4A-03: linear assembly uses the deterministic lower-triangle CSR pattern,
-    // and symbolic-reuse mode warms the reusable SPD handle once before timing
-    // a cached-symbolic re-solve. Parallel assembly is added in 4A-04.
+    // Linear assembly uses the deterministic lower-triangle CSR pattern with
+    // per-element contributions merged in element order. `serial` runs the
+    // serial reference loops; `parallel` / `symbolic-reuse` use rayon for
+    // independent element assembly (thread count from rayon defaults /
+    // RAYON_NUM_THREADS). Symbolic-reuse mode warms the reusable SPD handle once
+    // before timing a cached-symbolic re-solve.
     let (material, dirichlet, tractions) = linear_setup(mesh);
 
     let assembly_start = Instant::now();
-    let assembled = assemble_free_system(
+    let assembled = assemble_free_system_with_parallelism(
         mesh,
         &material,
         &dirichlet,
         &[],
         &tractions,
         [0.0, 0.0, 0.0],
+        mode.parallelism(),
     )
     .expect("linear benchmark assembly failed");
     let assembly_time = assembly_start.elapsed();
@@ -553,8 +565,8 @@ fn run_linear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
 fn run_nonlinear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
     let cfg = nonlinear_config(mesh);
     let start = Instant::now();
-    let result =
-        NonlinearStaticAnalysis::solve(mesh, &cfg).expect("nonlinear benchmark solve failed");
+    let result = NonlinearStaticAnalysis::solve_with_parallelism(mesh, &cfg, mode.parallelism())
+        .expect("nonlinear benchmark solve failed");
     let total = start.elapsed();
     let total_ms = elapsed_ms(total);
     let iterations = result.n_newton_iterations;
@@ -587,8 +599,8 @@ fn run_nonlinear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
 fn run_phase_field_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
     let cfg = phase_field_config(mesh);
     let start = Instant::now();
-    let result =
-        PhaseFieldStaticAnalysis::solve(mesh, &cfg).expect("phase-field benchmark solve failed");
+    let result = PhaseFieldStaticAnalysis::solve_with_parallelism(mesh, &cfg, mode.parallelism())
+        .expect("phase-field benchmark solve failed");
     let total = start.elapsed();
     let total_ms = elapsed_ms(total);
     let staggers = result.n_staggers;
@@ -643,9 +655,13 @@ fn core_benchmark() {
         unique_tier_labels(&nonlinear_cases),
         unique_tier_labels(&phase_field_cases),
     );
+    println!(
+        "rayon_threads={} (follows rayon defaults / RAYON_NUM_THREADS)",
+        rayon::current_num_threads()
+    );
     if modes.iter().any(|mode| *mode != Mode::Serial) {
         println!(
-            "note: 4A-03 uses deterministic CSR assembly and a reusable symbolic LLT handle; parallel mode still runs serial assembly until 4A-04, and linear symbolic-reuse mode times a cached-symbolic re-solve after one warm-up solve"
+            "note: serial mode runs serial element/Gauss assembly and residual/tangent loops; parallel mode uses rayon with deterministic element-order merging; symbolic-reuse mode times a cached-symbolic linear re-solve after one warm-up solve"
         );
     }
 
