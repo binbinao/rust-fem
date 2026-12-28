@@ -15,23 +15,20 @@
 
 use std::collections::BTreeMap;
 
-use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{
     NodalForce, SurfaceTraction, integrate_surface_traction, validate_vector_3d,
 };
 use crate::dof::DofMap;
-use crate::element::element_for_cell;
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, FractureConfig, NonlinearConfig};
 use crate::io::{write_phase_field_json_result, write_phase_field_vtu_result};
-use crate::material::{
-    ElasticityKind, LinearElastic, PhaseFieldAT2, PhaseFieldState, von_mises_stress,
-};
+use crate::material::{ElasticityKind, PhaseFieldAT2, PhaseFieldState, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
 use crate::solver::solve_spd_triplets;
 use crate::validation::resolve_fracture_group_nodes;
+use crate::workspace::FemWorkspace;
 
 use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
 
@@ -125,35 +122,19 @@ impl PhaseFieldStaticAnalysis {
     }
 }
 
-struct GaussData {
-    fac: f64,
-    shape: Vec<f64>,
-    b: DMatrix<f64>,
-    grads: Vec<[f64; 3]>,
-}
-
-struct ElementData {
-    cell_id: usize,
-    nodes: Vec<usize>,
-    dofs: Vec<usize>,
-    gauss: Vec<GaussData>,
-}
-
 struct Workspace<'a> {
     mesh: &'a Mesh,
+    workspace: FemWorkspace<'a>,
     material: PhaseFieldAT2,
     fracture: FractureConfig,
     mech_dof_map: DofMap,
     phase_dof_map: DofMap,
     dirichlet: Vec<(usize, usize, f64)>,
-    cells: Vec<ElementData>,
-    n_gp: usize,
     f_ext_unit: Vec<f64>,
     f_ext_free_unit_norm: f64,
     nodal_forces: Vec<NodalForce>,
     tractions: Vec<SurfaceTraction>,
     body_force: [f64; 3],
-    domain_vol: f64,
 }
 
 struct MechanicalEvaluation {
@@ -296,74 +277,7 @@ impl<'a> Workspace<'a> {
         }
         phase_dof_map.finalize();
 
-        let dummy_kind = match mesh.dim {
-            2 => ElasticityKind::PlaneStrain,
-            _ => ElasticityKind::ThreeDimensional,
-        };
-        let dummy = LinearElastic::new(1.0, 0.0, dummy_kind)?;
-        let strain_dim = material.strain_dim();
-        let mut cells = Vec::with_capacity(domain_cells.len());
-        let mut n_gp = 0usize;
-        let mut domain_vol = 0.0_f64;
-        for cell in domain_cells {
-            let elem = element_for_cell(cell.cell_type)?;
-            let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&node| mesh.nodes[node]).collect();
-            let resp = elem
-                .compute(&coords, &dummy)
-                .map_err(|err| err.with_element_id(cell.id))?;
-            let mut gauss = Vec::with_capacity(resp.gauss.len());
-            for gp in &resp.gauss {
-                let b = elem
-                    .strain_disp_at(&gp.local_coords, &coords)
-                    .map_err(|err| err.with_element_id(cell.id))?;
-                let shape = elem.shape_at(&gp.local_coords);
-                let expected_edof = cell.nodes.len() * mesh.dim;
-                if b.nrows() != strain_dim
-                    || b.ncols() != expected_edof
-                    || shape.len() != cell.nodes.len()
-                {
-                    return Err(FemError::Config(format!(
-                        "element {:?} produced incompatible field dimensions",
-                        cell.cell_type
-                    )));
-                }
-                let fac = gp.weight * gp.det_j;
-                if !fac.is_finite() || fac <= 0.0 {
-                    return Err(FemError::NegativeJacobian {
-                        element_id: cell.id,
-                        det_j: gp.det_j,
-                    });
-                }
-                let mut grads = Vec::with_capacity(cell.nodes.len());
-                for a in 0..cell.nodes.len() {
-                    let mut grad = [0.0_f64; 3];
-                    for axis in 0..mesh.dim {
-                        grad[axis] = b[(axis, mesh.dim * a + axis)];
-                    }
-                    grads.push(grad);
-                }
-                domain_vol += fac;
-                gauss.push(GaussData {
-                    fac,
-                    shape,
-                    b,
-                    grads,
-                });
-            }
-            let mut dofs = Vec::with_capacity(cell.nodes.len() * mesh.dim);
-            for &node in &cell.nodes {
-                for comp in 0..mesh.dim {
-                    dofs.push(node * mesh.dim + comp);
-                }
-            }
-            n_gp += gauss.len();
-            cells.push(ElementData {
-                cell_id: cell.id,
-                nodes: cell.nodes.clone(),
-                dofs,
-                gauss,
-            });
-        }
+        let workspace = FemWorkspace::new(mesh)?;
 
         let nodal_forces: Vec<NodalForce> = cfg
             .nodal_forces
@@ -401,7 +315,7 @@ impl<'a> Workspace<'a> {
             integrate_surface_traction(mesh, st, &mut f_ext_unit)?;
         }
         validate_vector_3d(&cfg.body_force, mesh.dim, "body force")?;
-        for cell in &cells {
+        for cell in workspace.cells() {
             for gp in &cell.gauss {
                 for a in 0..cell.nodes.len() {
                     for comp in 0..mesh.dim {
@@ -421,19 +335,17 @@ impl<'a> Workspace<'a> {
 
         Ok(Self {
             mesh,
+            workspace,
             material,
             fracture,
             mech_dof_map,
             phase_dof_map,
             dirichlet,
-            cells,
-            n_gp,
             f_ext_unit,
             f_ext_free_unit_norm: f_ext_free_unit_norm_sq.sqrt(),
             nodal_forces,
             tractions,
             body_force: cfg.body_force,
-            domain_vol,
         })
     }
 
@@ -490,103 +402,95 @@ impl<'a> Workspace<'a> {
         need_stress: bool,
     ) -> Result<MechanicalEvaluation, FemError> {
         let n_total = self.mech_dof_map.n_total;
+        let n_gp = self.workspace.n_gp();
         let mut f_int = vec![0.0_f64; n_total];
-        let mut psi_plus = vec![0.0_f64; self.n_gp];
+        let mut psi_plus = vec![0.0_f64; n_gp];
         let mut gp_stress_3d = if need_stress {
-            vec![[0.0_f64; MAX_STRAIN_DIM]; self.n_gp]
+            vec![[0.0_f64; MAX_STRAIN_DIM]; n_gp]
         } else {
             Vec::new()
         };
         let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-        let max_edof = self
-            .cells
-            .iter()
-            .map(|cell| cell.dofs.len())
-            .max()
-            .unwrap_or(0);
         let strain_dim = self.material.strain_dim();
         let mut db_buf = if need_tangent {
-            vec![[0.0_f64; MAX_STRAIN_DIM]; max_edof]
+            vec![[0.0_f64; MAX_STRAIN_DIM]; self.workspace.max_edof()]
         } else {
             Vec::new()
         };
-        let mut gp_index = 0usize;
+        let mech_dof_map = &self.mech_dof_map;
+        let material = &self.material;
 
-        for cell in &self.cells {
+        self.workspace.for_each_gauss_point(|cell, gp, gp_index| {
             let ndof = cell.dofs.len();
-            for gp in &cell.gauss {
-                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
-                for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
-                    let mut sum = 0.0_f64;
-                    for col in 0..ndof {
-                        sum += gp.b[(row, col)] * u[cell.dofs[col]];
-                    }
-                    *strain_value = sum;
-                }
-                let mut damage_gp = 0.0_f64;
-                for a in 0..cell.nodes.len() {
-                    damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
-                }
-                let damage_gp = damage_gp.clamp(0.0, 1.0);
-                let state = PhaseFieldState {
-                    history: history[gp_index],
-                };
-                let point = self
-                    .material
-                    .update(&strain[..strain_dim], damage_gp, &state)
-                    .map_err(|err| err.with_element_id(cell.cell_id))?;
-                psi_plus[gp_index] = point.psi_plus;
-                if need_stress {
-                    gp_stress_3d[gp_index] = point.stress_3d;
-                }
-                let fac = gp.fac;
+            let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+            for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
+                let mut sum = 0.0_f64;
                 for col in 0..ndof {
-                    let mut value = 0.0_f64;
-                    for row in 0..strain_dim {
-                        value += gp.b[(row, col)] * point.stress[row];
-                    }
-                    f_int[cell.dofs[col]] += value * fac;
+                    sum += gp.b[(row, col)] * u[cell.dofs[col]];
                 }
-                if need_tangent {
-                    let tangent = self
-                        .material
-                        .tangent(&strain[..strain_dim], damage_gp)
-                        .map_err(|err| err.with_element_id(cell.cell_id))?;
-                    for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
-                        for row in 0..strain_dim {
-                            let mut sum = 0.0_f64;
-                            for inner in 0..strain_dim {
-                                sum += tangent[(row, inner)] * gp.b[(inner, col)];
-                            }
-                            db_col[row] = sum;
+                *strain_value = sum;
+            }
+            let mut damage_gp = 0.0_f64;
+            for a in 0..cell.nodes.len() {
+                damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
+            }
+            let damage_gp = damage_gp.clamp(0.0, 1.0);
+            let state = PhaseFieldState {
+                history: history[gp_index],
+            };
+            let point = material
+                .update(&strain[..strain_dim], damage_gp, &state)
+                .map_err(|err| err.with_element_id(cell.cell_id))?;
+            psi_plus[gp_index] = point.psi_plus;
+            if need_stress {
+                gp_stress_3d[gp_index] = point.stress_3d;
+            }
+            let fac = gp.fac;
+            for col in 0..ndof {
+                let mut value = 0.0_f64;
+                for row in 0..strain_dim {
+                    value += gp.b[(row, col)] * point.stress[row];
+                }
+                f_int[cell.dofs[col]] += value * fac;
+            }
+            if need_tangent {
+                let tangent = material
+                    .tangent(&strain[..strain_dim], damage_gp)
+                    .map_err(|err| err.with_element_id(cell.cell_id))?;
+                for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                    for row in 0..strain_dim {
+                        let mut sum = 0.0_f64;
+                        for inner in 0..strain_dim {
+                            sum += tangent[(row, inner)] * gp.b[(inner, col)];
                         }
+                        db_col[row] = sum;
                     }
-                    for i in 0..ndof {
-                        let global_i = cell.dofs[i];
-                        let Some(row_i) = self.mech_dof_map.free_index[global_i] else {
+                }
+                for i in 0..ndof {
+                    let global_i = cell.dofs[i];
+                    let Some(row_i) = mech_dof_map.free_index[global_i] else {
+                        continue;
+                    };
+                    for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
+                        let global_j = cell.dofs[j];
+                        let Some(col_j) = mech_dof_map.free_index[global_j] else {
                             continue;
                         };
-                        for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
-                            let global_j = cell.dofs[j];
-                            let Some(col_j) = self.mech_dof_map.free_index[global_j] else {
-                                continue;
-                            };
-                            if row_i < col_j {
-                                continue;
-                            }
-                            let mut value = 0.0_f64;
-                            for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
-                                value += gp.b[(row, i)] * db_value;
-                            }
-                            if value != 0.0 {
-                                *k_lower.entry((row_i, col_j)).or_insert(0.0) += value * fac;
-                            }
+                        if row_i < col_j {
+                            continue;
+                        }
+                        let mut value = 0.0_f64;
+                        for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
+                            value += gp.b[(row, i)] * db_value;
+                        }
+                        if value != 0.0 {
+                            *k_lower.entry((row_i, col_j)).or_insert(0.0) += value * fac;
                         }
                     }
                 }
-                gp_index += 1;
             }
-        }
+            Ok(())
+        })?;
 
         let tangent_lower = if need_tangent {
             k_lower
@@ -621,7 +525,7 @@ impl<'a> Workspace<'a> {
         let f_ext_norm = lambda * self.f_ext_free_unit_norm;
         let elastic_force_scale = self.material.youngs_modulus
             * max_displacement_norm(&u, self.mesh.dim)
-            * self.domain_vol.sqrt();
+            * self.workspace.domain_volume().sqrt();
         let internal_force_norm = l2_norm(&evaluation.f_int);
         let roundoff_force_scale = if internal_force_norm <= 1e-12 * elastic_force_scale {
             elastic_force_scale
@@ -696,46 +600,45 @@ impl<'a> Workspace<'a> {
         let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
         let mut rhs = vec![0.0_f64; n_free];
         let mut elim_rhs = vec![0.0_f64; n_free];
-        let mut gp_index = 0usize;
+        let phase_dof_map = &self.phase_dof_map;
+        let dim = self.mesh.dim;
 
-        for cell in &self.cells {
+        self.workspace.for_each_gauss_point(|cell, gp, gp_index| {
             let n = cell.nodes.len();
-            for gp in &cell.gauss {
-                let history_gp = history[gp_index];
-                let reaction = 2.0 * history_gp + gc_over_l;
-                let fac = gp.fac;
-                for a in 0..n {
-                    let node_a = cell.nodes[a];
-                    let shape_a = gp.shape[a];
-                    let grad_a = gp.grads[a];
-                    let free_a = self.phase_dof_map.free_index[node_a];
-                    if let Some(ri) = free_a {
-                        rhs[ri] += 2.0 * history_gp * shape_a * fac;
+            let history_gp = history[gp_index];
+            let reaction = 2.0 * history_gp + gc_over_l;
+            let fac = gp.fac;
+            for a in 0..n {
+                let node_a = cell.nodes[a];
+                let shape_a = gp.shape[a];
+                let grad_a = gp.grads[a];
+                let free_a = phase_dof_map.free_index[node_a];
+                if let Some(ri) = free_a {
+                    rhs[ri] += 2.0 * history_gp * shape_a * fac;
+                }
+                for b in 0..n {
+                    let node_b = cell.nodes[b];
+                    let grad_b = gp.grads[b];
+                    let mut grad_dot = 0.0_f64;
+                    for axis in 0..dim {
+                        grad_dot += grad_a[axis] * grad_b[axis];
                     }
-                    for b in 0..n {
-                        let node_b = cell.nodes[b];
-                        let grad_b = gp.grads[b];
-                        let mut grad_dot = 0.0_f64;
-                        for axis in 0..self.mesh.dim {
-                            grad_dot += grad_a[axis] * grad_b[axis];
-                        }
-                        let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
-                        match (free_a, self.phase_dof_map.free_index[node_b]) {
-                            (Some(ri), Some(col_j)) => {
-                                if ri >= col_j {
-                                    *k_lower.entry((ri, col_j)).or_insert(0.0) += local;
-                                }
+                    let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
+                    match (free_a, phase_dof_map.free_index[node_b]) {
+                        (Some(ri), Some(col_j)) => {
+                            if ri >= col_j {
+                                *k_lower.entry((ri, col_j)).or_insert(0.0) += local;
                             }
-                            (Some(ri), None) => {
-                                elim_rhs[ri] -= local * self.phase_dof_map.prescribed_value[node_b];
-                            }
-                            _ => {}
                         }
+                        (Some(ri), None) => {
+                            elim_rhs[ri] -= local * phase_dof_map.prescribed_value[node_b];
+                        }
+                        _ => {}
                     }
                 }
-                gp_index += 1;
             }
-        }
+            Ok(())
+        })?;
 
         for i in 0..n_free {
             rhs[i] += elim_rhs[i];
@@ -764,7 +667,7 @@ impl<'a> Workspace<'a> {
         let n_nodes = self.mesh.nodes.len();
         let mut u_full = vec![0.0_f64; self.mech_dof_map.n_total];
         let mut damage = self.phase_dof_map.prescribed_value.clone();
-        let mut history = vec![0.0_f64; self.n_gp];
+        let mut history = vec![0.0_f64; self.workspace.n_gp()];
         let mut load_steps: Vec<PhaseFieldLoadStepSummary> = Vec::new();
         let mut n_staggers = 0usize;
         let mut n_cutbacks = 0usize;
@@ -862,7 +765,7 @@ impl<'a> Workspace<'a> {
             }
         }
         for (component, &value) in f_total.iter_mut().take(dim).zip(self.body_force.iter()) {
-            *component += value * self.domain_vol;
+            *component += value * self.workspace.domain_volume();
         }
         let diff_norm = ((reaction_sum[0] + f_total[0]).powi(2)
             + (reaction_sum[1] + f_total[1]).powi(2)
@@ -873,7 +776,7 @@ impl<'a> Workspace<'a> {
         let internal_force_norm = l2_norm(&final_eval.f_int);
         let max_disp_norm = max_displacement_norm(&u_full, dim);
         let elastic_force_scale =
-            self.material.youngs_modulus * max_disp_norm * self.domain_vol.sqrt();
+            self.material.youngs_modulus * max_disp_norm * self.workspace.domain_volume().sqrt();
         let force_scale = f_norm
             .max(reaction_l1_norm)
             .max(internal_force_norm)
@@ -906,7 +809,7 @@ impl<'a> Workspace<'a> {
         let nodal_von_mises = self.nodal_von_mises(&final_eval.gp_stress_3d);
         let report = AnalysisReport {
             n_nodes,
-            n_elements: self.cells.len(),
+            n_elements: self.workspace.cells().len(),
             n_total_dof: n_total,
             n_free_dof: self.mech_dof_map.n_free,
             relative_residual: last_relative_residual,
@@ -1039,7 +942,7 @@ impl<'a> Workspace<'a> {
         let mut stress_sum = vec![[0.0_f64; MAX_STRAIN_DIM]; n_nodes];
         let mut weight_sum = vec![0.0_f64; n_nodes];
         let mut gp_index = 0usize;
-        for cell in &self.cells {
+        for cell in self.workspace.cells() {
             for gp in &cell.gauss {
                 let weight = gp.fac;
                 let stress = gp_stress_3d[gp_index];

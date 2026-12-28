@@ -1,7 +1,7 @@
 use nalgebra::DMatrix;
 
 use super::{
-    ElementResponse, FiniteElement, GaussPointData, b_matrix_2d, ke_from_b_and_j,
+    ElementResponse, FiniteElement, GaussGeometry, GaussPointData, b_matrix_2d, ke_from_b_and_j,
     validate_2d_compute_inputs,
 };
 use crate::error::FemError;
@@ -21,6 +21,36 @@ fn dshape_natural(xi: f64, eta: f64) -> [[f64; 2]; 4] {
         dshape[a][1] = 0.25 * s_eta * (1.0 + s_xi * xi);
     }
     dshape
+}
+
+fn shape_natural(natural: &[f64]) -> Vec<f64> {
+    let xi = natural.first().copied().unwrap_or(0.0);
+    let eta = natural.get(1).copied().unwrap_or(0.0);
+    NODE_SIGNS
+        .iter()
+        .map(|&(s_xi, s_eta)| 0.25 * (1.0 + s_xi * xi) * (1.0 + s_eta * eta))
+        .collect()
+}
+
+pub(crate) fn gauss_geometry(coords: &[[f64; 3]]) -> Result<Vec<GaussGeometry>, FemError> {
+    validate_corners_positive_jacobian(coords)?;
+    let g = 1.0 / 3.0_f64.sqrt();
+    let mut geometry = Vec::with_capacity(4);
+    for xi in [-g, g] {
+        for eta in [-g, g] {
+            let (b, det_j) = b_matrix_2d(&dshape_natural(xi, eta), coords)?;
+            let local_coords = vec![xi, eta];
+            let shape = shape_natural(&local_coords);
+            geometry.push(GaussGeometry {
+                local_coords,
+                weight: 1.0,
+                det_j,
+                shape,
+                b,
+            });
+        }
+    }
+    Ok(geometry)
 }
 
 /// Guard against concave/bowtie quads whose Jacobian becomes non-positive at a
@@ -65,24 +95,19 @@ impl FiniteElement for Quad4 {
         material: &dyn ConstitutiveModel,
     ) -> Result<ElementResponse, FemError> {
         validate_2d_compute_inputs(4, coords, material)?;
-        validate_corners_positive_jacobian(coords)?;
         let d_mat = material.tangent();
+        let geometry = gauss_geometry(coords)?;
         let mut ke = DMatrix::<f64>::zeros(8, 8);
-        let mut gauss = Vec::with_capacity(4);
-
-        let g = 1.0 / 3.0_f64.sqrt();
-        for xi in [-g, g] {
-            for eta in [-g, g] {
-                let (b, det_j) = b_matrix_2d(&dshape_natural(xi, eta), coords)?;
-                ke += ke_from_b_and_j(&b, &d_mat, det_j, 1.0);
-                gauss.push(GaussPointData {
-                    local_coords: vec![xi, eta],
-                    weight: 1.0,
-                    det_j,
-                    strain: vec![0.0; material.strain_dim()],
-                    stress: vec![0.0; material.strain_dim()],
-                });
-            }
+        let mut gauss = Vec::with_capacity(geometry.len());
+        for gp in geometry {
+            ke += ke_from_b_and_j(&gp.b, &d_mat, gp.det_j, gp.weight);
+            gauss.push(GaussPointData {
+                local_coords: gp.local_coords,
+                weight: gp.weight,
+                det_j: gp.det_j,
+                strain: vec![0.0; material.strain_dim()],
+                stress: vec![0.0; material.strain_dim()],
+            });
         }
         Ok(ElementResponse { ke, gauss })
     }
@@ -104,12 +129,7 @@ impl FiniteElement for Quad4 {
     }
 
     fn shape_at(&self, natural: &[f64]) -> Vec<f64> {
-        let xi = natural.first().copied().unwrap_or(0.0);
-        let eta = natural.get(1).copied().unwrap_or(0.0);
-        NODE_SIGNS
-            .iter()
-            .map(|&(s_xi, s_eta)| 0.25 * (1.0 + s_xi * xi) * (1.0 + s_eta * eta))
-            .collect()
+        shape_natural(natural)
     }
 }
 

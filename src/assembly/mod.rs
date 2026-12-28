@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use nalgebra::DMatrix;
 
 use crate::dof::DofMap;
-use crate::element::element_for_cell;
+use crate::element::ke_from_b_and_j;
 use crate::error::FemError;
-use crate::material::{ElasticityKind, LinearElastic};
+use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
 use crate::mesh::{CellType, Mesh};
 use crate::solver::solve_spd_triplets;
+use crate::workspace::{ElementData, ElementKernel, FemWorkspace, GaussData};
 
 /// Result of a linear elastic static solve.
 #[derive(Debug, Clone, PartialEq)]
@@ -300,65 +301,19 @@ pub(crate) fn assemble_free_system(
     let mut elem_cache: Vec<(DMatrix<f64>, Vec<usize>)> =
         Vec::with_capacity(mesh.domain_cells().len());
 
-    for cell in mesh.domain_cells() {
-        if cell.nodes.iter().any(|&n| n >= mesh.nodes.len()) {
-            return Err(FemError::Mesh(format!(
-                "cell {} references out-of-bounds node",
-                cell.id
-            )));
-        }
-        let elem = element_for_cell(cell.cell_type)?;
-        let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let resp = elem
-            .compute(&coords, material)
-            .map_err(|e| e.with_element_id(cell.id))?;
-        let ke = resp.ke;
-        let n_edof = elem.n_nodes() * dim;
-        if ke.nrows() != n_edof || ke.ncols() != n_edof {
-            return Err(FemError::Config(format!(
-                "element stiffness dimension {}x{} does not match expected {n_edof}",
-                ke.nrows(),
-                ke.ncols()
-            )));
-        }
-
-        for gp in &resp.gauss {
-            let shape = elem.shape_at(&gp.local_coords);
-            let fac = gp.weight * gp.det_j;
-            for a in 0..elem.n_nodes() {
-                for i in 0..dim {
-                    f_ext_full[cell.nodes[a] * dim + i] += shape[a] * body_force[i] * fac;
-                }
-            }
-        }
-
-        let mut global_idx = Vec::with_capacity(n_edof);
-        for &node in &cell.nodes {
-            for c in 0..dim {
-                global_idx.push(node * dim + c);
-            }
-        }
-
-        for i in 0..n_edof {
-            let gi = global_idx[i];
-            let Some(ri) = dof_map.free_index[gi] else {
-                continue;
-            };
-            for j in 0..n_edof {
-                let gj = global_idx[j];
-                let kval = ke[(i, j)];
-                if let Some(ci) = dof_map.free_index[gj] {
-                    if ri >= ci {
-                        *k_lower.entry((ri, ci)).or_insert(0.0) += kval;
-                    }
-                } else {
-                    elim_rhs[ri] -= kval * dof_map.prescribed_value[gj];
-                }
-            }
-        }
-
-        elem_cache.push((ke, global_idx));
-    }
+    let workspace = FemWorkspace::new(mesh)?;
+    let mut kernel = LinearAssemblyKernel {
+        dof_map: &dof_map,
+        body_force,
+        dim,
+        d_mat: material.tangent(),
+        k_lower: &mut k_lower,
+        elim_rhs: &mut elim_rhs,
+        f_ext_full: &mut f_ext_full,
+        elem_cache: &mut elem_cache,
+        current_ke: None,
+    };
+    workspace.run_kernel(&mut kernel)?;
 
     let mut b_free = vec![0.0_f64; dof_map.n_free];
     for (dof, &ext_val) in f_ext_full.iter().enumerate() {
@@ -376,6 +331,82 @@ pub(crate) fn assemble_free_system(
         f_ext_full,
         elem_cache,
     })
+}
+
+struct LinearAssemblyKernel<'a> {
+    dof_map: &'a DofMap,
+    body_force: [f64; 3],
+    dim: usize,
+    d_mat: DMatrix<f64>,
+    k_lower: &'a mut BTreeMap<(usize, usize), f64>,
+    elim_rhs: &'a mut [f64],
+    f_ext_full: &'a mut [f64],
+    elem_cache: &'a mut Vec<(DMatrix<f64>, Vec<usize>)>,
+    current_ke: Option<DMatrix<f64>>,
+}
+
+impl ElementKernel for LinearAssemblyKernel<'_> {
+    fn begin_element(&mut self, element: &ElementData) -> Result<(), FemError> {
+        let n_edof = element.dofs.len();
+        self.current_ke = Some(DMatrix::<f64>::zeros(n_edof, n_edof));
+        Ok(())
+    }
+
+    fn visit_gauss_point(
+        &mut self,
+        element: &ElementData,
+        gauss: &GaussData,
+        _gp_index: usize,
+    ) -> Result<(), FemError> {
+        let ke = self
+            .current_ke
+            .as_mut()
+            .expect("begin_element is called before visit_gauss_point");
+        *ke += &ke_from_b_and_j(&gauss.b, &self.d_mat, gauss.det_j, gauss.weight);
+        for a in 0..element.nodes.len() {
+            for i in 0..self.dim {
+                self.f_ext_full[element.nodes[a] * self.dim + i] +=
+                    gauss.shape[a] * self.body_force[i] * gauss.fac;
+            }
+        }
+        Ok(())
+    }
+
+    fn end_element(&mut self, element: &ElementData) -> Result<(), FemError> {
+        let ke = self
+            .current_ke
+            .take()
+            .expect("begin_element is called before end_element");
+        let n_edof = element.dofs.len();
+        if ke.nrows() != n_edof || ke.ncols() != n_edof {
+            return Err(FemError::Config(format!(
+                "element stiffness dimension {}x{} does not match expected {n_edof}",
+                ke.nrows(),
+                ke.ncols()
+            )));
+        }
+
+        for i in 0..n_edof {
+            let gi = element.dofs[i];
+            let Some(ri) = self.dof_map.free_index[gi] else {
+                continue;
+            };
+            for j in 0..n_edof {
+                let gj = element.dofs[j];
+                let kval = ke[(i, j)];
+                if let Some(ci) = self.dof_map.free_index[gj] {
+                    if ri >= ci {
+                        *self.k_lower.entry((ri, ci)).or_insert(0.0) += kval;
+                    }
+                } else {
+                    self.elim_rhs[ri] -= kval * self.dof_map.prescribed_value[gj];
+                }
+            }
+        }
+
+        self.elem_cache.push((ke, element.dofs.clone()));
+        Ok(())
+    }
 }
 
 /// Assemble the linear elastic system, eliminate Dirichlet DOFs (including non-zero

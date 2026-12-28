@@ -1,7 +1,7 @@
 use nalgebra::DMatrix;
 
 use super::{
-    ElementResponse, FiniteElement, GaussPointData, b_matrix_2d, ke_from_b_and_j,
+    ElementResponse, FiniteElement, GaussGeometry, GaussPointData, b_matrix_2d, ke_from_b_and_j,
     validate_2d_compute_inputs,
 };
 use crate::error::FemError;
@@ -13,6 +13,30 @@ pub struct Tri3;
 
 /// Natural-domain derivatives `dN/dxi, dN/deta` for `N = [1-xi-eta, xi, eta]`.
 const DSHAPE_NAT: [[f64; 2]; 3] = [[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0]];
+
+fn shape_natural(natural: &[f64]) -> Vec<f64> {
+    let xi = natural.first().copied().unwrap_or(0.0);
+    let eta = natural.get(1).copied().unwrap_or(0.0);
+    vec![1.0 - xi - eta, xi, eta]
+}
+
+pub(crate) fn gauss_geometry(coords: &[[f64; 3]]) -> Result<Vec<GaussGeometry>, FemError> {
+    // 3-point rule on natural triangle with weights summing to natural area 0.5.
+    let sixth = 1.0 / 6.0;
+    let points = [[4.0 * sixth, sixth], [sixth, 4.0 * sixth], [sixth, sixth]];
+    let mut geometry = Vec::with_capacity(points.len());
+    for point in points {
+        let (b, det_j) = b_matrix_2d(&DSHAPE_NAT, coords)?;
+        geometry.push(GaussGeometry {
+            local_coords: point.to_vec(),
+            weight: sixth,
+            det_j,
+            shape: shape_natural(&point),
+            b,
+        });
+    }
+    Ok(geometry)
+}
 
 impl FiniteElement for Tri3 {
     fn dim(&self) -> usize {
@@ -30,19 +54,15 @@ impl FiniteElement for Tri3 {
     ) -> Result<ElementResponse, FemError> {
         validate_2d_compute_inputs(3, coords, material)?;
         let d_mat = material.tangent();
+        let geometry = gauss_geometry(coords)?;
         let mut ke = DMatrix::<f64>::zeros(6, 6);
-        let mut gauss = Vec::with_capacity(3);
-
-        // 3-point rule on natural triangle with weights summing to natural area 0.5.
-        let sixth = 1.0 / 6.0;
-        let points = [(4.0 * sixth, sixth), (sixth, 4.0 * sixth), (sixth, sixth)];
-        for (xi, eta) in points {
-            let (b, det_j) = b_matrix_2d(&DSHAPE_NAT, coords)?;
-            ke += ke_from_b_and_j(&b, &d_mat, det_j, sixth);
+        let mut gauss = Vec::with_capacity(geometry.len());
+        for gp in geometry {
+            ke += ke_from_b_and_j(&gp.b, &d_mat, gp.det_j, gp.weight);
             gauss.push(GaussPointData {
-                local_coords: vec![xi, eta],
-                weight: sixth,
-                det_j,
+                local_coords: gp.local_coords,
+                weight: gp.weight,
+                det_j: gp.det_j,
                 strain: vec![0.0; material.strain_dim()],
                 stress: vec![0.0; material.strain_dim()],
             });
@@ -66,9 +86,7 @@ impl FiniteElement for Tri3 {
     }
 
     fn shape_at(&self, natural: &[f64]) -> Vec<f64> {
-        let xi = natural.first().copied().unwrap_or(0.0);
-        let eta = natural.get(1).copied().unwrap_or(0.0);
-        vec![1.0 - xi - eta, xi, eta]
+        shape_natural(natural)
     }
 }
 
