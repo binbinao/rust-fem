@@ -13,6 +13,7 @@
 use super::{ElasticityKind, shear_modulus, validate_elastic_constants};
 
 use crate::error::{FemError, FemResult};
+use nalgebra::DMatrix;
 
 const ACTIVE_PLANE_STRAIN: [usize; 3] = [0, 1, 3];
 
@@ -111,6 +112,97 @@ impl PhaseFieldAT2 {
     /// Derivative `g'(d) = -2 (1 - d)`.
     pub fn degradation_derivative(&self, damage: f64) -> f64 {
         -2.0 * (1.0 - damage)
+    }
+
+    /// Consistent mechanical tangent `d stress / d strain` for fixed damage.
+    ///
+    /// The volumetric-deviatoric split makes the tangent piecewise linear:
+    /// tensile volumetric strain uses `g(d) * kappa`, compressive volumetric
+    /// strain uses undegraded `kappa`, and the deviatoric part always uses
+    /// `g(d) * mu`. The returned matrix is symmetric positive definite for
+    /// `0 < = damage <= 1` and `k_res > 0`.
+    pub fn tangent(&self, strain: &[f64], damage: f64) -> FemResult<DMatrix<f64>> {
+        let dim = self.strain_dim();
+        if strain.len() != dim {
+            return Err(FemError::InvalidMaterial(format!(
+                "PhaseFieldAT2 expected {dim} strain components for {:?}, got {}",
+                self.kind,
+                strain.len()
+            )));
+        }
+        if strain.iter().any(|value| !value.is_finite()) {
+            return Err(FemError::InvalidMaterial(
+                "PhaseFieldAT2 strain contains a non-finite value".into(),
+            ));
+        }
+        if !damage.is_finite() || !(0.0..=1.0).contains(&damage) {
+            return Err(FemError::InvalidMaterial(format!(
+                "PhaseFieldAT2 damage must be finite and in [0, 1], got {damage}"
+            )));
+        }
+
+        let mut total = [0.0_f64; 6];
+        match self.kind {
+            ElasticityKind::PlaneStrain => {
+                total[0] = strain[0];
+                total[1] = strain[1];
+                total[3] = strain[2];
+            }
+            ElasticityKind::ThreeDimensional => total.copy_from_slice(strain),
+            ElasticityKind::PlaneStress => {
+                return Err(FemError::InvalidMaterial(
+                    "PhaseFieldAT2 does not support PlaneStress".into(),
+                ));
+            }
+        }
+
+        let shear = shear_modulus(self.youngs_modulus, self.poisson_ratio);
+        let bulk = self.youngs_modulus / (3.0 * (1.0 - 2.0 * self.poisson_ratio));
+        let g = self.degradation(damage);
+        let trace = total[0] + total[1] + total[2];
+        let effective_bulk = if trace > 0.0 { g * bulk } else { bulk };
+        let degraded_shear = g * shear;
+        let dev_factor = 2.0 * degraded_shear;
+
+        let normal_entry = |i: usize, j: usize| {
+            effective_bulk + dev_factor * ((if i == j { 1.0 } else { 0.0 }) - 1.0 / 3.0)
+        };
+
+        let matrix = match self.kind {
+            ElasticityKind::PlaneStrain => DMatrix::from_row_slice(
+                3,
+                3,
+                &[
+                    normal_entry(0, 0),
+                    normal_entry(0, 1),
+                    0.0,
+                    normal_entry(1, 0),
+                    normal_entry(1, 1),
+                    0.0,
+                    0.0,
+                    0.0,
+                    degraded_shear,
+                ],
+            ),
+            ElasticityKind::ThreeDimensional => {
+                let mut values = vec![0.0_f64; 36];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        values[i * 6 + j] = normal_entry(i, j);
+                    }
+                }
+                values[3 * 6 + 3] = degraded_shear;
+                values[4 * 6 + 4] = degraded_shear;
+                values[5 * 6 + 5] = degraded_shear;
+                DMatrix::from_row_slice(6, 6, &values)
+            }
+            ElasticityKind::PlaneStress => {
+                return Err(FemError::InvalidMaterial(
+                    "PhaseFieldAT2 does not support PlaneStress".into(),
+                ));
+            }
+        };
+        Ok(matrix)
     }
 
     /// Evaluate stress, split energies, and updated history at one material point.
