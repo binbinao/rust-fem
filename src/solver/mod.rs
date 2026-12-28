@@ -39,6 +39,7 @@ struct SymbolicCache {
 pub struct SpdSolver {
     cache: Option<SymbolicCache>,
     csc_values: Vec<f64>,
+    #[cfg(test)]
     symbolic_builds: usize,
 }
 
@@ -54,6 +55,7 @@ impl SpdSolver {
         Self {
             cache: None,
             csc_values: Vec::new(),
+            #[cfg(test)]
             symbolic_builds: 0,
         }
     }
@@ -140,7 +142,10 @@ impl SpdSolver {
             });
             self.csc_values.clear();
             self.csc_values.resize(pattern.nnz(), 0.0);
-            self.symbolic_builds += 1;
+            #[cfg(test)]
+            {
+                self.symbolic_builds += 1;
+            }
         } else if self.csc_values.len() != pattern.nnz() {
             self.csc_values.resize(pattern.nnz(), 0.0);
         }

@@ -15,11 +15,43 @@
 //! gradients, `B`, `det_j`, weight, physical factor and nodal connectivity) for
 //! future shell/contact contributions without another solver copy.
 
+use std::cell::RefCell;
+
 use nalgebra::DMatrix;
 
 use crate::element::{element_for_cell, element_gauss_geometry};
 use crate::error::FemError;
 use crate::mesh::{CellType, Mesh};
+
+/// Row width of the per-thread element scratch buffer. It fits the widest
+/// current per-Gauss tangent scratch: 3D Neo-Hookean gradients (`dim * dim = 9`)
+/// and 3D Voigt strain rows (`6`).
+pub(crate) const ELEMENT_SCRATCH_COMPONENTS: usize = 9;
+
+thread_local! {
+    static ELEMENT_SCRATCH: RefCell<Vec<[f64; ELEMENT_SCRATCH_COMPONENTS]>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f` with a zeroed thread-local scratch buffer holding at least `rows`
+/// rows. Callers pass [`FemWorkspace::max_edof`] so parallel workers reuse
+/// per-element tangent scratch instead of allocating inside hot closures.
+pub(crate) fn with_element_scratch<R>(
+    rows: usize,
+    f: impl FnOnce(&mut [[f64; ELEMENT_SCRATCH_COMPONENTS]]) -> R,
+) -> R {
+    ELEMENT_SCRATCH.with(|cell| {
+        let mut buffer = cell.borrow_mut();
+        if buffer.len() < rows {
+            buffer.resize(rows, [0.0; ELEMENT_SCRATCH_COMPONENTS]);
+        }
+        let scratch = &mut buffer[..rows];
+        for row in scratch.iter_mut() {
+            row.fill(0.0);
+        }
+        f(scratch)
+    })
+}
 
 /// Precomputed geometry at one Gauss point of a domain element.
 #[derive(Debug, Clone, PartialEq)]
