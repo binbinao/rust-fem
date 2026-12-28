@@ -41,6 +41,26 @@ fn run_cli(case_path: PathBuf) -> FemResult<()> {
         let result = PhaseFieldStaticAnalysis::run(&mesh, &cfg)?;
         return print_report(&result.cli_report());
     }
+    if cfg.contact.is_some() {
+        let issues = validate(&mesh, &cfg);
+        if !issues.is_empty() {
+            let details = issues
+                .iter()
+                .map(|issue| format!("{}: {}", issue.code, issue.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(FemError::Config(format!(
+                "contact case validation failed: {details}"
+            )));
+        }
+        // LinearElastic and J2Plasticity contact cases share the load-stepped
+        // active-set contact Newton path; unsupported materials/models are
+        // rejected by validation above.
+        let result = NonlinearStaticAnalysis::run(&mesh, &cfg)?;
+        let report = result.cli_report();
+        print_report(&report)?;
+        return Ok(());
+    }
     match cfg.resolved_material()? {
         ResolvedMaterial::LinearElastic(_) => {
             if cfg.nonlinear.is_some() {

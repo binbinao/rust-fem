@@ -58,24 +58,53 @@ pub struct LoadStepSummary {
 }
 
 /// Contact diagnostics for one converged nonlinear load step.
+///
+/// Serialized as one entry of [`ContactSummary::load_steps`], aligned by index
+/// with [`NonlinearAnalysisResult::load_steps`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContactLoadStepSummary {
+    /// Number of slave contact points active at the converged step state.
     pub n_active_contacts: usize,
+    /// Maximum normal penetration over all contact constraints at the step.
     pub max_penetration: f64,
 }
 
 /// Optional contact summary attached to a nonlinear analysis result when the
 /// case configures contact.
+///
+/// Serialized under `contact` in CLI stdout and JSON exports. The field is
+/// omitted entirely for non-contact analyses so Phase 1–3 output is unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContactSummary {
+    /// Number of configured master/slave contact pairs.
     pub n_contact_pairs: usize,
+    /// Final number of active (closed/penetrating) contact points.
     pub n_active_contacts: usize,
+    /// Final maximum normal penetration (non-negative).
     pub max_penetration: f64,
+    /// Per-load-step contact summaries, aligned with the main `load_steps`.
     #[serde(default)]
     pub load_steps: Vec<ContactLoadStepSummary>,
 }
 
 /// Result of a nonlinear static analysis.
+///
+/// # Contact result contract
+/// When the case configures `contact`, `contact` and `nodal_contact_pressure`
+/// are `Some` and serialized by CLI/JSON together with the existing nonlinear
+/// fields:
+/// - `contact.n_contact_pairs`: configured pair count.
+/// - `contact.n_active_contacts`, `contact.max_penetration`: final active-set
+///   diagnostics.
+/// - `contact.load_steps`: per-converged-load-step active count and maximum
+///   penetration, aligned with `load_steps`.
+/// - `nodal_contact_pressure`: node scalar contact pressure (zero on free or
+///   inactive nodes), emitted as VTU `ContactPressure` and JSON
+///   `nodal_contact_pressure`.
+///
+/// Non-contact analyses keep `contact = None` and
+/// `nodal_contact_pressure = None`; both fields are skipped from serialization
+/// so existing Phase 1–3 CLI, VTU, and JSON outputs are unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NonlinearAnalysisResult {
     pub report: AnalysisReport,
