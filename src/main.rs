@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
-use rust_fem::analysis::{LinearStaticAnalysis, NonlinearStaticAnalysis, PhaseFieldStaticAnalysis};
+use rust_fem::analysis::{
+    LinearStaticAnalysis, NonlinearStaticAnalysis, PhaseFieldStaticAnalysis, ShellStaticAnalysis,
+};
 use rust_fem::error::{FemError, FemResult};
 use rust_fem::io::CaseConfig;
-use rust_fem::material::ResolvedMaterial;
+use rust_fem::material::{ElasticityKind, ResolvedMaterial};
 use rust_fem::mesh::read_gmsh_22;
 use rust_fem::validation::validate;
 
@@ -17,6 +19,13 @@ fn print_report<T: serde::Serialize>(report: &T) -> FemResult<()> {
 fn run_cli(case_path: PathBuf) -> FemResult<()> {
     let cfg = CaseConfig::from_file(&case_path)?;
     let mesh = read_gmsh_22(&cfg.mesh_path)?;
+    if cfg.material.kind == ElasticityKind::Shell || cfg.shell.is_some() {
+        let result = ShellStaticAnalysis::run(&mesh, &cfg)?;
+        let shell = cfg
+            .shell
+            .ok_or_else(|| FemError::Config("shell configuration block is required".into()))?;
+        return print_report(&result.cli_report(&shell));
+    }
     if cfg.fracture.is_some() {
         let issues = validate(&mesh, &cfg);
         if !issues.is_empty() {

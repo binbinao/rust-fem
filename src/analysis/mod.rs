@@ -16,6 +16,7 @@ use crate::workspace::FemWorkspace;
 
 mod nonlinear;
 mod phase_field;
+mod shell;
 pub use nonlinear::{
     LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
 };
@@ -23,6 +24,7 @@ pub use phase_field::{
     PhaseFieldAnalysisResult, PhaseFieldCliReport, PhaseFieldLoadStepSummary,
     PhaseFieldStaticAnalysis,
 };
+pub use shell::{ShellCliReport, ShellStaticAnalysis};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisReport {
@@ -114,6 +116,43 @@ pub fn build_dirichlet_dofs(
     mesh: &Mesh,
     specs: &[DirichletSpec],
 ) -> Result<Vec<(usize, usize, f64)>, FemError> {
+    build_dirichlet_dofs_limited(
+        mesh,
+        specs,
+        mesh.dim,
+        mesh.dim,
+        DirichletComponentScope::Continuum,
+    )
+}
+
+/// Build shell Dirichlet tuples with components `0..5` (3 translations + 3
+/// rotations) indexed by the 6-DOF/node node-interleaved layout.
+pub(crate) fn build_shell_dirichlet_dofs(
+    mesh: &Mesh,
+    specs: &[DirichletSpec],
+) -> Result<Vec<(usize, usize, f64)>, FemError> {
+    build_dirichlet_dofs_limited(
+        mesh,
+        specs,
+        SHELL_DOF_PER_NODE,
+        SHELL_DOF_PER_NODE,
+        DirichletComponentScope::Shell,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum DirichletComponentScope {
+    Continuum,
+    Shell,
+}
+
+fn build_dirichlet_dofs_limited(
+    mesh: &Mesh,
+    specs: &[DirichletSpec],
+    component_limit: usize,
+    dof_stride: usize,
+    component_scope: DirichletComponentScope,
+) -> Result<Vec<(usize, usize, f64)>, FemError> {
     if mesh.dim == 0 {
         return Err(FemError::Config("mesh dimension must be positive".into()));
     }
@@ -132,11 +171,16 @@ pub fn build_dirichlet_dofs(
             ));
         }
         for &comp in &spec.components {
-            if comp >= mesh.dim {
-                return Err(FemError::Config(format!(
-                    "Dirichlet component {comp} out of bounds for mesh.dim = {}",
-                    mesh.dim
-                )));
+            if comp >= component_limit {
+                return Err(FemError::Config(match component_scope {
+                    DirichletComponentScope::Continuum => format!(
+                        "Dirichlet component {comp} out of bounds for mesh.dim = {}",
+                        mesh.dim
+                    ),
+                    DirichletComponentScope::Shell => format!(
+                        "Dirichlet component {comp} out of bounds for shell analysis; valid components are 0..5"
+                    ),
+                }));
             }
         }
         let value = spec.value.unwrap_or(0.0);
@@ -212,7 +256,7 @@ pub fn build_dirichlet_dofs(
                     let tol = 1e-12 * prev.abs().max(value.abs()).max(1.0);
                     if (prev - value).abs() > tol {
                         return Err(FemError::ConflictingConstraint {
-                            dof: node * mesh.dim + comp,
+                            dof: node * dof_stride + comp,
                             v1: prev,
                             v2: value,
                         });
