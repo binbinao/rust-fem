@@ -6,7 +6,7 @@ use crate::dof::DofMap;
 use crate::element::ke_from_b_and_j;
 use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
-use crate::mesh::{CellType, Mesh};
+use crate::mesh::Mesh;
 use crate::solver::SpdSolver;
 use crate::sparse::{
     FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace,
@@ -58,88 +58,6 @@ pub(crate) fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Res
     Ok(())
 }
 
-/// Shape functions and natural derivatives `[dN/dxi, dN/deta]` for 3D boundary faces.
-fn face_shape_and_derivs(cell_type: CellType, xi: f64, eta: f64) -> (Vec<f64>, Vec<[f64; 2]>) {
-    match cell_type {
-        CellType::Tri3 => (
-            vec![1.0 - xi - eta, xi, eta],
-            vec![[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0]],
-        ),
-        CellType::Quad4 => {
-            let n = vec![
-                0.25 * (1.0 - xi) * (1.0 - eta),
-                0.25 * (1.0 + xi) * (1.0 - eta),
-                0.25 * (1.0 + xi) * (1.0 + eta),
-                0.25 * (1.0 - xi) * (1.0 + eta),
-            ];
-            let dn = vec![
-                [-0.25 * (1.0 - eta), -0.25 * (1.0 - xi)],
-                [0.25 * (1.0 - eta), -0.25 * (1.0 + xi)],
-                [0.25 * (1.0 + eta), 0.25 * (1.0 + xi)],
-                [-0.25 * (1.0 + eta), 0.25 * (1.0 - xi)],
-            ];
-            (n, dn)
-        }
-        _ => unreachable!("unsupported face cell type"),
-    }
-}
-
-pub(crate) fn boundary_line_length_2d(x0: [f64; 3], x1: [f64; 3]) -> f64 {
-    let dx = x1[0] - x0[0];
-    let dy = x1[1] - x0[1];
-    (dx * dx + dy * dy).sqrt()
-}
-
-pub(crate) fn boundary_face_quadrature(cell_type: CellType) -> Vec<(f64, f64, f64)> {
-    let xi_g = 1.0 / 3.0_f64.sqrt();
-    let sixth = 1.0 / 6.0;
-    match cell_type {
-        CellType::Tri3 => vec![
-            (4.0 * sixth, sixth, sixth),
-            (sixth, 4.0 * sixth, sixth),
-            (sixth, sixth, sixth),
-        ],
-        CellType::Quad4 => vec![
-            (-xi_g, -xi_g, 1.0),
-            (xi_g, -xi_g, 1.0),
-            (xi_g, xi_g, 1.0),
-            (-xi_g, xi_g, 1.0),
-        ],
-        _ => Vec::new(),
-    }
-}
-
-pub(crate) struct BoundaryFacePoint {
-    pub shape: Vec<f64>,
-    pub area_element: f64,
-}
-
-pub(crate) fn boundary_face_point(
-    cell_type: CellType,
-    coords: &[[f64; 3]],
-    xi: f64,
-    eta: f64,
-    weight: f64,
-) -> BoundaryFacePoint {
-    let (shape, dn) = face_shape_and_derivs(cell_type, xi, eta);
-    let mut j_s = [[0.0_f64; 2]; 3];
-    for (a, dna) in dn.iter().enumerate() {
-        for i in 0..3 {
-            for j in 0..2 {
-                j_s[i][j] += dna[j] * coords[a][i];
-            }
-        }
-    }
-    let g00 = j_s[0][0] * j_s[0][0] + j_s[1][0] * j_s[1][0] + j_s[2][0] * j_s[2][0];
-    let g01 = j_s[0][0] * j_s[0][1] + j_s[1][0] * j_s[1][1] + j_s[2][0] * j_s[2][1];
-    let g11 = j_s[0][1] * j_s[0][1] + j_s[1][1] * j_s[1][1] + j_s[2][1] * j_s[2][1];
-    let area_element = (g00 * g11 - g01 * g01).max(0.0).sqrt() * weight;
-    BoundaryFacePoint {
-        shape,
-        area_element,
-    }
-}
-
 pub(crate) fn integrate_surface_traction(
     mesh: &Mesh,
     st: &SurfaceTraction,
@@ -147,70 +65,19 @@ pub(crate) fn integrate_surface_traction(
 ) -> Result<(), FemError> {
     validate_vector_3d(&st.traction, mesh.dim, "surface traction")?;
     let tag = mesh.find_physical_tag(mesh.dim - 1, &st.physical_name_or_tag)?;
-    let bcells = mesh.boundary_cells(tag)?;
+    let topology = mesh.topology()?;
+    let bcells = topology.boundary_cell_indices(tag)?;
     let dim = mesh.dim;
 
-    for cell in bcells {
-        match (dim, cell.cell_type) {
-            (2, CellType::Line2) => {
-                if cell.nodes.len() != 2 || cell.nodes.iter().any(|&n| n >= mesh.nodes.len()) {
-                    return Err(FemError::Mesh(format!(
-                        "invalid boundary Line2 connectivity: {:?}",
-                        cell.nodes
-                    )));
+    for cell_index in bcells {
+        let cell = &mesh.cells[cell_index];
+        let quadrature = topology.boundary_cell_quadrature(cell_index)?;
+        for point in quadrature {
+            for a in 0..cell.nodes.len() {
+                for i in 0..dim {
+                    f_ext[cell.nodes[a] * dim + i] +=
+                        point.shape[a] * st.traction[i] * point.measure_element;
                 }
-                let x0 = mesh.nodes[cell.nodes[0]];
-                let x1 = mesh.nodes[cell.nodes[1]];
-                let l = boundary_line_length_2d(x0, x1);
-                if !l.is_finite() || l < 1e-14 {
-                    return Err(FemError::Mesh(format!(
-                        "degenerate Line2 boundary edge length {l} in cell {}",
-                        cell.id
-                    )));
-                }
-                let xi_gauss = 1.0 / 3.0_f64.sqrt();
-                for xi in [-xi_gauss, xi_gauss] {
-                    let shape = [0.5 * (1.0 - xi), 0.5 * (1.0 + xi)];
-                    let d_length = (l / 2.0) * 1.0;
-                    for a in 0..2 {
-                        for i in 0..2 {
-                            f_ext[cell.nodes[a] * dim + i] += shape[a] * st.traction[i] * d_length;
-                        }
-                    }
-                }
-            }
-            (3, CellType::Tri3) | (3, CellType::Quad4) => {
-                let expected = cell.cell_type.node_count();
-                if cell.nodes.len() != expected || cell.nodes.iter().any(|&n| n >= mesh.nodes.len())
-                {
-                    return Err(FemError::Mesh(format!(
-                        "invalid boundary face connectivity: {:?}",
-                        cell.nodes
-                    )));
-                }
-                let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-
-                for (xi, eta, w) in boundary_face_quadrature(cell.cell_type) {
-                    let point = boundary_face_point(cell.cell_type, &coords, xi, eta, w);
-                    let d_a = point.area_element;
-                    if !d_a.is_finite() || d_a <= 1e-14 {
-                        return Err(FemError::Mesh(format!(
-                            "degenerate boundary face area element {d_a} in cell {}",
-                            cell.id
-                        )));
-                    }
-                    for a in 0..expected {
-                        for i in 0..3 {
-                            f_ext[cell.nodes[a] * dim + i] += point.shape[a] * st.traction[i] * d_a;
-                        }
-                    }
-                }
-            }
-            _ => {
-                return Err(FemError::Mesh(format!(
-                    "unsupported boundary cell type {:?} for mesh dimension {dim}",
-                    cell.cell_type
-                )));
             }
         }
     }

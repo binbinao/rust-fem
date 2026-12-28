@@ -1,8 +1,10 @@
 pub mod generate;
 pub mod gmsh;
+pub mod topology;
 
 pub use generate::{structured_hex, structured_quad};
 pub use gmsh::{read_gmsh_22, read_gmsh_22_str};
+pub use topology::{BoundaryQuadraturePoint, FaceKey, MeshFace, MeshTopology};
 
 use crate::error::FemError;
 
@@ -70,6 +72,12 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Derive a read-only [`MeshTopology`] index beside this mesh without
+    /// mutating its nodes, cells or physical groups.
+    pub fn topology(&self) -> Result<MeshTopology<'_>, FemError> {
+        MeshTopology::new(self)
+    }
+
     /// Cells whose topological dimension equals `self.dim`.
     pub fn domain_cells(&self) -> Vec<&Cell> {
         self.cells
@@ -83,6 +91,16 @@ impl Mesh {
     /// If `physical_groups` has entries for dimension `dim - 1`, `tag` must be
     /// declared among them; otherwise tags are matched directly against cells.
     pub fn boundary_cells(&self, tag: i32) -> Result<Vec<&Cell>, FemError> {
+        Ok(self
+            .boundary_cell_indices(tag)?
+            .into_iter()
+            .map(|index| &self.cells[index])
+            .collect())
+    }
+
+    /// Indices into `self.cells` of boundary cells matching
+    /// [`Mesh::boundary_cells`] physical-group resolution.
+    pub(crate) fn boundary_cell_indices(&self, tag: i32) -> Result<Vec<usize>, FemError> {
         if self.dim == 0 {
             return Err(FemError::Mesh(
                 "cannot query boundary cells on a 0-dimensional mesh".into(),
@@ -101,10 +119,12 @@ impl Mesh {
             )));
         }
 
-        let matched: Vec<&Cell> = self
+        let matched: Vec<usize> = self
             .cells
             .iter()
-            .filter(|c| c.cell_type.dim() == b_dim && c.physical_tag == Some(tag))
+            .enumerate()
+            .filter(|(_, c)| c.cell_type.dim() == b_dim && c.physical_tag == Some(tag))
+            .map(|(index, _)| index)
             .collect();
         if matched.is_empty() {
             return Err(FemError::Mesh(format!(
