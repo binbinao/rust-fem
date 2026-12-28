@@ -275,57 +275,8 @@ fn max_displacement_norm(u_full: &[f64], dim: usize) -> f64 {
 }
 
 fn validate_solver_config(nl: &NonlinearConfig) -> Result<(), FemError> {
-    if !nl.initial_increment.is_finite() || nl.initial_increment <= 0.0 {
-        return Err(FemError::Config(format!(
-            "nonlinear.initial_increment must be finite and positive, got {}",
-            nl.initial_increment
-        )));
-    }
-    if !nl.min_increment.is_finite() || nl.min_increment <= 0.0 {
-        return Err(FemError::Config(format!(
-            "nonlinear.min_increment must be finite and positive, got {}",
-            nl.min_increment
-        )));
-    }
-    if !nl.max_increment.is_finite()
-        || nl.max_increment <= 0.0
-        || nl.max_increment > 1.0
-        || nl.min_increment > nl.max_increment
-    {
-        return Err(FemError::Config(format!(
-            "nonlinear.max_increment must satisfy 0 < min_increment <= max_increment <= 1, got {}",
-            nl.max_increment
-        )));
-    }
-    if nl.initial_increment < nl.min_increment || nl.initial_increment > nl.max_increment {
-        return Err(FemError::Config(format!(
-            "nonlinear.initial_increment must lie in [min_increment, max_increment], got {}",
-            nl.initial_increment
-        )));
-    }
-    if nl.max_iterations < 1 {
-        return Err(FemError::Config(format!(
-            "nonlinear.max_iterations must be >= 1, got {}",
-            nl.max_iterations
-        )));
-    }
-    if nl.max_steps < 1 {
-        return Err(FemError::Config(format!(
-            "nonlinear.max_steps must be >= 1, got {}",
-            nl.max_steps
-        )));
-    }
-    if !nl.residual_tolerance.is_finite() || nl.residual_tolerance <= 0.0 {
-        return Err(FemError::Config(format!(
-            "nonlinear.residual_tolerance must be finite and positive, got {}",
-            nl.residual_tolerance
-        )));
-    }
-    if !nl.displacement_tolerance.is_finite() || nl.displacement_tolerance <= 0.0 {
-        return Err(FemError::Config(format!(
-            "nonlinear.displacement_tolerance must be finite and positive, got {}",
-            nl.displacement_tolerance
-        )));
+    if let Some(violation) = nl.invariant_violations().into_iter().next() {
+        return Err(FemError::Config(violation.message));
     }
     Ok(())
 }
@@ -954,8 +905,18 @@ impl<'a> Workspace<'a> {
             + (reaction_sum[2] + f_total[2]).powi(2))
         .sqrt();
         let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2)).sqrt();
-        let reaction_l1_norm: f64 = reaction_forces.iter().map(|value| value.abs()).sum();
-        let denominator = f_norm.max(0.5 * reaction_l1_norm).max(1e-30);
+        let reaction_l1_norm: f64 = reaction_sum.iter().map(|r| r.abs()).sum();
+        let internal_force_norm = l2_norm(&final_eval.f_int);
+        let net_load_scale = f_norm.max(0.5 * reaction_l1_norm);
+        // With no net external load (e.g. prescribed-displacement patch cases),
+        // both f_total and reaction_sum cancel to roundoff; fall back to the
+        // internal force magnitude instead of dividing roundoff by roundoff.
+        let denominator = if net_load_scale > 1e-8 * internal_force_norm {
+            net_load_scale
+        } else {
+            net_load_scale.max(0.5 * internal_force_norm)
+        }
+        .max(1e-30);
         let equilibrium_rel_error = diff_norm / denominator;
         if !equilibrium_rel_error.is_finite() || equilibrium_rel_error > nl.residual_tolerance {
             return Err(FemError::NonlinearSolveFailed {
@@ -1246,8 +1207,17 @@ mod tests {
         assert_abs_diff_eq!(seen_alphas[0], 1.0, epsilon = 0.0);
         assert_abs_diff_eq!(seen_alphas[1], 0.5, epsilon = 0.0);
         assert_abs_diff_eq!(seen_alphas[2], 0.25, epsilon = 0.0);
-        assert_eq!(accepted.u, vec![1.0e12]);
-        assert_eq!(accepted.trial_states, vec![state_with_peeq(0.25)]);
+        assert_eq!(accepted.u.len(), 1);
+        assert_abs_diff_eq!(accepted.u[0], 1.0e12, epsilon = 0.0);
+        assert_eq!(accepted.trial_states.len(), 1);
+        for (got, want) in accepted.trial_states[0].plastic_strain.iter().zip([0.0; 6]) {
+            assert_abs_diff_eq!(*got, want, epsilon = 0.0);
+        }
+        assert_abs_diff_eq!(
+            accepted.trial_states[0].equivalent_plastic_strain,
+            0.25,
+            epsilon = 0.0
+        );
         assert!(accepted.converged);
         assert_abs_diff_eq!(accepted.increment_norm, 0.5, epsilon = 1e-15);
         assert_abs_diff_eq!(accepted.relative_residual, 0.0, epsilon = 0.0);

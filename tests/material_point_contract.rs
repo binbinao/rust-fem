@@ -448,9 +448,18 @@ fn neo_hookean_uniaxial_stretch_matches_closed_form() {
         let pk1 = material.pk1_stress(&f).unwrap();
         let cauchy = material.cauchy_stress(&f).unwrap();
         let tangent = material.consistent_tangent(&f).unwrap();
-        assert_eq!(pk1, response.pk1);
-        assert_eq!(cauchy, response.cauchy);
-        assert_eq!(tangent, response.tangent);
+        for i in 0..3 {
+            for j in 0..3 {
+                assert_abs_diff_eq!(pk1[i][j], response.pk1[i][j], epsilon = 1e-12);
+                assert_abs_diff_eq!(cauchy[i][j], response.cauchy[i][j], epsilon = 1e-12);
+            }
+        }
+        assert_eq!(tangent.shape(), response.tangent.shape());
+        for i in 0..9 {
+            for j in 0..9 {
+                assert_abs_diff_eq!(tangent[(i, j)], response.tangent[(i, j)], epsilon = 1e-9);
+            }
+        }
     }
 }
 

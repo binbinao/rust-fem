@@ -57,6 +57,7 @@ Phase 1 的 `rust-fem` 只覆盖各向同性线弹性静力分析：`Material` �
 - 非线性使用独立的 `NonlinearStaticAnalysis` API；`CaseConfig::material()` 保留为线性兼容入口，并新增按 `material.model` 解析材料模型的能力。
 - 非线性支持 `PlaneStrain` 与 `ThreeDimensional`，支持 Tri3、Quad4、Tet4、Hex8；非线性 `PlaneStress` 在 `validate` 中拒绝。
 - 不改变现有 core 约定：浮点比较使用 `approx` 容差；单元参考构型 Jacobian 与有限应变变形梯度检查均不使用 `abs`；Dirichlet 约束使用 Free-DOF elimination；2D/3D Voigt 顺序与节点交错 DOF 约定保持与 Phase 1 一致。
+- 保留并记录 Phase 1 遗留的 Tri3 3 点求积坐标修正（`src/element/tri3.rs`、`src/assembly/mod.rs`）：将三角参考域上非精确的 3 个积分点修正为二次精确规则的 $(1/6,1/6)$、$(4/6,1/6)$、$(1/6,4/6)$。该修正是 Phase 2 Tet4 三角面边界 Traction 精确积分的前置；线性 2D Tri3 因常应变 B 矩阵与常 Jacobian 结果不受影响，线性 Tet4 的三角面边界 Traction（含非均匀面力）节点分配由此被修正，不属于静默范围扩张。
 
 ### 配置与校验
 

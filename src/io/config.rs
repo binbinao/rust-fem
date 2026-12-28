@@ -67,6 +67,95 @@ impl Default for NonlinearConfig {
     }
 }
 
+/// One violated [`NonlinearConfig`] invariant, shared by static configuration
+/// validation and solver-time configuration checks.
+pub(crate) struct NonlinearConfigViolation {
+    pub field: &'static str,
+    pub message: String,
+}
+
+impl NonlinearConfig {
+    pub(crate) fn invariant_violations(&self) -> Vec<NonlinearConfigViolation> {
+        let mut violations = Vec::new();
+        let mut push = |field: &'static str, message: String| {
+            violations.push(NonlinearConfigViolation { field, message });
+        };
+
+        if !self.min_increment.is_finite() || self.min_increment <= 0.0 {
+            push(
+                "min_increment",
+                format!(
+                    "nonlinear.min_increment must be finite and positive, got {}",
+                    self.min_increment
+                ),
+            );
+        }
+        let min_exceeds_max = self.min_increment.is_finite()
+            && self.max_increment.is_finite()
+            && self.min_increment > 0.0
+            && self.min_increment > self.max_increment;
+        if !self.max_increment.is_finite()
+            || self.max_increment <= 0.0
+            || self.max_increment > 1.0
+            || min_exceeds_max
+        {
+            push(
+                "max_increment",
+                format!(
+                    "nonlinear.max_increment must satisfy 0 < min_increment <= max_increment <= 1, got {}",
+                    self.max_increment
+                ),
+            );
+        }
+        let outside_bounds = (self.min_increment.is_finite()
+            && self.initial_increment < self.min_increment)
+            || (self.max_increment.is_finite() && self.initial_increment > self.max_increment);
+        if !self.initial_increment.is_finite() || self.initial_increment <= 0.0 || outside_bounds {
+            push(
+                "initial_increment",
+                format!(
+                    "nonlinear.initial_increment must satisfy min_increment <= initial_increment <= max_increment, got {}",
+                    self.initial_increment
+                ),
+            );
+        }
+        if self.max_iterations < 1 {
+            push(
+                "max_iterations",
+                format!(
+                    "nonlinear.max_iterations must be >= 1, got {}",
+                    self.max_iterations
+                ),
+            );
+        }
+        if self.max_steps < 1 {
+            push(
+                "max_steps",
+                format!("nonlinear.max_steps must be >= 1, got {}", self.max_steps),
+            );
+        }
+        if !self.residual_tolerance.is_finite() || self.residual_tolerance <= 0.0 {
+            push(
+                "residual_tolerance",
+                format!(
+                    "nonlinear.residual_tolerance must be finite and positive, got {}",
+                    self.residual_tolerance
+                ),
+            );
+        }
+        if !self.displacement_tolerance.is_finite() || self.displacement_tolerance <= 0.0 {
+            push(
+                "displacement_tolerance",
+                format!(
+                    "nonlinear.displacement_tolerance must be finite and positive, got {}",
+                    self.displacement_tolerance
+                ),
+            );
+        }
+        violations
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSpec {
     #[serde(default, skip_serializing_if = "MaterialModel::is_linear_elastic")]

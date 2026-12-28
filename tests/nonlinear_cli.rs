@@ -369,7 +369,7 @@ fn cli_dispatches_j2_tri3_tet4_hex8_and_outputs_contract() {
             "{name}: VTU cell count"
         );
         for type_code in types {
-            assert_eq!(type_code, vtk_type, "{name}: VTU domain cell type");
+            assert_relative_eq!(type_code, vtk_type, max_relative = 0.0, epsilon = 1e-12);
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -435,11 +435,19 @@ fn cli_dispatches_j2_quad4_and_failure_writes_no_files() {
     assert!(stdout["equilibrium_rel_error"].as_f64().unwrap() <= 1e-8);
     assert_eq!(stdout["n_load_steps"].as_u64().unwrap(), 4);
     assert_eq!(stdout["n_cutbacks"].as_u64().unwrap(), 0);
-    assert_eq!(stdout["final_load_factor"].as_f64().unwrap(), 1.0);
+    assert_relative_eq!(
+        stdout["final_load_factor"].as_f64().unwrap(),
+        1.0,
+        epsilon = 1e-12
+    );
     let load_steps = stdout["load_steps"].as_array().unwrap();
     assert_eq!(load_steps.len(), 4);
-    for (step, expected_factor) in load_steps.iter().zip([0.25, 0.5, 0.75, 1.0]) {
-        assert_eq!(step["load_factor"].as_f64().unwrap(), expected_factor);
+    for (step, expected_factor) in load_steps.iter().zip([0.25_f64, 0.5, 0.75, 1.0]) {
+        assert_relative_eq!(
+            step["load_factor"].as_f64().unwrap(),
+            expected_factor,
+            epsilon = 1e-12
+        );
         assert!(step["iterations"].as_u64().unwrap() >= 1);
         assert!(step["relative_residual"].as_f64().unwrap() <= 1e-8);
         assert!(step["displacement_increment_norm"].as_f64().unwrap() >= 0.0);
@@ -460,7 +468,12 @@ fn cli_dispatches_j2_quad4_and_failure_writes_no_files() {
     let result = NonlinearStaticAnalysis::solve(&mesh, &cfg).unwrap();
     assert_eq!(result.load_steps.len(), 4);
     assert_eq!(result.n_cutbacks, 0);
-    assert_eq!(result.report.relative_residual, stdout["relative_residual"]);
+    assert_relative_eq!(
+        result.report.relative_residual,
+        stdout["relative_residual"].as_f64().unwrap(),
+        max_relative = 0.0,
+        epsilon = 1e-15
+    );
     assert_eq!(
         result.n_newton_iterations,
         stdout["n_newton_iterations"].as_u64().unwrap() as usize
@@ -858,5 +871,54 @@ fn cli_neo_hookean_invalid_det_f_writes_no_files() {
     );
     assert!(!dir.join("out/result.vtu").exists());
     assert!(!dir.join("out/result.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_rejects_linear_material_with_nonlinear_block_and_writes_no_files() {
+    let dir = common::temp_dir("linear-nonlinear-block");
+    std::fs::write(dir.join("mesh.msh"), MSH_QUAD_STRIP).unwrap();
+    let case_path = write_case_file(
+        &dir,
+        "case.json",
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": {
+                "model": "LinearElastic",
+                "youngs_modulus": 210000.0,
+                "poisson_ratio": 0.3,
+                "kind": "PlaneStrain"
+            },
+            "dirichlet": [ { "group": "left", "components": [0, 1] } ],
+            "surface_tractions": [ { "group": "right", "traction": [100.0, 0.0, 0.0] } ],
+            "nonlinear": { "initial_increment": 0.25 },
+            "output_vtu": "out/result.vtu",
+            "output_json": "out/result.json"
+        }"#,
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rust-fem"))
+        .arg(&case_path)
+        .output()
+        .expect("run rust-fem binary on linear case with nonlinear block");
+    assert!(
+        !output.status.success(),
+        "linear case with nonlinear block must exit non-zero"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("nonlinear")
+            && stderr.contains("not applicable")
+            && stderr.contains("LinearElastic"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "stdout must not contain a report: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(!dir.join("out/result.vtu").exists());
+    assert!(!dir.join("out/result.json").exists());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

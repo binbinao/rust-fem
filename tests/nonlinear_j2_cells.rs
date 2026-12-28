@@ -669,7 +669,10 @@ fn j2_three_dimensional_reactions_and_equilibrium_match_linear_elastic_solution(
             let node = dof / 3;
             let fixed = mesh.nodes[node][0].abs() < 1e-12;
             if !fixed {
-                assert_eq!(reaction, 0.0, "free DOF {dof} must have zero reaction");
+                assert!(
+                    approx::abs_diff_eq!(reaction, 0.0, epsilon = 1e-12),
+                    "free DOF {dof} must have zero reaction, got {reaction}"
+                );
             }
         }
         let peeq = nonlinear.nodal_equivalent_plastic_strain.as_ref().unwrap();
