@@ -82,14 +82,14 @@ impl DofMap {
     pub fn dof_index(&self, node: usize, comp: usize) -> Result<usize, FemError> {
         if node >= self.n_nodes {
             return Err(FemError::Mesh(format!(
-                "Dirichlet node index {node} out of bounds (n_nodes = {})",
+                "node index {node} out of bounds (n_nodes = {})",
                 self.n_nodes
             )));
         }
         let count = self.node_offsets[node + 1] - self.node_offsets[node];
         if comp >= count {
             return Err(FemError::Mesh(format!(
-                "Dirichlet component {comp} out of bounds (dim = {count})"
+                "component {comp} out of bounds for node {node} (dof_count = {count})"
             )));
         }
         Ok(self.node_offsets[node] + comp)

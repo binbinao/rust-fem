@@ -1,8 +1,12 @@
 //! Focused `MeshTopology` behavior tests: adjacency, owners, normals, sizes,
 //! duplicate nodes, and read-only derivation beside `Mesh`.
 
-use approx::assert_abs_diff_eq;
+use approx::{assert_abs_diff_eq, assert_relative_eq};
 use rust_fem::FemError;
+use rust_fem::analysis::LinearStaticAnalysis;
+use rust_fem::assembly::{SurfaceTraction, assemble_and_solve};
+use rust_fem::io::config::{CaseConfig, DirichletSpec, MaterialSpec, SurfaceTractionSpec};
+use rust_fem::material::{ElasticityKind, LinearElastic};
 use rust_fem::mesh::{
     Cell, CellType, FaceKey, Mesh, MeshTopology, PhysicalGroup, structured_hex, structured_quad,
 };
@@ -337,6 +341,140 @@ fn duplicate_nodes_are_deterministic_and_mesh_is_unchanged() {
     let clean = structured_quad(2, 2, 1.0, 1.0, false);
     let clean_topo = clean.topology().unwrap();
     assert!(clean_topo.duplicate_nodes().is_empty());
+}
+
+#[test]
+fn duplicate_nodes_use_spatial_buckets_on_slab_and_tolerance_boundaries() {
+    let mut mesh = structured_quad(1, 1, 1.0, 1.0, false);
+    let slab_start = mesh.nodes.len();
+    // 64 distinct nodes sharing x = 0 (a y-z slab); the old x-sweep would
+    // compare every pair in this slab.
+    for i in 0..64 {
+        mesh.nodes.push([0.0, 10.0 + i as f64, 0.0]);
+    }
+    let slab_dup = mesh.nodes.len();
+    mesh.nodes.push([0.0, 10.0 + 0.5e-12, 1e-12]);
+    mesh.nodes.push([2.5e-12, 10.0, 0.0]); // outside tolerance of the slab
+    let tol_a = mesh.nodes.len();
+    mesh.nodes.push([0.0, -10.0, 0.0]);
+    let tol_b = mesh.nodes.len();
+    mesh.nodes.push([1e-12, -10.0, 0.0]); // exactly at tolerance in x
+    mesh.nodes.push([2.5e-12, -10.0, 0.0]); // outside tolerance
+    let neg_a = mesh.nodes.len();
+    mesh.nodes.push([-10.0, -10.0, -10.0]);
+    let neg_b = mesh.nodes.len();
+    mesh.nodes
+        .push([-10.0 + 0.25e-12, -10.0 - 0.25e-12, -10.0 + 0.25e-12]);
+
+    let topo = mesh.topology().unwrap();
+    let first = topo.duplicate_nodes();
+    assert_eq!(first, topo.duplicate_nodes());
+    assert_eq!(
+        first,
+        vec![
+            vec![slab_start, slab_dup],
+            vec![tol_a, tol_b],
+            vec![neg_a, neg_b]
+        ]
+    );
+}
+
+#[test]
+fn analysis_tolerates_malformed_auxiliary_cells_while_topology_rejects_them() {
+    let e = 200e9;
+    let nu = 0.3;
+    let mat = LinearElastic::new(e, nu, ElasticityKind::PlaneStress).unwrap();
+    let clean = structured_quad(2, 1, 2.0, 1.0, false);
+
+    let mut dirichlet = Vec::new();
+    for (node, coords) in clean.nodes.iter().enumerate() {
+        if coords[0].abs() < 1e-14 {
+            dirichlet.push((node, 0, 0.0));
+        }
+    }
+    dirichlet.push((0, 1, 0.0));
+    let tractions = [SurfaceTraction {
+        physical_name_or_tag: "right".into(),
+        traction: [1e6, 0.0, 0.0],
+    }];
+    let clean_res =
+        assemble_and_solve(&clean, &mat, &dirichlet, &[], &tractions, [0.0, 0.0, 0.0]).unwrap();
+
+    // Auxiliary non-domain cells with invalid connectivity were previously
+    // ignored by traction integration and must not fail analysis.
+    let mut malformed = clean.clone();
+    let next_id = malformed.cells.iter().map(|c| c.id).max().unwrap() + 1;
+    malformed.cells.push(Cell {
+        id: next_id,
+        cell_type: CellType::Point,
+        nodes: vec![999],
+        physical_tag: Some(99),
+    });
+    malformed.cells.push(Cell {
+        id: next_id + 1,
+        cell_type: CellType::Line2,
+        nodes: vec![999, 0],
+        physical_tag: None,
+    });
+    assert_mesh_err(MeshTopology::new(&malformed), "out-of-bounds node");
+
+    let malformed_res = assemble_and_solve(
+        &malformed,
+        &mat,
+        &dirichlet,
+        &[],
+        &tractions,
+        [0.0, 0.0, 0.0],
+    )
+    .unwrap();
+    assert_eq!(clean_res.u_full.len(), malformed_res.u_full.len());
+    for (clean_u, malformed_u) in clean_res.u_full.iter().zip(&malformed_res.u_full) {
+        assert_relative_eq!(clean_u, malformed_u, epsilon = 1e-12, max_relative = 1e-12);
+    }
+    for (clean_r, malformed_r) in clean_res
+        .reaction_forces
+        .iter()
+        .zip(&malformed_res.reaction_forces)
+    {
+        assert_relative_eq!(clean_r, malformed_r, epsilon = 1e-6, max_relative = 1e-12);
+    }
+
+    // The full linear analysis path builds and reuses the same boundary
+    // topology for traction integration and the equilibrium check.
+    let cfg = CaseConfig {
+        mesh_path: "unused.msh".into(),
+        material: MaterialSpec {
+            model: rust_fem::material::MaterialModel::LinearElastic,
+            youngs_modulus: e,
+            poisson_ratio: nu,
+            kind: ElasticityKind::PlaneStress,
+            yield_stress: None,
+            hardening_modulus: None,
+        },
+        dirichlet: dirichlet
+            .iter()
+            .map(|&(node, comp, value)| DirichletSpec {
+                group: None,
+                node: Some(node),
+                components: vec![comp],
+                value: Some(value),
+            })
+            .collect(),
+        surface_tractions: vec![SurfaceTractionSpec {
+            group: "right".into(),
+            traction: [1e6, 0.0, 0.0],
+        }],
+        nodal_forces: Vec::new(),
+        body_force: [0.0, 0.0, 0.0],
+        output_vtu: None,
+        output_json: None,
+        nonlinear: None,
+        fracture: None,
+    };
+    let result = LinearStaticAnalysis::solve(&malformed, &cfg).unwrap();
+    assert_relative_eq!(result.report.equilibrium_rel_error, 0.0, epsilon = 1e-10);
+    assert_eq!(result.report.n_nodes, malformed.nodes.len());
+    assert!(result.report.relative_residual < 1e-10);
 }
 
 #[test]

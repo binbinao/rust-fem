@@ -16,14 +16,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{
-    NodalForce, SurfaceTraction, integrate_surface_traction, validate_vector_3d,
+    NodalForce, SurfaceTraction, integrate_surface_tractions, validate_vector_3d,
 };
 use crate::dof::DofMap;
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, FractureConfig, NonlinearConfig};
 use crate::io::{write_phase_field_json_result, write_phase_field_vtu_result};
 use crate::material::{ElasticityKind, PhaseFieldAT2, PhaseFieldState, von_mises_stress};
-use crate::mesh::{CellType, Mesh};
+use crate::mesh::{CellType, Mesh, MeshTopology};
 use crate::parallel::{Parallelism, process_ordered};
 use crate::solver::SpdSolver;
 use crate::sparse::{
@@ -31,7 +31,7 @@ use crate::sparse::{
     build_free_dof_pattern_for_workspace,
 };
 use crate::validation::resolve_fracture_group_nodes;
-use crate::workspace::{ElementData, FemWorkspace};
+use crate::workspace::{ElementData, FemWorkspace, with_element_scratch};
 
 use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
 
@@ -140,6 +140,7 @@ impl PhaseFieldStaticAnalysis {
 struct Workspace<'a> {
     mesh: &'a Mesh,
     workspace: FemWorkspace<'a>,
+    boundary_topology: Option<MeshTopology<'a>>,
     material: PhaseFieldAT2,
     fracture: FractureConfig,
     mech_dof_map: DofMap,
@@ -402,6 +403,12 @@ impl<'a> Workspace<'a> {
             })
             .collect();
 
+        let boundary_topology = if tractions.is_empty() {
+            None
+        } else {
+            Some(MeshTopology::for_analysis(mesh)?)
+        };
+
         let n_total = mech_dof_map.n_total;
         let mut f_ext_unit = vec![0.0_f64; n_total];
         for nf in &nodal_forces {
@@ -417,9 +424,12 @@ impl<'a> Workspace<'a> {
                 f_ext_unit[nf.node * mesh.dim + comp] += nf.force[comp];
             }
         }
-        for st in &tractions {
-            integrate_surface_traction(mesh, st, &mut f_ext_unit)?;
-        }
+        integrate_surface_tractions(
+            mesh,
+            boundary_topology.as_ref(),
+            &tractions,
+            &mut f_ext_unit,
+        )?;
         validate_vector_3d(&cfg.body_force, mesh.dim, "body force")?;
         for cell in workspace.cells() {
             for gp in &cell.gauss {
@@ -448,6 +458,7 @@ impl<'a> Workspace<'a> {
         Ok(Self {
             mesh,
             workspace,
+            boundary_topology,
             material,
             fracture,
             mech_dof_map,
@@ -530,97 +541,98 @@ impl<'a> Workspace<'a> {
         let strain_dim = self.material.strain_dim();
         let material = &self.material;
         let cells = self.workspace.cells();
+        let max_edof = self.workspace.max_edof();
 
         process_ordered(
             cells,
             self.parallelism,
             |cell, cell_index| {
-                let scatter = self.mechanical_pattern.scatter_for_cell(cell_index);
-                let gp_offset = self.cell_gp_offsets[cell_index];
-                let ndof = cell.dofs.len();
-                let mut local_f = vec![0.0_f64; ndof];
-                let mut local_tangent = need_tangent.then(|| vec![0.0_f64; ndof * ndof]);
-                let mut local_psi_plus = Vec::with_capacity(cell.gauss.len());
-                let mut local_stress = if need_stress {
-                    Vec::with_capacity(cell.gauss.len())
-                } else {
-                    Vec::new()
-                };
-                let mut db_buf = if need_tangent {
-                    vec![[0.0_f64; MAX_STRAIN_DIM]; ndof]
-                } else {
-                    Vec::new()
-                };
-
-                for (gp_local, gp) in cell.gauss.iter().enumerate() {
-                    let gp_index = gp_offset + gp_local;
-                    let mut strain = [0.0_f64; MAX_STRAIN_DIM];
-                    for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
-                        let mut sum = 0.0_f64;
-                        for col in 0..ndof {
-                            sum += gp.b[(row, col)] * u[cell.dofs[col]];
-                        }
-                        *strain_value = sum;
-                    }
-                    let mut damage_gp = 0.0_f64;
-                    for a in 0..cell.nodes.len() {
-                        damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
-                    }
-                    let damage_gp = damage_gp.clamp(0.0, 1.0);
-                    let state = PhaseFieldState {
-                        history: history[gp_index],
+                with_element_scratch(max_edof, |scratch| {
+                    let scatter = self.mechanical_pattern.scatter_for_cell(cell_index);
+                    let gp_offset = self.cell_gp_offsets[cell_index];
+                    let ndof = cell.dofs.len();
+                    let mut local_f = vec![0.0_f64; ndof];
+                    let mut local_tangent = need_tangent.then(|| vec![0.0_f64; ndof * ndof]);
+                    let mut local_psi_plus = Vec::with_capacity(cell.gauss.len());
+                    let mut local_stress = if need_stress {
+                        Vec::with_capacity(cell.gauss.len())
+                    } else {
+                        Vec::new()
                     };
-                    let point = material
-                        .update(&strain[..strain_dim], damage_gp, &state)
-                        .map_err(|err| err.with_element_id(cell.cell_id))?;
-                    local_psi_plus.push(point.psi_plus);
-                    if need_stress {
-                        local_stress.push(point.stress_3d);
-                    }
-                    let fac = gp.fac;
-                    for (col, local_f_col) in local_f.iter_mut().enumerate().take(ndof) {
-                        let mut value = 0.0_f64;
-                        for row in 0..strain_dim {
-                            value += gp.b[(row, col)] * point.stress[row];
-                        }
-                        *local_f_col += value * fac;
-                    }
-                    if let Some(local_tangent) = local_tangent.as_mut() {
-                        let tangent = material
-                            .tangent(&strain[..strain_dim], damage_gp)
-                            .map_err(|err| err.with_element_id(cell.cell_id))?;
-                        for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
-                            for row in 0..strain_dim {
-                                let mut sum = 0.0_f64;
-                                for inner in 0..strain_dim {
-                                    sum += tangent[(row, inner)] * gp.b[(inner, col)];
-                                }
-                                db_col[row] = sum;
-                            }
-                        }
-                        for i in 0..ndof {
-                            for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
-                                let position = scatter[i * ndof + j];
-                                if position == NO_ENTRY {
-                                    continue;
-                                }
-                                let mut value = 0.0_f64;
-                                for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
-                                    value += gp.b[(row, i)] * db_value;
-                                }
-                                if value != 0.0 {
-                                    local_tangent[i * ndof + j] += value * fac;
-                                }
-                            }
-                        }
-                    }
-                }
+                    let db_buf = &mut scratch[..ndof];
 
-                Ok(MechanicalElementEvaluation {
-                    f_int: local_f,
-                    tangent: local_tangent,
-                    psi_plus: local_psi_plus,
-                    gp_stress_3d: local_stress,
+                    for (gp_local, gp) in cell.gauss.iter().enumerate() {
+                        let gp_index = gp_offset + gp_local;
+                        let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                        for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
+                            let mut sum = 0.0_f64;
+                            for col in 0..ndof {
+                                sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                            }
+                            *strain_value = sum;
+                        }
+                        let mut damage_gp = 0.0_f64;
+                        for a in 0..cell.nodes.len() {
+                            damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
+                        }
+                        let damage_gp = damage_gp.clamp(0.0, 1.0);
+                        let state = PhaseFieldState {
+                            history: history[gp_index],
+                        };
+                        let point = material
+                            .update(&strain[..strain_dim], damage_gp, &state)
+                            .map_err(|err| err.with_element_id(cell.cell_id))?;
+                        local_psi_plus.push(point.psi_plus);
+                        if need_stress {
+                            local_stress.push(point.stress_3d);
+                        }
+                        let fac = gp.fac;
+                        for (col, local_f_col) in local_f.iter_mut().enumerate().take(ndof) {
+                            let mut value = 0.0_f64;
+                            for row in 0..strain_dim {
+                                value += gp.b[(row, col)] * point.stress[row];
+                            }
+                            *local_f_col += value * fac;
+                        }
+                        if let Some(local_tangent) = local_tangent.as_mut() {
+                            let tangent = material
+                                .tangent(&strain[..strain_dim], damage_gp)
+                                .map_err(|err| err.with_element_id(cell.cell_id))?;
+                            for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                                for row in 0..strain_dim {
+                                    let mut sum = 0.0_f64;
+                                    for inner in 0..strain_dim {
+                                        sum += tangent[(row, inner)] * gp.b[(inner, col)];
+                                    }
+                                    db_col[row] = sum;
+                                }
+                            }
+                            for i in 0..ndof {
+                                for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
+                                    let position = scatter[i * ndof + j];
+                                    if position == NO_ENTRY {
+                                        continue;
+                                    }
+                                    let mut value = 0.0_f64;
+                                    for (row, &db_value) in
+                                        db_col.iter().take(strain_dim).enumerate()
+                                    {
+                                        value += gp.b[(row, i)] * db_value;
+                                    }
+                                    if value != 0.0 {
+                                        local_tangent[i * ndof + j] += value * fac;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Ok(MechanicalElementEvaluation {
+                        f_int: local_f,
+                        tangent: local_tangent,
+                        psi_plus: local_psi_plus,
+                        gp_stress_3d: local_stress,
+                    })
                 })
             },
             |cell_index, contribution| {
@@ -950,7 +962,10 @@ impl<'a> Workspace<'a> {
             }
         }
 
-        let mut f_total = traction_resultant(self.mesh, &self.tractions)?;
+        let mut f_total = match &self.boundary_topology {
+            Some(topology) => traction_resultant(topology, &self.tractions)?,
+            None => [0.0_f64; 3],
+        };
         for nf in &self.nodal_forces {
             for (component, &value) in f_total.iter_mut().take(dim).zip(nf.force.iter()) {
                 *component += value;

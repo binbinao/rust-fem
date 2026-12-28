@@ -498,6 +498,7 @@ fn run_linear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
         &tractions,
         [0.0, 0.0, 0.0],
         mode.parallelism(),
+        None,
     )
     .expect("linear benchmark assembly failed");
     let assembly_time = assembly_start.elapsed();

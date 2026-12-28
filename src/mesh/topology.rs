@@ -9,7 +9,6 @@
 //! - boundary quadrature shared by traction integration and validation,
 //! - deterministic duplicate-node groups.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::error::FemError;
@@ -86,6 +85,21 @@ impl<'a> MeshTopology<'a> {
     /// - [`FemError::Mesh`] for cells with invalid connectivity (wrong node
     ///   count or out-of-bounds node indices) or unsupported domain cell types.
     pub fn new(mesh: &'a Mesh) -> Result<Self, FemError> {
+        Self::build(mesh, true)
+    }
+
+    /// Derive topology for solver boundary integration.
+    ///
+    /// Domain cells keep strict connectivity validation, while non-domain
+    /// cells with invalid connectivity (auxiliary point/line cells that a
+    /// solver does not consume) are skipped instead of failing the analysis.
+    /// Boundary geometry queries still validate the specific boundary cell
+    /// they consume.
+    pub(crate) fn for_analysis(mesh: &'a Mesh) -> Result<Self, FemError> {
+        Self::build(mesh, false)
+    }
+
+    fn build(mesh: &'a Mesh, validate_all_cells: bool) -> Result<Self, FemError> {
         if mesh.dim != 2 && mesh.dim != 3 {
             return Err(FemError::Mesh(format!(
                 "mesh topology requires a 2D or 3D mesh, got mesh.dim = {}",
@@ -100,20 +114,28 @@ impl<'a> MeshTopology<'a> {
         let mut face_lookup: HashMap<FaceKey, usize> = HashMap::new();
 
         for (cell_index, cell) in mesh.cells.iter().enumerate() {
+            let is_domain = cell.cell_type.dim() == mesh.dim;
             let expected = cell.cell_type.node_count();
-            if cell.nodes.len() != expected {
-                return Err(FemError::Mesh(format!(
-                    "cell {} ({:?}) expected {expected} nodes, got {}",
-                    cell.id,
-                    cell.cell_type,
-                    cell.nodes.len()
-                )));
-            }
-            if let Some(&bad) = cell.nodes.iter().find(|&&node| node >= n_nodes) {
-                return Err(FemError::Mesh(format!(
-                    "cell {} ({:?}) references out-of-bounds node {bad} (n_nodes = {n_nodes})",
-                    cell.id, cell.cell_type
-                )));
+            let bad_node = cell.nodes.iter().find(|&&node| node >= n_nodes).copied();
+            if is_domain || validate_all_cells {
+                if cell.nodes.len() != expected {
+                    return Err(FemError::Mesh(format!(
+                        "cell {} ({:?}) expected {expected} nodes, got {}",
+                        cell.id,
+                        cell.cell_type,
+                        cell.nodes.len()
+                    )));
+                }
+                if let Some(bad) = bad_node {
+                    return Err(FemError::Mesh(format!(
+                        "cell {} ({:?}) references out-of-bounds node {bad} (n_nodes = {n_nodes})",
+                        cell.id, cell.cell_type
+                    )));
+                }
+            } else if cell.nodes.len() != expected || bad_node.is_some() {
+                // Analysis boundary integration previously ignored malformed
+                // auxiliary cells; keep tolerating them.
+                continue;
             }
 
             for (local_index, &node) in cell.nodes.iter().enumerate() {
@@ -121,13 +143,13 @@ impl<'a> MeshTopology<'a> {
                 // repeats a node index.
                 if !cell.nodes[..local_index].contains(&node) {
                     node_cells[node].push(cell_index);
-                    if cell.cell_type.dim() == mesh.dim {
+                    if is_domain {
                         node_domain_cells[node].push(cell_index);
                     }
                 }
             }
 
-            if cell.cell_type.dim() != mesh.dim {
+            if !is_domain {
                 continue;
             }
             let template = cell_faces(cell.cell_type).ok_or_else(|| {
@@ -483,24 +505,35 @@ impl<'a> MeshTopology<'a> {
         if n < 2 {
             return Vec::new();
         }
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| compare_coords(&nodes[a], &nodes[b]).then(a.cmp(&b)));
-
         let mut parent: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            let pi = nodes[order[i]];
-            for &j in &order[i + 1..] {
-                let pj = nodes[j];
-                if pj[0] - pi[0] > DUPLICATE_NODE_TOLERANCE {
-                    break;
-                }
-                if (pj[0] - pi[0]).abs() <= DUPLICATE_NODE_TOLERANCE
-                    && (pj[1] - pi[1]).abs() <= DUPLICATE_NODE_TOLERANCE
-                    && (pj[2] - pi[2]).abs() <= DUPLICATE_NODE_TOLERANCE
-                {
-                    union_min(&mut parent, order[i], j);
+        let mut buckets: HashMap<(i64, i64, i64), Vec<usize>> =
+            HashMap::with_capacity(n.saturating_mul(2));
+        for (node, coords) in nodes.iter().enumerate() {
+            let (cx, cy, cz) = duplicate_cell(*coords);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let key = (
+                            cx.saturating_add(dx),
+                            cy.saturating_add(dy),
+                            cz.saturating_add(dz),
+                        );
+                        let Some(candidates) = buckets.get(&key) else {
+                            continue;
+                        };
+                        for &other in candidates {
+                            let other_coords = nodes[other];
+                            if (other_coords[0] - coords[0]).abs() <= DUPLICATE_NODE_TOLERANCE
+                                && (other_coords[1] - coords[1]).abs() <= DUPLICATE_NODE_TOLERANCE
+                                && (other_coords[2] - coords[2]).abs() <= DUPLICATE_NODE_TOLERANCE
+                            {
+                                union_min(&mut parent, node, other);
+                            }
+                        }
+                    }
                 }
             }
+            buckets.entry((cx, cy, cz)).or_default().push(node);
         }
 
         let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -639,10 +672,9 @@ fn centroid(coords: &[[f64; 3]]) -> [f64; 3] {
     [c[0] * inv, c[1] * inv, c[2] * inv]
 }
 
-fn compare_coords(a: &[f64; 3], b: &[f64; 3]) -> Ordering {
-    a[0].total_cmp(&b[0])
-        .then_with(|| a[1].total_cmp(&b[1]))
-        .then_with(|| a[2].total_cmp(&b[2]))
+fn duplicate_cell(coords: [f64; 3]) -> (i64, i64, i64) {
+    let cell = |value: f64| (value / DUPLICATE_NODE_TOLERANCE).floor() as i64;
+    (cell(coords[0]), cell(coords[1]), cell(coords[2]))
 }
 
 fn find_root(parent: &mut [usize], mut node: usize) -> usize {

@@ -4,12 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use nalgebra::DVector;
 
-use crate::assembly::{NodalForce, SurfaceTraction, SystemResult, assemble_and_solve};
+use crate::assembly::{
+    NodalForce, SurfaceTraction, SystemResult, assemble_and_solve_with_topology,
+};
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, DirichletSpec};
 use crate::io::{write_json_result, write_vtu_result};
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic, von_mises_stress};
-use crate::mesh::{CellType, Mesh};
+use crate::mesh::{CellType, Mesh, MeshTopology};
 use crate::workspace::FemWorkspace;
 
 mod nonlinear;
@@ -163,11 +165,11 @@ pub fn build_dirichlet_dofs(
 }
 
 /// Compute integrated surface traction resultant `[Fx, Fy, Fz]` on boundary faces/edges.
-fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64; 3], FemError> {
-    if tractions.is_empty() {
-        return Ok([0.0_f64; 3]);
-    }
-    let topology = mesh.topology()?;
+fn traction_resultant(
+    topology: &MeshTopology<'_>,
+    tractions: &[SurfaceTraction],
+) -> Result<[f64; 3], FemError> {
+    let mesh = topology.mesh();
     let mut f_tot = [0.0_f64; 3];
 
     for st in tractions {
@@ -183,7 +185,7 @@ fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64
     Ok(f_tot)
 }
 
-fn compute_domain_volume(mesh: &Mesh, _mat: &LinearElastic) -> Result<f64, FemError> {
+fn compute_domain_volume(mesh: &Mesh) -> Result<f64, FemError> {
     Ok(FemWorkspace::new(mesh)?.domain_volume())
 }
 
@@ -282,13 +284,19 @@ impl LinearStaticAnalysis {
             })
             .collect();
 
-        let res = assemble_and_solve(
+        let boundary_topology = if tractions.is_empty() {
+            None
+        } else {
+            Some(MeshTopology::for_analysis(mesh)?)
+        };
+        let res = assemble_and_solve_with_topology(
             mesh,
             &mat,
             &dirichlet,
             &nodal_forces,
             &tractions,
             cfg.body_force,
+            boundary_topology.as_ref(),
         )?;
         if !res.relative_residual.is_finite() || res.relative_residual >= 1e-10 {
             return Err(FemError::SolverFailed(format!(
@@ -306,13 +314,16 @@ impl LinearStaticAnalysis {
             }
         }
 
-        let mut f_total = traction_resultant(mesh, &tractions)?;
+        let mut f_total = match &boundary_topology {
+            Some(topology) => traction_resultant(topology, &tractions)?,
+            None => [0.0_f64; 3],
+        };
         for nf in &nodal_forces {
             for (f, &nf_val) in f_total.iter_mut().take(dim).zip(nf.force.iter()) {
                 *f += nf_val;
             }
         }
-        let domain_vol = compute_domain_volume(mesh, &mat)?;
+        let domain_vol = compute_domain_volume(mesh)?;
         for (f, &bf) in f_total.iter_mut().take(dim).zip(cfg.body_force.iter()) {
             *f += bf * domain_vol;
         }
@@ -774,9 +785,8 @@ $EndElements
             physical_groups: Vec::new(),
         };
         // Check orientation of [1,3,4]: (0,0)->(0,1)->(2,0): cross = (0)*(0)-(1)*(2) = -2 < 0. Inverted.
-        let mat = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
         assert!(matches!(
-            super::compute_domain_volume(&mesh, &mat),
+            super::compute_domain_volume(&mesh),
             Err(FemError::NegativeJacobian { element_id: 42, .. })
         ));
     }

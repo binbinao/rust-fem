@@ -6,7 +6,7 @@ use crate::dof::DofMap;
 use crate::element::ke_from_b_and_j;
 use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, MeshTopology};
 use crate::parallel::{Parallelism, process_ordered};
 use crate::solver::SpdSolver;
 use crate::sparse::{LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace};
@@ -58,13 +58,13 @@ pub(crate) fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Res
 }
 
 pub(crate) fn integrate_surface_traction(
-    mesh: &Mesh,
+    topology: &MeshTopology<'_>,
     st: &SurfaceTraction,
     f_ext: &mut [f64],
 ) -> Result<(), FemError> {
+    let mesh = topology.mesh();
     validate_vector_3d(&st.traction, mesh.dim, "surface traction")?;
     let tag = mesh.find_physical_tag(mesh.dim - 1, &st.physical_name_or_tag)?;
-    let topology = mesh.topology()?;
     let bcells = topology.boundary_cell_indices(tag)?;
     let dim = mesh.dim;
 
@@ -79,6 +79,30 @@ pub(crate) fn integrate_surface_traction(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Integrate every surface traction, building the shared boundary topology
+/// once when the caller has not already supplied one.
+pub(crate) fn integrate_surface_tractions(
+    mesh: &Mesh,
+    boundary_topology: Option<&MeshTopology<'_>>,
+    tractions: &[SurfaceTraction],
+    f_ext: &mut [f64],
+) -> Result<(), FemError> {
+    if tractions.is_empty() {
+        return Ok(());
+    }
+    if let Some(topology) = boundary_topology {
+        for st in tractions {
+            integrate_surface_traction(topology, st, f_ext)?;
+        }
+        return Ok(());
+    }
+    let topology = MeshTopology::for_analysis(mesh)?;
+    for st in tractions {
+        integrate_surface_traction(&topology, st, f_ext)?;
     }
     Ok(())
 }
@@ -103,6 +127,7 @@ pub(crate) fn assemble_free_system(
     nodal_forces: &[NodalForce],
     tractions: &[SurfaceTraction],
     body_force: [f64; 3],
+    boundary_topology: Option<&MeshTopology<'_>>,
 ) -> Result<AssembledLinearSystem, FemError> {
     assemble_free_system_with_parallelism(
         mesh,
@@ -112,9 +137,11 @@ pub(crate) fn assemble_free_system(
         tractions,
         body_force,
         Parallelism::Parallel,
+        boundary_topology,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_free_system_with_parallelism(
     mesh: &Mesh,
     material: &LinearElastic,
@@ -123,6 +150,7 @@ pub(crate) fn assemble_free_system_with_parallelism(
     tractions: &[SurfaceTraction],
     body_force: [f64; 3],
     parallelism: Parallelism,
+    boundary_topology: Option<&MeshTopology<'_>>,
 ) -> Result<AssembledLinearSystem, FemError> {
     let dim = mesh.dim;
     let kind_ok = (dim == 2
@@ -177,9 +205,7 @@ pub(crate) fn assemble_free_system_with_parallelism(
         }
     }
 
-    for st in tractions {
-        integrate_surface_traction(mesh, st, &mut f_ext_full)?;
-    }
+    integrate_surface_tractions(mesh, boundary_topology, tractions, &mut f_ext_full)?;
 
     let mut elim_rhs = vec![0.0_f64; dof_map.n_free]; // -(K_fc * u_c) contributions
 
@@ -288,6 +314,26 @@ pub fn assemble_and_solve(
     tractions: &[SurfaceTraction],
     body_force: [f64; 3],
 ) -> Result<SystemResult, FemError> {
+    assemble_and_solve_with_topology(
+        mesh,
+        material,
+        dirichlet,
+        nodal_forces,
+        tractions,
+        body_force,
+        None,
+    )
+}
+
+pub(crate) fn assemble_and_solve_with_topology(
+    mesh: &Mesh,
+    material: &LinearElastic,
+    dirichlet: &[(usize, usize, f64)],
+    nodal_forces: &[NodalForce],
+    tractions: &[SurfaceTraction],
+    body_force: [f64; 3],
+    boundary_topology: Option<&MeshTopology<'_>>,
+) -> Result<SystemResult, FemError> {
     let AssembledLinearSystem {
         dof_map,
         matrix,
@@ -301,6 +347,7 @@ pub fn assemble_and_solve(
         nodal_forces,
         tractions,
         body_force,
+        boundary_topology,
     )?;
 
     let n_total = dof_map.n_total;
@@ -765,6 +812,7 @@ mod tests {
             tractions,
             body_force,
             Parallelism::Serial,
+            None,
         )
         .expect("serial assembly");
         let parallel = assemble_free_system_with_parallelism(
@@ -775,6 +823,7 @@ mod tests {
             tractions,
             body_force,
             Parallelism::Parallel,
+            None,
         )
         .expect("parallel assembly");
 
