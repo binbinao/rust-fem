@@ -1,0 +1,36 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "model": "J2Plasticity",
+    "youngs_modulus": 200000000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "PlaneStrain",
+    "yield_stress": 250000000.0,
+    "hardening_modulus": 10000000000.0
+  },
+  "nonlinear": {
+    "initial_increment": 0.1,
+    "min_increment": 0.0001,
+    "max_increment": 0.25,
+    "max_iterations": 25,
+    "residual_tolerance": 1e-8,
+    "displacement_tolerance": 1e-8,
+    "max_steps": 1000
+  },
+  "dirichlet": [
+    {
+      "group": "left",
+      "components": [0, 1]
+    }
+  ],
+  "surface_tractions": [
+    {
+      "group": "right",
+      "traction": [0.0, -25000000.0, 0.0]
+    }
+  ],
+  "nodal_forces": [],
+  "body_force": [0.0, 0.0, 0.0],
+  "output_vtu": "cantilever_plastic_out.vtu",
+  "output_json": "cantilever_plastic_out.json"
+}
