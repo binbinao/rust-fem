@@ -4,13 +4,19 @@ use std::path::Path;
 
 use rust_fem::error::FemError;
 use rust_fem::io::CaseConfig;
-use rust_fem::material::MaterialModel;
+use rust_fem::material::{ElasticityKind, MaterialModel};
 use rust_fem::mesh::{Mesh, read_gmsh_22};
 
 fn unsupported_config_message(config: &CaseConfig, path: &Path) -> Option<String> {
     if config.fracture.is_some() {
         return Some(format!(
             "failed to open Analysis Case '{}': fracture configuration (Phase-Field Fracture) is not supported by the desktop GUI — Phase-Field Fracture only supports the rust-fem CLI; use the rust-fem CLI to run this Analysis Case",
+            path.display()
+        ));
+    }
+    if config.material.kind == ElasticityKind::Shell || config.shell.is_some() {
+        return Some(format!(
+            "failed to open Analysis Case '{}': shell configuration (material.kind = \"Shell\") is not supported by the desktop GUI — shell analyses only support the rust-fem CLI; use the rust-fem CLI to run this Analysis Case",
             path.display()
         ));
     }
@@ -40,8 +46,8 @@ pub fn load_config(path: &Path) -> Result<CaseConfig, String> {
 }
 
 /// Check whether an Analysis Case uses features the desktop GUI cannot edit or
-/// solve (nonlinear materials or Phase-Field Fracture), without touching any
-/// GUI or project state.
+/// solve (nonlinear materials, Phase-Field Fracture, or shell analyses),
+/// without touching any GUI or project state.
 ///
 /// Unreadable or malformed files are ignored here so the normal open path owns
 /// their diagnostics.
