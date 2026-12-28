@@ -16,6 +16,7 @@ use crate::error::{FemError, FemResult};
 use nalgebra::DMatrix;
 
 const ACTIVE_PLANE_STRAIN: [usize; 3] = [0, 1, 3];
+const ACTIVE_THREE_DIMENSIONAL: [usize; 6] = [0, 1, 2, 3, 4, 5];
 
 /// Committed history state at one integration point.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -104,6 +105,34 @@ impl PhaseFieldAT2 {
         }
     }
 
+    fn total_strain(&self, strain: &[f64]) -> FemResult<[f64; 6]> {
+        let mut total = [0.0_f64; 6];
+        match self.kind {
+            ElasticityKind::PlaneStrain => {
+                total[0] = strain[0];
+                total[1] = strain[1];
+                total[3] = strain[2];
+            }
+            ElasticityKind::ThreeDimensional => total.copy_from_slice(strain),
+            ElasticityKind::PlaneStress => {
+                return Err(FemError::InvalidMaterial(
+                    "PhaseFieldAT2 does not support PlaneStress".into(),
+                ));
+            }
+        }
+        Ok(total)
+    }
+
+    fn active_components(&self) -> FemResult<&'static [usize]> {
+        match self.kind {
+            ElasticityKind::PlaneStrain => Ok(&ACTIVE_PLANE_STRAIN),
+            ElasticityKind::ThreeDimensional => Ok(&ACTIVE_THREE_DIMENSIONAL),
+            ElasticityKind::PlaneStress => Err(FemError::InvalidMaterial(
+                "PhaseFieldAT2 does not support PlaneStress".into(),
+            )),
+        }
+    }
+
     /// Quadratic degradation `g(d) = (1 - d)^2 + k_res`.
     pub fn degradation(&self, damage: f64) -> f64 {
         (1.0 - damage).powi(2) + self.residual_stiffness
@@ -141,20 +170,7 @@ impl PhaseFieldAT2 {
             )));
         }
 
-        let mut total = [0.0_f64; 6];
-        match self.kind {
-            ElasticityKind::PlaneStrain => {
-                total[0] = strain[0];
-                total[1] = strain[1];
-                total[3] = strain[2];
-            }
-            ElasticityKind::ThreeDimensional => total.copy_from_slice(strain),
-            ElasticityKind::PlaneStress => {
-                return Err(FemError::InvalidMaterial(
-                    "PhaseFieldAT2 does not support PlaneStress".into(),
-                ));
-            }
-        }
+        let total = self.total_strain(strain)?;
 
         let shear = shear_modulus(self.youngs_modulus, self.poisson_ratio);
         let bulk = self.youngs_modulus / (3.0 * (1.0 - 2.0 * self.poisson_ratio));
@@ -241,20 +257,7 @@ impl PhaseFieldAT2 {
             )));
         }
 
-        let mut total = [0.0; 6];
-        match self.kind {
-            ElasticityKind::PlaneStrain => {
-                total[0] = strain[0];
-                total[1] = strain[1];
-                total[3] = strain[2];
-            }
-            ElasticityKind::ThreeDimensional => total.copy_from_slice(strain),
-            ElasticityKind::PlaneStress => {
-                return Err(FemError::InvalidMaterial(
-                    "PhaseFieldAT2 does not support PlaneStress".into(),
-                ));
-            }
-        }
+        let total = self.total_strain(strain)?;
 
         let shear_modulus = shear_modulus(self.youngs_modulus, self.poisson_ratio);
         let bulk_modulus = self.youngs_modulus / (3.0 * (1.0 - 2.0 * self.poisson_ratio));
@@ -299,15 +302,7 @@ impl PhaseFieldAT2 {
             ));
         }
 
-        let active: Vec<usize> = match self.kind {
-            ElasticityKind::PlaneStrain => ACTIVE_PLANE_STRAIN.to_vec(),
-            ElasticityKind::ThreeDimensional => (0..6).collect(),
-            ElasticityKind::PlaneStress => {
-                return Err(FemError::InvalidMaterial(
-                    "PhaseFieldAT2 does not support PlaneStress".into(),
-                ));
-            }
-        };
+        let active = self.active_components()?;
         let stress = active.iter().map(|&row| stress_3d[row]).collect();
         let history = state.history.max(psi_plus);
 
