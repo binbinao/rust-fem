@@ -1,14 +1,37 @@
 use std::path::PathBuf;
 
-use rust_fem::analysis::{LinearStaticAnalysis, NonlinearStaticAnalysis};
+use rust_fem::analysis::{LinearStaticAnalysis, NonlinearStaticAnalysis, PhaseFieldStaticAnalysis};
 use rust_fem::error::{FemError, FemResult};
 use rust_fem::io::CaseConfig;
 use rust_fem::material::ResolvedMaterial;
 use rust_fem::mesh::read_gmsh_22;
+use rust_fem::validation::validate;
+
+fn print_report<T: serde::Serialize>(report: &T) -> FemResult<()> {
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;
+    println!("{json}");
+    Ok(())
+}
 
 fn run_cli(case_path: PathBuf) -> FemResult<()> {
     let cfg = CaseConfig::from_file(&case_path)?;
     let mesh = read_gmsh_22(&cfg.mesh_path)?;
+    if cfg.fracture.is_some() {
+        let issues = validate(&mesh, &cfg);
+        if !issues.is_empty() {
+            let details = issues
+                .iter()
+                .map(|issue| format!("{}: {}", issue.code, issue.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(FemError::Config(format!(
+                "phase-field case validation failed: {details}"
+            )));
+        }
+        let result = PhaseFieldStaticAnalysis::run(&mesh, &cfg)?;
+        return print_report(&result.cli_report());
+    }
     match cfg.resolved_material()? {
         ResolvedMaterial::LinearElastic(_) => {
             if cfg.nonlinear.is_some() {
@@ -18,16 +41,12 @@ fn run_cli(case_path: PathBuf) -> FemResult<()> {
                 ));
             }
             let (_res, report) = LinearStaticAnalysis::run(&mesh, &cfg)?;
-            let json = serde_json::to_string_pretty(&report)
-                .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;
-            println!("{json}");
+            print_report(&report)?;
         }
         ResolvedMaterial::J2Plasticity(_) | ResolvedMaterial::NeoHookean(_) => {
             let result = NonlinearStaticAnalysis::run(&mesh, &cfg)?;
             let report = result.cli_report();
-            let json = serde_json::to_string_pretty(&report)
-                .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;
-            println!("{json}");
+            print_report(&report)?;
         }
     }
     Ok(())

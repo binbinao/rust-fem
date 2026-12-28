@@ -16,7 +16,8 @@ pub use nonlinear::{
     LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
 };
 pub use phase_field::{
-    PhaseFieldAnalysisResult, PhaseFieldLoadStepSummary, PhaseFieldStaticAnalysis,
+    PhaseFieldAnalysisResult, PhaseFieldCliReport, PhaseFieldLoadStepSummary,
+    PhaseFieldStaticAnalysis,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

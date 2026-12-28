@@ -22,6 +22,7 @@ use crate::dof::DofMap;
 use crate::element::element_for_cell;
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, FractureConfig, NonlinearConfig};
+use crate::io::{write_phase_field_json_result, write_phase_field_vtu_result};
 use crate::material::{
     ElasticityKind, LinearElastic, PhaseFieldAT2, PhaseFieldState, von_mises_stress,
 };
@@ -58,13 +59,60 @@ pub struct PhaseFieldAnalysisResult {
     pub n_cutbacks: usize,
 }
 
+impl PhaseFieldAnalysisResult {
+    /// JSON report shape emitted by the CLI: base [`AnalysisReport`] fields plus
+    /// phase-field load-step and stagger metadata.
+    pub fn cli_report(&self) -> PhaseFieldCliReport {
+        PhaseFieldCliReport {
+            report: self.report.clone(),
+            n_load_steps: self.load_steps.len(),
+            n_staggers: self.n_staggers,
+            n_cutbacks: self.n_cutbacks,
+            final_load_factor: self
+                .load_steps
+                .last()
+                .map(|step| step.load_factor)
+                .unwrap_or(1.0),
+            max_damage: self.nodal_damage.iter().copied().fold(0.0_f64, f64::max),
+            load_steps: self.load_steps.clone(),
+        }
+    }
+}
+
+/// CLI stdout report for a phase-field fracture analysis.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PhaseFieldCliReport {
+    #[serde(flatten)]
+    pub report: AnalysisReport,
+    pub n_load_steps: usize,
+    pub n_staggers: usize,
+    pub n_cutbacks: usize,
+    pub final_load_factor: f64,
+    pub max_damage: f64,
+    pub load_steps: Vec<PhaseFieldLoadStepSummary>,
+}
+
 /// Pure phase-field fracture analysis entry point.
+///
+/// `solve` never reads or writes files; `run` delegates to `solve` and writes
+/// the configured final-step VTU/JSON outputs only after a successful solve.
 pub struct PhaseFieldStaticAnalysis;
 
 impl PhaseFieldStaticAnalysis {
     pub fn solve(mesh: &Mesh, cfg: &CaseConfig) -> Result<PhaseFieldAnalysisResult, FemError> {
         let workspace = Workspace::new(mesh, cfg)?;
         workspace.solve(cfg)
+    }
+
+    pub fn run(mesh: &Mesh, cfg: &CaseConfig) -> Result<PhaseFieldAnalysisResult, FemError> {
+        let result = Self::solve(mesh, cfg)?;
+        if let Some(path) = &cfg.output_vtu {
+            write_phase_field_vtu_result(path, mesh, &result)?;
+        }
+        if let Some(path) = &cfg.output_json {
+            write_phase_field_json_result(path, &result)?;
+        }
+        Ok(result)
     }
 }
 

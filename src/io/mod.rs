@@ -8,6 +8,7 @@ pub use config::{
     NonlinearConfig, SurfaceTractionSpec,
 };
 pub use result::{
-    write_json_result, write_nonlinear_json_result, write_nonlinear_vtu_result, write_vtu_result,
+    write_json_result, write_nonlinear_json_result, write_nonlinear_vtu_result,
+    write_phase_field_json_result, write_phase_field_vtu_result, write_vtu_result,
 };
-pub use vtu::{write_vtu, write_vtu_with_fields};
+pub use vtu::{write_vtu, write_vtu_with_damage, write_vtu_with_fields};
