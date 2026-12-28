@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use approx::assert_relative_eq;
+
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use rust_fem_gui::app::{AppState, DiagnosticSeverity};
@@ -344,7 +346,10 @@ fn linear_elastic_project_without_fracture_still_opens_solves_and_round_trips() 
         serde_json::from_str(&std::fs::read_to_string(&case_path).unwrap()).unwrap();
     assert!(saved.get("fracture").is_none());
     assert!(saved.get("nonlinear").is_none());
-    assert_eq!(saved["material"]["youngs_modulus"], 205000000000.0);
+    let saved_youngs_modulus = saved["material"]["youngs_modulus"]
+        .as_f64()
+        .expect("saved youngs_modulus must be a JSON number");
+    assert_relative_eq!(saved_youngs_modulus, 205000000000.0, max_relative = 1e-12);
     assert_eq!(saved["material"]["kind"], "PlaneStrain");
 
     let _ = std::fs::remove_dir_all(&dir);

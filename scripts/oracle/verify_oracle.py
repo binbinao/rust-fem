@@ -1466,6 +1466,9 @@ PHASE_CLI_MAX_DAMAGE_ATOL = 1e-6
 PHASE_CLI_LOAD_FACTOR_ATOL = 1e-12
 PHASE_CLI_ANALYTIC_DAMAGE_ATOL = 1e-6
 
+# Mirrors Rust `MECHANICAL_SUBSOLVE_TOLERANCE` in `src/analysis/phase_field.rs`.
+PHASE_MECHANICAL_SUBSOLVE_TOLERANCE = 1.0e-12
+
 
 class PhaseFieldAT2Reference:
     """Independent Python AT2 phase-field material reference.
@@ -2092,7 +2095,10 @@ class PhaseField2DReference:
     ) -> tuple[np.ndarray, float, np.ndarray]:
         u = u_start.copy()
         nl = self.nl
-        rtol = float(nl["residual_tolerance"])
+        rtol = min(
+            float(nl["residual_tolerance"]),
+            PHASE_MECHANICAL_SUBSOLVE_TOLERANCE,
+        )
         f_int, _, psi_plus, _ = self._evaluate_mechanical(
             u, damage, history, False, False
         )
