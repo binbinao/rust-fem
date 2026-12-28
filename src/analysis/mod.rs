@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use nalgebra::DVector;
+
 use crate::assembly::{NodalForce, SurfaceTraction, SystemResult, assemble_and_solve};
-use crate::element::{element_field_at, element_for_cell};
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, DirichletSpec};
 use crate::io::{write_json_result, write_vtu_result};
-use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
+use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
+use crate::workspace::FemWorkspace;
 
 mod nonlinear;
 mod phase_field;
@@ -243,19 +245,8 @@ fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64
     Ok(f_tot)
 }
 
-fn compute_domain_volume(mesh: &Mesh, mat: &LinearElastic) -> Result<f64, FemError> {
-    let mut vol = 0.0;
-    for cell in mesh.domain_cells() {
-        let elem = element_for_cell(cell.cell_type)?;
-        let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let resp = elem
-            .compute(&coords, mat)
-            .map_err(|e| e.with_element_id(cell.id))?;
-        for gp in &resp.gauss {
-            vol += gp.weight * gp.det_j;
-        }
-    }
-    Ok(vol)
+fn compute_domain_volume(mesh: &Mesh, _mat: &LinearElastic) -> Result<f64, FemError> {
+    Ok(FemWorkspace::new(mesh)?.domain_volume())
 }
 
 /// Volume-weighted nodal average of stress tensor components (visualization only,
@@ -267,24 +258,33 @@ fn compute_nodal_von_mises(
     u_full: &[f64],
 ) -> Result<Vec<f64>, FemError> {
     let dim = mesh.dim;
+    let mat_ok = (dim == 2
+        && matches!(
+            mat.kind,
+            ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain
+        ))
+        || (dim == 3 && mat.kind == ElasticityKind::ThreeDimensional);
+    if !mat_ok {
+        return Err(FemError::Config(
+            "material kind incompatible with mesh dimension".into(),
+        ));
+    }
+    let workspace = FemWorkspace::new(mesh)?;
     let mut s_sum = vec![[0.0_f64; 6]; mesh.nodes.len()];
     let mut w_sum = vec![0.0_f64; mesh.nodes.len()];
 
-    for cell in mesh.domain_cells() {
-        let elem = element_for_cell(cell.cell_type)?;
-        let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-        let mut u_e = Vec::with_capacity(cell.nodes.len() * dim);
-        for &n in &cell.nodes {
+    for element in workspace.cells() {
+        let mut u_e = Vec::with_capacity(element.nodes.len() * dim);
+        for &n in &element.nodes {
             for c in 0..dim {
                 u_e.push(u_full[n * dim + c]);
             }
         }
-        let resp = elem
-            .compute(&coords, mat)
-            .map_err(|e| e.with_element_id(cell.id))?;
-        for gp in &resp.gauss {
-            let (_, stress) = element_field_at(elem.as_ref(), &coords, &u_e, &gp.local_coords, mat)
-                .map_err(|e| e.with_element_id(cell.id))?;
+        let u_vec = DVector::from_column_slice(&u_e);
+        for gp in &element.gauss {
+            let strain_vec = &gp.b * &u_vec;
+            let strain: Vec<f64> = strain_vec.iter().copied().collect();
+            let stress = mat.stress(&strain);
             // Voigt order: [sxx, syy, szz, txy, tyz, tzx].
             // 2D stress is [sxx, syy, txy]; PlaneStrain szz = nu*(sxx + syy).
             let stress6 = match mat.kind {
@@ -297,8 +297,8 @@ fn compute_nodal_von_mises(
                     stress[0], stress[1], stress[2], stress[3], stress[4], stress[5],
                 ],
             };
-            let vol_w = gp.weight * gp.det_j;
-            for &node in &cell.nodes {
+            let vol_w = gp.fac;
+            for &node in &element.nodes {
                 for k in 0..6 {
                     s_sum[node][k] += vol_w * stress6[k];
                 }
