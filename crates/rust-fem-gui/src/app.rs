@@ -1730,7 +1730,7 @@ impl AppState {
         }
         let case_path = case_path.into();
         if self.is_dirty() {
-            if let Err(error) = project_io::reject_unsupported_material(&case_path) {
+            if let Err(error) = project_io::reject_unsupported_config(&case_path) {
                 self.push_error(error);
                 return;
             }
