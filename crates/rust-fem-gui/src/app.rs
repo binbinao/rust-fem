@@ -1729,6 +1729,10 @@ impl AppState {
         }
         let case_path = case_path.into();
         if self.is_dirty() {
+            if let Err(error) = project_io::reject_unsupported_material(&case_path) {
+                self.push_error(error);
+                return;
+            }
             self.dirty_prompt = Some(PendingAction::Open { path: case_path });
         } else {
             self.open_case_at(case_path);
@@ -1739,6 +1743,13 @@ impl AppState {
     /// and the current project stays intact until that job succeeds.
     pub fn open_case_at(&mut self, case_path: impl Into<PathBuf>) {
         let case_path = case_path.into();
+        let config = match project_io::load_config(&case_path) {
+            Ok(config) => config,
+            Err(error) => {
+                self.push_error(error);
+                return;
+            }
+        };
         self.dirty_prompt = None;
         if let Some(pending) = self.pending_mesh_job.take() {
             self.jobs.cancel(pending.job_id);
@@ -1748,13 +1759,6 @@ impl AppState {
         self.open_mesh_stage = None;
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
-        let config = match project_io::load_config(&case_path) {
-            Ok(config) => config,
-            Err(error) => {
-                self.push_error(error);
-                return;
-            }
-        };
         let input = config.mesh_path.clone();
         let gmsh_config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {

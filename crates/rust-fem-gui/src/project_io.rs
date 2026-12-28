@@ -4,11 +4,48 @@ use std::path::Path;
 
 use rust_fem::error::FemError;
 use rust_fem::io::CaseConfig;
+use rust_fem::material::MaterialModel;
 use rust_fem::mesh::{Mesh, read_gmsh_22};
 
+fn unsupported_material_message(config: &CaseConfig, path: &Path) -> Option<String> {
+    let model = config.material.model;
+    if model.is_linear_elastic() {
+        return None;
+    }
+    Some(match model {
+        MaterialModel::J2Plasticity | MaterialModel::NeoHookean => format!(
+            "failed to open Analysis Case '{}': material.model {model:?} is a nonlinear model not supported by the desktop GUI — use the rust-fem CLI to run this Analysis Case",
+            path.display()
+        ),
+        _ => format!(
+            "failed to open Analysis Case '{}': material.model is not supported by the desktop GUI — fix material.model or use the rust-fem CLI",
+            path.display()
+        ),
+    })
+}
+
 pub fn load_config(path: &Path) -> Result<CaseConfig, String> {
-    CaseConfig::from_file(path)
-        .map_err(|error| format!("failed to open Analysis Case '{}': {error}", path.display()))
+    let config = CaseConfig::from_file(path)
+        .map_err(|error| format!("failed to open Analysis Case '{}': {error}", path.display()))?;
+    if let Some(message) = unsupported_material_message(&config, path) {
+        return Err(message);
+    }
+    Ok(config)
+}
+
+/// Check whether an Analysis Case uses a material model the desktop GUI cannot
+/// edit or solve, without touching any GUI or project state.
+///
+/// Unreadable or malformed files are ignored here so the normal open path owns
+/// their diagnostics.
+pub(crate) fn reject_unsupported_material(path: &Path) -> Result<(), String> {
+    let Ok(config) = CaseConfig::from_file(path) else {
+        return Ok(());
+    };
+    match unsupported_material_message(&config, path) {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
 }
 
 pub fn save_config(config: &CaseConfig, path: &Path) -> Result<(), String> {
