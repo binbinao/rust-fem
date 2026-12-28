@@ -6,11 +6,13 @@ use crate::mesh::CellType;
 
 pub mod hex8;
 pub mod quad4;
+pub mod shell_quad4;
 pub mod tet4;
 pub mod tri3;
 
 pub use hex8::Hex8;
 pub use quad4::Quad4;
+pub use shell_quad4::{ShellElementResponse, ShellFrame, ShellGaussPointData, ShellQuad4};
 pub use tet4::Tet4;
 pub use tri3::Tri3;
 
