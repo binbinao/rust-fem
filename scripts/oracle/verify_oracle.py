@@ -25,6 +25,15 @@ Coverage:
   `NeoHookean::evaluate_plane_strain` API. CLI PlaneStrain uniaxial tension and
   compression solves are checked against the analytic affine displacement,
   nodal von Mises, and reaction force.
+- Phase 3 phase-field fracture: independent NumPy/SciPy 2D PlaneStrain Quad4
+  AT2 staggered solver (volumetric-deviatoric split, history field,
+  degradation/residual stiffness, initial crack group, adaptive load stepping
+  and cutback) cross-checked against the Rust public phase-field material API
+  and CLI on a notched plate and a uniform compression case. Final `u_full`,
+  `nodal_damage`, VTU `Damage`, `reaction_sum`, load-step counts/factors and
+  max damage are compared with explicit tolerances; compression no-spurious-
+  damage and unloading/no-healing invariants are also checked at the material
+  point and solver level.
 
 Every comparison uses explicit tolerances below and raises on mismatch, so the
 script exits non-zero when Rust and the independent Python reference disagree.
@@ -259,6 +268,78 @@ def write_beam_msh(
                 eid += 1
             else:
                 raise ValueError(mode)
+
+    out.append("$Elements")
+    out.append(str(len(elems)))
+    out.extend(elems)
+    out.append("$EndElements")
+    path.write_text("\n".join(out) + "\n")
+
+
+def write_notched_plate_msh(
+    path: Path,
+    L: float,
+    H: float,
+    nx: int,
+    ny: int,
+    notch_cells: int,
+) -> None:
+    """Write a 2D Q4 plate with a horizontal notch line Physical Group."""
+    if ny % 2 != 0:
+        raise ValueError("notched plate requires even ny so y=H/2 is a node row")
+    if not (1 <= notch_cells < nx):
+        raise ValueError("notch must terminate inside the plate")
+
+    def nid(i: int, j: int) -> int:
+        return j * (nx + 1) + i + 1
+
+    out = [
+        "$MeshFormat",
+        "2.2 0 8",
+        "$EndMeshFormat",
+        "$PhysicalNames",
+        "6",
+        '1 1 "bottom"',
+        '1 2 "top"',
+        '1 3 "left"',
+        '1 4 "right"',
+        '1 5 "notch"',
+        '2 10 "domain"',
+        "$EndPhysicalNames",
+        "$Nodes",
+        str((nx + 1) * (ny + 1)),
+    ]
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            out.append(f"{nid(i, j)} {L * i / nx:.12g} {H * j / ny:.12g} 0.0")
+    out.append("$EndNodes")
+
+    elems: list[str] = []
+    eid = 1
+    for i in range(nx):
+        elems.append(f"{eid} 1 2 1 1 {nid(i, 0)} {nid(i + 1, 0)}")
+        eid += 1
+        elems.append(f"{eid} 1 2 2 2 {nid(i, ny)} {nid(i + 1, ny)}")
+        eid += 1
+    for j in range(ny):
+        elems.append(f"{eid} 1 2 3 3 {nid(0, j)} {nid(0, j + 1)}")
+        eid += 1
+        elems.append(f"{eid} 1 2 4 4 {nid(nx, j)} {nid(nx, j + 1)}")
+        eid += 1
+    notch_row = ny // 2
+    for i in range(notch_cells):
+        elems.append(
+            f"{eid} 1 2 5 5 {nid(i, notch_row)} {nid(i + 1, notch_row)}"
+        )
+        eid += 1
+    for j in range(ny):
+        for i in range(nx):
+            n00 = nid(i, j)
+            n10 = nid(i + 1, j)
+            n11 = nid(i + 1, j + 1)
+            n01 = nid(i, j + 1)
+            elems.append(f"{eid} 3 2 10 10 {n00} {n10} {n11} {n01}")
+            eid += 1
 
     out.append("$Elements")
     out.append(str(len(elems)))
@@ -682,7 +763,9 @@ def neo_uniaxial_reference(
 RUST_PROBE_SOURCE = r"""
 use std::io::{self, Read};
 
-use rust_fem::material::{ElasticityKind, J2Plasticity, J2State, NeoHookean};
+use rust_fem::material::{
+    ElasticityKind, J2Plasticity, J2State, NeoHookean, PhaseFieldAT2, PhaseFieldState,
+};
 
 fn parse_kind(raw: &str) -> ElasticityKind {
     match raw {
@@ -771,6 +854,103 @@ fn main() {
                 for row in &response.cauchy {
                     for value in row {
                         parts.push(format!("{value:.17e}"));
+                    }
+                }
+                println!("{}", parts.join(" "));
+            }
+        }
+        "PHASE" => {
+            let e = take_f64(&tokens, &mut idx);
+            let nu = take_f64(&tokens, &mut idx);
+            let kind = parse_kind(take(&tokens, &mut idx));
+            let gc = take_f64(&tokens, &mut idx);
+            let length_scale = take_f64(&tokens, &mut idx);
+            let residual_stiffness = take_f64(&tokens, &mut idx);
+            let nsteps = take_usize(&tokens, &mut idx);
+            let material = PhaseFieldAT2::new(
+                e,
+                nu,
+                kind,
+                gc,
+                length_scale,
+                residual_stiffness,
+            )
+            .expect("PhaseFieldAT2::new");
+            let strain_dim = if matches!(kind, ElasticityKind::PlaneStrain) { 3 } else { 6 };
+            let tangent_dim = strain_dim;
+            let mut state = PhaseFieldState::default();
+            for _ in 0..nsteps {
+                let mut strain = vec![0.0_f64; strain_dim];
+                for value in &mut strain {
+                    *value = take_f64(&tokens, &mut idx);
+                }
+                let damage = take_f64(&tokens, &mut idx);
+                let response = material.update(&strain, damage, &state).expect("Phase update");
+                state = response.state;
+                let tangent = material.tangent(&strain, damage).expect("Phase tangent");
+                let mut parts: Vec<String> = Vec::with_capacity(10 + tangent_dim * tangent_dim);
+                for value in response.stress_3d.iter() {
+                    parts.push(format!("{value:.17e}"));
+                }
+                for value in [
+                    response.psi_plus,
+                    response.psi_minus,
+                    response.degradation,
+                    state.history,
+                ] {
+                    parts.push(format!("{value:.17e}"));
+                }
+                for row in 0..tangent_dim {
+                    for col in 0..tangent_dim {
+                        parts.push(format!("{:.17e}", tangent[(row, col)]));
+                    }
+                }
+                println!("{}", parts.join(" "));
+            }
+        }
+        "PHASE" => {
+            let e = take_f64(&tokens, &mut idx);
+            let nu = take_f64(&tokens, &mut idx);
+            let kind = parse_kind(take(&tokens, &mut idx));
+            let gc = take_f64(&tokens, &mut idx);
+            let length_scale = take_f64(&tokens, &mut idx);
+            let residual_stiffness = take_f64(&tokens, &mut idx);
+            let nsteps = take_usize(&tokens, &mut idx);
+            let material = PhaseFieldAT2::new(
+                e,
+                nu,
+                kind,
+                gc,
+                length_scale,
+                residual_stiffness,
+            )
+            .expect("PhaseFieldAT2::new");
+            let strain_dim = if matches!(kind, ElasticityKind::PlaneStrain) { 3 } else { 6 };
+            let mut state = PhaseFieldState::default();
+            for _ in 0..nsteps {
+                let mut strain = vec![0.0_f64; strain_dim];
+                for value in &mut strain {
+                    *value = take_f64(&tokens, &mut idx);
+                }
+                let damage = take_f64(&tokens, &mut idx);
+                let response = material.update(&strain, damage, &state).expect("Phase update");
+                state = response.state;
+                let tangent = material.tangent(&strain, damage).expect("Phase tangent");
+                let mut parts: Vec<String> = Vec::with_capacity(10 + strain_dim * strain_dim);
+                for value in response.stress_3d.iter() {
+                    parts.push(format!("{value:.17e}"));
+                }
+                for value in [
+                    response.psi_plus,
+                    response.psi_minus,
+                    response.degradation,
+                    state.history,
+                ] {
+                    parts.push(format!("{value:.17e}"));
+                }
+                for row in 0..strain_dim {
+                    for col in 0..strain_dim {
+                        parts.push(format!("{:.17e}", tangent[(row, col)]));
                     }
                 }
                 println!("{}", parts.join(" "));
@@ -1269,6 +1449,1376 @@ def run_neo_cli_uniaxial_oracle(binary: Path, workdir: Path) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Phase 3 phase-field fracture cross-oracle
+# ---------------------------------------------------------------------------
+
+# Explicit comparison tolerances for the phase-field cross-oracle checks.
+PHASE_MATERIAL_RTOL = 1e-10
+PHASE_MATERIAL_ATOL = 1e-12
+PHASE_CLI_DISPLACEMENT_RTOL = 1e-7
+PHASE_CLI_DISPLACEMENT_ATOL = 1e-10
+PHASE_CLI_DAMAGE_RTOL = 1e-5
+PHASE_CLI_DAMAGE_ATOL = 1e-6
+PHASE_CLI_REACTION_RTOL = 1e-6
+PHASE_CLI_REACTION_ATOL = 1e-6
+PHASE_CLI_MAX_DAMAGE_ATOL = 1e-6
+PHASE_CLI_LOAD_FACTOR_ATOL = 1e-12
+PHASE_CLI_ANALYTIC_DAMAGE_ATOL = 1e-6
+
+
+class PhaseFieldAT2Reference:
+    """Independent Python AT2 phase-field material reference.
+
+    Implements the volumetric-deviatoric split, quadratic degradation with
+    residual stiffness, and irreversible history field for PlaneStrain and
+    ThreeDimensional Voigt strains.
+    """
+
+    def __init__(
+        self,
+        youngs_modulus: float,
+        poisson_ratio: float,
+        kind: str,
+        critical_energy_release_rate: float,
+        length_scale: float,
+        residual_stiffness: float,
+    ) -> None:
+        if kind not in ("PlaneStrain", "ThreeDimensional"):
+            raise ValueError(f"unsupported phase-field elasticity kind: {kind}")
+        self.E = youngs_modulus
+        self.nu = poisson_ratio
+        self.kind = kind
+        self.gc = critical_energy_release_rate
+        self.length_scale = length_scale
+        self.residual_stiffness = residual_stiffness
+        self.mu = youngs_modulus / (2.0 * (1.0 + poisson_ratio))
+        self.bulk = youngs_modulus / (3.0 * (1.0 - 2.0 * poisson_ratio))
+
+    @property
+    def strain_dim(self) -> int:
+        return 3 if self.kind == "PlaneStrain" else 6
+
+    def degradation(self, damage: float) -> float:
+        return (1.0 - damage) ** 2 + self.residual_stiffness
+
+    def degradation_derivative(self, damage: float) -> float:
+        return -2.0 * (1.0 - damage)
+
+    def update(
+        self, strain: np.ndarray, damage: float, history: float = 0.0
+    ) -> dict[str, object]:
+        strain = np.asarray(strain, dtype=float)
+        if strain.shape != (self.strain_dim,):
+            raise ValueError(
+                f"phase-field strain shape {strain.shape} != {(self.strain_dim,)}"
+            )
+        if self.kind == "PlaneStrain":
+            total = np.zeros(6, dtype=float)
+            total[0] = strain[0]
+            total[1] = strain[1]
+            total[3] = strain[2]
+        else:
+            total = strain.copy()
+        trace = float(total[0] + total[1] + total[2])
+        mean = trace / 3.0
+        dev_normal = total[:3] - mean
+        shear_tensor = 0.5 * total[3:]
+        dev_norm_sq = float(
+            np.dot(dev_normal, dev_normal) + 2.0 * np.dot(shear_tensor, shear_tensor)
+        )
+        trace_plus = max(trace, 0.0)
+        trace_minus = min(trace, 0.0)
+        psi_plus = 0.5 * self.bulk * trace_plus**2 + self.mu * dev_norm_sq
+        psi_minus = 0.5 * self.bulk * trace_minus**2
+        g = self.degradation(damage)
+        degraded_shear = g * self.mu
+        volumetric_stress = self.bulk * (g * trace_plus + trace_minus)
+        stress_3d = np.zeros(6, dtype=float)
+        stress_3d[:3] = volumetric_stress + 2.0 * degraded_shear * dev_normal
+        stress_3d[3:] = degraded_shear * total[3:]
+        active = [0, 1, 3] if self.kind == "PlaneStrain" else [0, 1, 2, 3, 4, 5]
+        return {
+            "stress": stress_3d[active],
+            "stress_3d": stress_3d,
+            "psi_plus": psi_plus,
+            "psi_minus": psi_minus,
+            "degradation": g,
+            "history": max(history, psi_plus),
+        }
+
+    def tangent(self, strain: np.ndarray, damage: float) -> np.ndarray:
+        strain = np.asarray(strain, dtype=float)
+        if self.kind == "PlaneStrain":
+            total = np.zeros(6, dtype=float)
+            total[0] = strain[0]
+            total[1] = strain[1]
+            total[3] = strain[2]
+        else:
+            total = strain.copy()
+        trace = float(total[0] + total[1] + total[2])
+        g = self.degradation(damage)
+        effective_bulk = g * self.bulk if trace > 0.0 else self.bulk
+        degraded_shear = g * self.mu
+        dev_factor = 2.0 * degraded_shear
+        full = np.zeros((6, 6), dtype=float)
+        for i in range(3):
+            for j in range(3):
+                full[i, j] = effective_bulk + dev_factor * (
+                    (1.0 if i == j else 0.0) - 1.0 / 3.0
+                )
+        for k in range(3, 6):
+            full[k, k] = degraded_shear
+        if self.kind == "PlaneStrain":
+            return full[np.ix_([0, 1, 3], [0, 1, 3])]
+        return full
+
+
+def analytic_uniform_phase_field_damage(
+    psi_plus: float, gc: float, length_scale: float
+) -> float:
+    """Uniform free-gradient AT2 phase-field damage driven by history H."""
+    gc_over_l = gc / length_scale
+    return 2.0 * psi_plus / (2.0 * psi_plus + gc_over_l)
+
+
+def phase_probe_payload(
+    E: float,
+    nu: float,
+    kind: str,
+    gc: float,
+    length_scale: float,
+    residual_stiffness: float,
+    points: list[tuple[np.ndarray, float]],
+) -> str:
+    lines = [
+        "PHASE",
+        f"{E:.17g} {nu:.17g} {kind} {gc:.17g} {length_scale:.17g} "
+        f"{residual_stiffness:.17g} {len(points)}",
+    ]
+    for strain, damage in points:
+        values = [float(value) for value in np.asarray(strain, dtype=float).reshape(-1)]
+        values.append(float(damage))
+        lines.append(" ".join(f"{value:.17e}" for value in values))
+    return "\n".join(lines) + "\n"
+
+
+def run_phase_field_material_oracle(probe: Path) -> None:
+    E, nu = 1000.0, 0.3
+    gc, length_scale, residual = 0.1, 0.1, 1.0e-8
+    kappa = E / (3.0 * (1.0 - 2.0 * nu))
+    mu = E / (2.0 * (1.0 + nu))
+    material_3d = PhaseFieldAT2Reference(
+        E, nu, "ThreeDimensional", gc, length_scale, residual
+    )
+    eps = 1.0e-3
+
+    # Hydrostatic tension: all energy is tensile and degraded.
+    damage = 0.4
+    g = (1.0 - damage) ** 2 + residual
+    tension_strain = np.array([eps, eps, eps, 0.0, 0.0, 0.0])
+    tension = material_3d.update(tension_strain, damage)
+    expected_psi_plus = 0.5 * kappa * (3.0 * eps) ** 2
+    if abs(tension["psi_plus"] - expected_psi_plus) > PHASE_MATERIAL_ATOL + (
+        PHASE_MATERIAL_RTOL * abs(expected_psi_plus)
+    ):
+        raise AssertionError(f"phase hydrostatic tension psi+ mismatch: {tension}")
+    if abs(tension["psi_minus"]) > PHASE_MATERIAL_ATOL:
+        raise AssertionError(f"phase hydrostatic tension psi- nonzero: {tension}")
+    expected_sigma = g * kappa * 3.0 * eps
+    for i in range(3):
+        value = float(tension["stress_3d"][i])
+        if abs(value - expected_sigma) > PHASE_MATERIAL_ATOL + PHASE_MATERIAL_RTOL * abs(
+            expected_sigma
+        ):
+            raise AssertionError(
+                f"phase hydrostatic tension stress[{i}]={value} != {expected_sigma}"
+            )
+    if abs(tension["history"] - expected_psi_plus) > PHASE_MATERIAL_ATOL + (
+        PHASE_MATERIAL_RTOL * abs(expected_psi_plus)
+    ):
+        raise AssertionError(f"phase hydrostatic tension history mismatch: {tension}")
+
+    # Hydrostatic compression: zero tensile driving energy and undegraded stress.
+    compression_damage = 0.9
+    compression_strain = np.array([-eps, -eps, -eps, 0.0, 0.0, 0.0])
+    compression = material_3d.update(compression_strain, compression_damage)
+    if abs(compression["psi_plus"]) > PHASE_MATERIAL_ATOL:
+        raise AssertionError(
+            f"phase compression produced spurious psi+: {compression['psi_plus']}"
+        )
+    expected_psi_minus = 0.5 * kappa * (3.0 * eps) ** 2
+    if abs(compression["psi_minus"] - expected_psi_minus) > PHASE_MATERIAL_ATOL + (
+        PHASE_MATERIAL_RTOL * abs(expected_psi_minus)
+    ):
+        raise AssertionError(f"phase compression psi- mismatch: {compression}")
+    expected_compression_sigma = -kappa * 3.0 * eps
+    for i in range(3):
+        value = float(compression["stress_3d"][i])
+        if abs(value - expected_compression_sigma) > PHASE_MATERIAL_ATOL + (
+            PHASE_MATERIAL_RTOL * abs(expected_compression_sigma)
+        ):
+            raise AssertionError(
+                f"phase compression stress[{i}]={value} != {expected_compression_sigma}"
+            )
+    if abs(compression["history"]) > PHASE_MATERIAL_ATOL:
+        raise AssertionError(f"phase compression history must stay zero: {compression}")
+
+    # Pure shear: deviatoric energy is tensile and degraded.
+    gamma = 0.01
+    shear_damage = 0.5
+    shear_g = (1.0 - shear_damage) ** 2 + residual
+    shear_strain = np.array([0.0, 0.0, 0.0, gamma, 0.0, 0.0])
+    shear = material_3d.update(shear_strain, shear_damage)
+    expected_shear_psi_plus = 0.5 * mu * gamma * gamma
+    expected_shear_stress = shear_g * mu * gamma
+    if abs(shear["psi_plus"] - expected_shear_psi_plus) > PHASE_MATERIAL_ATOL + (
+        PHASE_MATERIAL_RTOL * abs(expected_shear_psi_plus)
+    ):
+        raise AssertionError(f"phase shear psi+ mismatch: {shear}")
+    if abs(float(shear["stress_3d"][3]) - expected_shear_stress) > PHASE_MATERIAL_ATOL + (
+        PHASE_MATERIAL_RTOL * abs(expected_shear_stress)
+    ):
+        raise AssertionError(f"phase shear stress mismatch: {shear}")
+
+    # Unloading and compression keep the history field and uniform damage
+    # non-decreasing (no healing); reloading above the previous peak raises it.
+    history = 0.0
+    loaded = material_3d.update(
+        np.array([0.001, 0.0, 0.0, 0.0, 0.0, 0.0]), 0.0, history
+    )
+    history = float(loaded["history"])
+    first_history = history
+    d_loaded = analytic_uniform_phase_field_damage(first_history, gc, length_scale)
+    unloaded = material_3d.update(
+        np.array([0.0005, 0.0, 0.0, 0.0, 0.0, 0.0]), d_loaded, history
+    )
+    d_unloaded = analytic_uniform_phase_field_damage(
+        float(unloaded["history"]), gc, length_scale
+    )
+    compressed = material_3d.update(
+        np.array([-0.002, -0.002, -0.002, 0.0, 0.0, 0.0]), d_loaded, history
+    )
+    d_compressed = analytic_uniform_phase_field_damage(
+        float(compressed["history"]), gc, length_scale
+    )
+    reloaded = material_3d.update(
+        np.array([0.002, 0.0, 0.0, 0.0, 0.0, 0.0]), d_loaded, history
+    )
+    d_reloaded = analytic_uniform_phase_field_damage(
+        float(reloaded["history"]), gc, length_scale
+    )
+    if not (0.0 < d_loaded < 1.0):
+        raise AssertionError(f"phase unloading benchmark damage out of range: {d_loaded}")
+    if float(unloaded["psi_plus"]) >= first_history:
+        raise AssertionError("phase unloading did not reduce current psi+")
+    if abs(float(unloaded["history"]) - first_history) > PHASE_MATERIAL_ATOL:
+        raise AssertionError("phase history decreased during unloading")
+    if abs(float(compressed["psi_plus"])) > PHASE_MATERIAL_ATOL:
+        raise AssertionError("phase compression after loading produced psi+")
+    if abs(float(compressed["history"]) - first_history) > PHASE_MATERIAL_ATOL:
+        raise AssertionError("phase history decreased during compression")
+    if not (
+        abs(d_unloaded - d_loaded) <= 1e-15 and abs(d_compressed - d_loaded) <= 1e-15
+    ):
+        raise AssertionError(
+            "phase-field damage healed during unloading/compression: "
+            f"loaded={d_loaded}, unloaded={d_unloaded}, compressed={d_compressed}"
+        )
+    if not (float(reloaded["psi_plus"]) > first_history):
+        raise AssertionError("phase reloading did not exceed previous history peak")
+    if not (d_reloaded > d_loaded):
+        raise AssertionError("phase-field damage did not grow above previous peak")
+    history = float(reloaded["history"])
+
+    # Cross-check public Rust material API on PlaneStrain and 3D material points.
+    max_rel_diff = 0.0
+    for kind, points in [
+        (
+            "PlaneStrain",
+            [
+                (np.array([0.002, -0.0005, 0.0008]), 0.15),
+                (np.array([-0.004, -0.003, -0.001]), 0.35),
+                (np.array([-0.001, 0.0015, 0.0002]), 0.65),
+                (np.array([0.0005, 0.0005, 0.0]), 0.9),
+            ],
+        ),
+        (
+            "ThreeDimensional",
+            [
+                (np.array([0.001, 0.001, -0.002, 0.0005, 0.0, 0.0002]), 0.2),
+                (np.array([-0.002, -0.002, -0.002, 0.0, 0.0, 0.0]), 0.8),
+                (np.array([0.001, 0.0, 0.0, 0.002, 0.001, -0.001]), 0.45),
+            ],
+        ),
+    ]:
+        material = PhaseFieldAT2Reference(E, nu, kind, gc, length_scale, residual)
+        rows = run_rust_probe(
+            probe, phase_probe_payload(E, nu, kind, gc, length_scale, residual, points)
+        )
+        if len(rows) != len(points):
+            raise AssertionError(
+                f"Phase probe returned {len(rows)} rows for {kind}, expected {len(points)}"
+            )
+        py_history = 0.0
+        expected_columns = 10 + material.strain_dim * material.strain_dim
+        for step, ((strain, damage), row) in enumerate(zip(points, rows)):
+            if len(row) != expected_columns:
+                raise AssertionError(
+                    f"Phase probe {kind} row {step} has {len(row)} columns, "
+                    f"expected {expected_columns}"
+                )
+            point = material.update(strain, damage, py_history)
+            py_history = float(point["history"])
+            tangent = material.tangent(strain, damage)
+            values = list(np.asarray(point["stress_3d"], dtype=float).reshape(-1)) + [
+                float(point["psi_plus"]),
+                float(point["psi_minus"]),
+                float(point["degradation"]),
+                py_history,
+            ] + list(np.asarray(tangent, dtype=float).reshape(-1))
+            for col, (got, want) in enumerate(zip(row, values)):
+                diff = abs(got - want)
+                scale = max(abs(want), 1.0)
+                rel = diff / scale
+                max_rel_diff = max(max_rel_diff, rel)
+                if diff > PHASE_MATERIAL_ATOL + PHASE_MATERIAL_RTOL * scale:
+                    raise AssertionError(
+                        f"Phase API {kind} step {step} col {col} mismatch: "
+                        f"rust={got:.17e} python={want:.17e} diff={diff:.3e}"
+                    )
+
+    print(
+        f"[PHASE-MATERIAL] hydrostatic/shear/unloading invariants ok "
+        f"max_rel_api_diff={max_rel_diff:.3e}"
+    )
+
+
+def resolve_phase_group_nodes(
+    phys_names: dict[tuple[int, int], str],
+    lines2: list[tuple[int, list[int]]],
+    name: str,
+) -> list[int]:
+    name = name.strip()
+    if not name:
+        raise ValueError("group name must not be empty")
+    named = [
+        (dim, tag)
+        for (dim, tag), group_name in phys_names.items()
+        if group_name == name
+    ]
+    nodes: set[int] = set()
+    if named:
+        named.sort(key=lambda item: (item[0] != 1, -item[0], item[1]))
+        dim, tag = named[0]
+        if dim >= 2:
+            raise ValueError(f"group '{name}' has dimension {dim} (must be < 2)")
+        if dim != 1:
+            raise ValueError(f"group '{name}' dimension {dim} is not supported")
+        for etag, conn in lines2:
+            if etag == tag:
+                nodes.update(conn)
+    else:
+        try:
+            tag = int(name)
+        except ValueError as exc:
+            raise ValueError(f"group '{name}' was not found") from exc
+        for etag, conn in lines2:
+            if etag == tag:
+                nodes.update(conn)
+        if not nodes:
+            raise ValueError(f"numeric group tag {tag} has no line cells")
+    if not nodes:
+        raise ValueError(f"group '{name}' has no cells/nodes")
+    return sorted(nodes)
+
+
+def find_phase_boundary_tag(
+    phys_names: dict[tuple[int, int], str], name: str
+) -> int:
+    name = name.strip()
+    for (dim, tag), group_name in phys_names.items():
+        if dim == 1 and group_name == name:
+            return tag
+    try:
+        return int(name)
+    except ValueError as exc:
+        raise ValueError(f"boundary physical group '{name}' not found") from exc
+
+
+class _PhaseLoadStepFailure(Exception):
+    def __init__(self, reason: str, relative_residual: float, staggers: int) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.relative_residual = relative_residual
+        self.staggers = staggers
+
+
+class PhaseField2DReference:
+    """Independent small-strain 2D PlaneStrain Quad4 AT2 staggered solver."""
+
+    def __init__(self, msh_path: Path, case: dict) -> None:
+        phys_names, xyz, lines2, quads, tris = parse_msh22(msh_path)
+        if tris:
+            raise ValueError("phase-field reference expects Q4-only meshes")
+        if not quads:
+            raise ValueError("phase-field mesh has no Quad4 cells")
+        self.phys_names = phys_names
+        self.lines2 = lines2
+        self.xyz = xyz
+        self.n_nodes = int(xyz.shape[0])
+        self.dim = 2
+        self.n_total = self.dim * self.n_nodes
+        material = case["material"]
+        fracture = case["fracture"]
+        if fracture.get("model", "PhaseFieldAT2") != "PhaseFieldAT2":
+            raise ValueError("fracture.model must be PhaseFieldAT2")
+        if material.get("kind", "PlaneStrain") != "PlaneStrain":
+            raise ValueError("phase-field reference supports PlaneStrain only")
+        self.material = PhaseFieldAT2Reference(
+            float(material["youngs_modulus"]),
+            float(material["poisson_ratio"]),
+            "PlaneStrain",
+            float(fracture["critical_energy_release_rate"]),
+            float(fracture["length_scale"]),
+            float(fracture.get("residual_stiffness", 1.0e-8)),
+        )
+        self.gc_over_l = self.material.gc / self.material.length_scale
+        self.gc_l = self.material.gc * self.material.length_scale
+        self.damage_tolerance = float(fracture.get("damage_tolerance", 1.0e-6))
+        defaults = {
+            "initial_increment": 0.1,
+            "min_increment": 1.0e-4,
+            "max_increment": 0.25,
+            "max_iterations": 25,
+            "residual_tolerance": 1.0e-8,
+            "displacement_tolerance": 1.0e-8,
+            "max_steps": 1000,
+        }
+        defaults.update(case.get("nonlinear") or {})
+        self.nl = defaults
+
+        signs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        g = 1.0 / np.sqrt(3.0)
+        self.cells: list[dict[str, object]] = []
+        self.n_gp = 0
+        for conn in quads:
+            coords = xyz[conn, :2]
+            gps = []
+            for xi in (-g, g):
+                for eta in (-g, g):
+                    shape = np.array(
+                        [0.25 * (1.0 + sx * xi) * (1.0 + sy * eta) for sx, sy in signs]
+                    )
+                    d_nat = np.array(
+                        [
+                            [
+                                0.25 * sx * (1.0 + sy * eta),
+                                0.25 * sy * (1.0 + sx * xi),
+                            ]
+                            for sx, sy in signs
+                        ]
+                    )
+                    jac = np.array(
+                        [
+                            [
+                                np.dot(d_nat[:, 0], coords[:, 0]),
+                                np.dot(d_nat[:, 0], coords[:, 1]),
+                            ],
+                            [
+                                np.dot(d_nat[:, 1], coords[:, 0]),
+                                np.dot(d_nat[:, 1], coords[:, 1]),
+                            ],
+                        ]
+                    )
+                    det_j = float(np.linalg.det(jac))
+                    if not np.isfinite(det_j) or det_j <= 1.0e-14:
+                        raise ValueError(f"Non-positive Q4 Jacobian det(J)={det_j}")
+                    d_xy = np.linalg.solve(jac, d_nat.T).T
+                    b_mat = np.zeros((3, 8), dtype=float)
+                    for a in range(4):
+                        b_mat[0, 2 * a] = d_xy[a, 0]
+                        b_mat[1, 2 * a + 1] = d_xy[a, 1]
+                        b_mat[2, 2 * a] = d_xy[a, 1]
+                        b_mat[2, 2 * a + 1] = d_xy[a, 0]
+                    gps.append(
+                        {
+                            "shape": shape,
+                            "B": b_mat,
+                            "grads": d_xy,
+                            "fac": det_j,
+                            "index": self.n_gp,
+                        }
+                    )
+                    self.n_gp += 1
+            dofs = np.array(
+                [2 * node + comp for node in conn for comp in range(2)], dtype=int
+            )
+            self.cells.append({"nodes": np.asarray(conn, dtype=int), "dofs": dofs, "gps": gps})
+
+        self.fixed = np.zeros(self.n_total, dtype=bool)
+        self.prescribed = np.zeros(self.n_total, dtype=float)
+        for spec in case.get("dirichlet", []):
+            has_group = spec.get("group") is not None
+            has_node = spec.get("node") is not None
+            if has_group == has_node:
+                raise ValueError("Dirichlet spec must specify exactly one of group/node")
+            if has_node:
+                nodes = [int(spec["node"])]
+            else:
+                nodes = resolve_phase_group_nodes(
+                    phys_names, lines2, str(spec["group"])
+                )
+            value = float(spec.get("value", 0.0))
+            for node in nodes:
+                for comp in spec["components"]:
+                    dof = 2 * int(node) + int(comp)
+                    if self.fixed[dof] and abs(self.prescribed[dof] - value) > 1e-12:
+                        raise ValueError(f"conflicting Dirichlet values at DOF {dof}")
+                    self.fixed[dof] = True
+                    self.prescribed[dof] = value
+        self.free_dofs = np.where(~self.fixed)[0]
+        if self.free_dofs.size == 0:
+            raise ValueError("no free mechanical degrees of freedom remain")
+
+        self.damage_fixed = np.zeros(self.n_nodes, dtype=bool)
+        self.damage_prescribed = np.zeros(self.n_nodes, dtype=float)
+        crack_group = fracture.get("initial_crack_group")
+        if crack_group is not None:
+            crack_nodes = resolve_phase_group_nodes(
+                phys_names, lines2, str(crack_group)
+            )
+            for node in crack_nodes:
+                self.damage_fixed[node] = True
+                self.damage_prescribed[node] = 1.0
+        else:
+            crack_nodes = []
+        self.crack_nodes = np.asarray(crack_nodes, dtype=int)
+        self.damage_free = np.where(~self.damage_fixed)[0]
+
+        self.f_ext_unit = np.zeros(self.n_total, dtype=float)
+        for nf in case.get("nodal_forces", []):
+            node = int(nf["node"])
+            force = nf["force"]
+            for comp in range(2):
+                self.f_ext_unit[2 * node + comp] += float(force[comp])
+        for traction in case.get("surface_tractions", []):
+            tag = find_phase_boundary_tag(phys_names, str(traction["group"]))
+            tvec = np.asarray(traction["traction"][:2], dtype=float)
+            for etag, conn in lines2:
+                if etag != tag:
+                    continue
+                p0 = xyz[conn[0], :2]
+                p1 = xyz[conn[1], :2]
+                length = float(np.linalg.norm(p1 - p0))
+                if length <= 1.0e-14:
+                    raise ValueError("degenerate Line2 traction boundary cell")
+                xi_gauss = 1.0 / np.sqrt(3.0)
+                for xi in (-xi_gauss, xi_gauss):
+                    shape = [0.5 * (1.0 - xi), 0.5 * (1.0 + xi)]
+                    d_length = 0.5 * length
+                    for a in range(2):
+                        for comp in range(2):
+                            self.f_ext_unit[2 * conn[a] + comp] += (
+                                shape[a] * tvec[comp] * d_length
+                            )
+        body_force = case.get("body_force") or [0.0, 0.0, 0.0]
+        self.domain_vol = 0.0
+        for cell in self.cells:
+            dofs = cell["dofs"]
+            nodes = cell["nodes"]
+            for gp in cell["gps"]:
+                self.domain_vol += gp["fac"]
+                for a, node in enumerate(nodes):
+                    for comp in range(2):
+                        self.f_ext_unit[2 * node + comp] += (
+                            gp["shape"][a] * float(body_force[comp]) * gp["fac"]
+                        )
+        self.f_ext_free_unit_norm = float(
+            np.linalg.norm(self.f_ext_unit[self.free_dofs])
+        )
+
+    @staticmethod
+    def _max_disp_norm(u: np.ndarray) -> float:
+        if u.size == 0:
+            return 0.0
+        nodal = u.reshape(-1, 2)
+        return float(np.max(np.linalg.norm(nodal, axis=1)))
+
+    def _free_residual(self, f_int: np.ndarray, load_factor: float) -> np.ndarray:
+        residual = f_int - load_factor * self.f_ext_unit
+        return residual[self.free_dofs]
+
+    def _evaluate_mechanical(
+        self,
+        u: np.ndarray,
+        damage: np.ndarray,
+        history: np.ndarray,
+        need_tangent: bool,
+        need_stress: bool,
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray | None]:
+        f_int = np.zeros(self.n_total, dtype=float)
+        psi_plus = np.zeros(self.n_gp, dtype=float)
+        gp_stress = np.zeros((self.n_gp, 6), dtype=float) if need_stress else None
+        k_full = np.zeros((self.n_total, self.n_total), dtype=float) if need_tangent else None
+        for cell in self.cells:
+            nodes = cell["nodes"]
+            dofs = cell["dofs"]
+            u_elem = u[dofs]
+            for gp in cell["gps"]:
+                gp_index = gp["index"]
+                strain = gp["B"] @ u_elem
+                damage_gp = 0.0
+                for a, node in enumerate(nodes):
+                    damage_gp += gp["shape"][a] * damage[node]
+                damage_gp = min(1.0, max(0.0, float(damage_gp)))
+                point = self.material.update(strain, damage_gp, float(history[gp_index]))
+                psi_plus[gp_index] = float(point["psi_plus"])
+                if need_stress and gp_stress is not None:
+                    gp_stress[gp_index] = point["stress_3d"]
+                f_int[dofs] += gp["fac"] * (gp["B"].T @ point["stress"])
+                if need_tangent and k_full is not None:
+                    tangent = self.material.tangent(strain, damage_gp)
+                    ke = gp["fac"] * (gp["B"].T @ tangent @ gp["B"])
+                    k_full[np.ix_(dofs, dofs)] += ke
+        return f_int, k_full, psi_plus, gp_stress
+
+    def _solve_mechanical(
+        self,
+        u_start: np.ndarray,
+        damage: np.ndarray,
+        history: np.ndarray,
+        load_factor: float,
+    ) -> tuple[np.ndarray, float, np.ndarray]:
+        u = u_start.copy()
+        nl = self.nl
+        rtol = float(nl["residual_tolerance"])
+        f_int, _, psi_plus, _ = self._evaluate_mechanical(
+            u, damage, history, False, False
+        )
+        initial_residual = self._free_residual(f_int, load_factor)
+        r0_norm = float(np.linalg.norm(initial_residual))
+        f_ext_norm = load_factor * self.f_ext_free_unit_norm
+        elastic_force_scale = (
+            self.material.E * self._max_disp_norm(u) * np.sqrt(self.domain_vol)
+        )
+        internal_force_norm = float(np.linalg.norm(f_int))
+        roundoff_force_scale = (
+            elastic_force_scale
+            if internal_force_norm <= 1.0e-12 * elastic_force_scale
+            else 0.0
+        )
+        denominator = max(
+            f_ext_norm,
+            r0_norm,
+            internal_force_norm,
+            roundoff_force_scale,
+            1.0e-30,
+        )
+        relative_residual = r0_norm / denominator
+        if not np.isfinite(relative_residual):
+            raise RuntimeError("initial mechanical relative residual is non-finite")
+        iterations = 0
+        while relative_residual > rtol:
+            if iterations >= 25:
+                raise RuntimeError(
+                    "mechanical sub-solve did not converge within 25 iterations"
+                )
+            iterations += 1
+            f_int_t, k_full, psi_t, _ = self._evaluate_mechanical(
+                u, damage, history, True, False
+            )
+            residual = self._free_residual(f_int_t, load_factor)
+            relative_residual = float(np.linalg.norm(residual)) / denominator
+            if not np.isfinite(relative_residual):
+                raise RuntimeError("mechanical relative residual is non-finite")
+            if relative_residual <= rtol:
+                f_int, psi_plus = f_int_t, psi_t
+                break
+            assert k_full is not None
+            k_free = k_full[np.ix_(self.free_dofs, self.free_dofs)]
+            try:
+                delta = np.linalg.solve(k_free, -residual)
+            except np.linalg.LinAlgError as exc:
+                raise RuntimeError("reduced mechanical tangent solve failed") from exc
+            if not np.all(np.isfinite(delta)):
+                raise RuntimeError("mechanical increment contains non-finite values")
+            u[self.free_dofs] += delta
+            f_int, _, psi_plus, _ = self._evaluate_mechanical(
+                u, damage, history, False, False
+            )
+            updated_residual = self._free_residual(f_int, load_factor)
+            relative_residual = float(np.linalg.norm(updated_residual)) / denominator
+            if not np.isfinite(relative_residual):
+                raise RuntimeError("mechanical relative residual is non-finite")
+        return u, relative_residual, psi_plus
+
+    def _solve_phase_field(self, history: np.ndarray) -> np.ndarray:
+        damage = self.damage_prescribed.copy()
+        if self.damage_free.size == 0:
+            return damage
+        k_full = np.zeros((self.n_nodes, self.n_nodes), dtype=float)
+        rhs = np.zeros(self.n_nodes, dtype=float)
+        for cell in self.cells:
+            nodes = cell["nodes"]
+            for gp in cell["gps"]:
+                history_gp = float(history[gp["index"]])
+                reaction = 2.0 * history_gp + self.gc_over_l
+                shape = gp["shape"]
+                grads = gp["grads"]
+                fac = gp["fac"]
+                k_local = fac * (
+                    reaction * np.outer(shape, shape) + self.gc_l * (grads @ grads.T)
+                )
+                k_full[np.ix_(nodes, nodes)] += k_local
+                rhs[nodes] += fac * (2.0 * history_gp * shape)
+        free = self.damage_free
+        fixed = np.where(self.damage_fixed)[0]
+        k_ff = k_full[np.ix_(free, free)]
+        rhs_free = rhs[free] - k_full[np.ix_(free, fixed)] @ damage[fixed]
+        try:
+            damage_free = np.linalg.solve(k_ff, rhs_free)
+        except np.linalg.LinAlgError as exc:
+            raise RuntimeError("phase-field sub-solve failed") from exc
+        damage[free] = np.clip(damage_free, 0.0, 1.0)
+        return damage
+
+    def _apply_prescribed(self, u: np.ndarray, load_factor: float) -> None:
+        u[self.fixed] = load_factor * self.prescribed[self.fixed]
+
+    def _solve_load_step(
+        self,
+        u_prev: np.ndarray,
+        damage_prev: np.ndarray,
+        history_prev: np.ndarray,
+        load_factor: float,
+    ) -> dict[str, object]:
+        u = u_prev.copy()
+        self._apply_prescribed(u, load_factor)
+        damage = damage_prev.copy()
+        history = history_prev.copy()
+        max_iterations = int(self.nl["max_iterations"])
+        rtol = float(self.nl["residual_tolerance"])
+        dtol = float(self.nl["displacement_tolerance"])
+        staggers = 0
+        last_relative_residual = 0.0
+        while True:
+            if staggers >= max_iterations:
+                raise _PhaseLoadStepFailure(
+                    f"staggered alternate minimization did not converge within max_iterations = {max_iterations}",
+                    last_relative_residual,
+                    staggers,
+                )
+            staggers += 1
+            try:
+                mech_u, mech_rel, psi_plus = self._solve_mechanical(
+                    u, damage, history, load_factor
+                )
+            except RuntimeError as exc:
+                raise _PhaseLoadStepFailure(
+                    f"mechanical sub-solve failed: {exc}",
+                    last_relative_residual,
+                    staggers,
+                ) from exc
+            displacement_increment_norm = float(
+                np.linalg.norm((mech_u - u)[self.free_dofs])
+            )
+            u = mech_u
+            last_relative_residual = mech_rel
+            history = np.maximum(history, psi_plus)
+            try:
+                new_damage = self._solve_phase_field(history)
+            except RuntimeError as exc:
+                raise _PhaseLoadStepFailure(
+                    f"phase-field sub-solve failed: {exc}",
+                    last_relative_residual,
+                    staggers,
+                ) from exc
+            max_damage_change = float(np.max(np.abs(damage - new_damage)))
+            if not np.isfinite(max_damage_change):
+                raise _PhaseLoadStepFailure(
+                    "damage change is non-finite",
+                    last_relative_residual,
+                    staggers,
+                )
+            damage = new_damage
+            converged = (
+                last_relative_residual <= rtol
+                and displacement_increment_norm <= dtol
+                and max_damage_change <= self.damage_tolerance
+            )
+            if converged:
+                try:
+                    polish_u, polish_rel, polish_psi = self._solve_mechanical(
+                        u, damage, history, load_factor
+                    )
+                except RuntimeError as exc:
+                    raise _PhaseLoadStepFailure(
+                        f"mechanical polish failed: {exc}",
+                        last_relative_residual,
+                        staggers,
+                    ) from exc
+                u = polish_u
+                last_relative_residual = polish_rel
+                history = np.maximum(history, polish_psi)
+                summary = {
+                    "load_factor": load_factor,
+                    "staggers": staggers,
+                    "max_damage": float(np.max(damage)),
+                    "relative_residual": last_relative_residual,
+                    "displacement_increment_norm": displacement_increment_norm,
+                    "max_displacement_norm": self._max_disp_norm(u),
+                }
+                return {
+                    "u_full": u,
+                    "damage": damage,
+                    "history": history,
+                    "summary": summary,
+                }
+
+    def solve(self) -> dict[str, object]:
+        nl = self.nl
+        u_full = np.zeros(self.n_total, dtype=float)
+        damage = self.damage_prescribed.copy()
+        history = np.zeros(self.n_gp, dtype=float)
+        load_steps: list[dict[str, object]] = []
+        n_staggers = 0
+        n_cutbacks = 0
+        load_factor = 0.0
+        increment = min(float(nl["initial_increment"]), 1.0)
+        max_steps = int(nl["max_steps"])
+        max_iterations = int(nl["max_iterations"])
+        attempts = 0
+        step_had_cutback = False
+        last_relative_residual = 0.0
+        while True:
+            if load_factor >= 1.0 - 1.0e-12:
+                break
+            target = min(load_factor + increment, 1.0)
+            if 1.0 - target <= 1.0e-12:
+                target = 1.0
+            if attempts >= max_steps:
+                raise RuntimeError(
+                    f"maximum number of load steps (max_steps = {max_steps}) reached before load factor {target:.6}"
+                )
+            attempts += 1
+            try:
+                outcome = self._solve_load_step(
+                    u_full, damage, history, target
+                )
+            except _PhaseLoadStepFailure as failure:
+                n_staggers += failure.staggers
+                last_relative_residual = failure.relative_residual
+                n_cutbacks += 1
+                step_had_cutback = True
+                reduced = increment * 0.5
+                if reduced < float(nl["min_increment"]):
+                    raise RuntimeError(
+                        f"load step failed at load factor {target:.6}: "
+                        f"{failure.reason}; increment reduced to {reduced:.3e}, "
+                        f"below min_increment {float(nl['min_increment']):.3e}"
+                    ) from failure
+                increment = reduced
+                continue
+            summary = outcome["summary"]
+            staggers = int(summary["staggers"])
+            n_staggers += staggers
+            last_relative_residual = float(summary["relative_residual"])
+            u_full = outcome["u_full"]
+            damage = outcome["damage"]
+            history = outcome["history"]
+            load_factor = target
+            load_steps.append(summary)
+            if not step_had_cutback and staggers <= max_iterations // 2:
+                increment = min(increment * 2.0, float(nl["max_increment"]))
+            step_had_cutback = False
+
+        f_int, _, _, gp_stress = self._evaluate_mechanical(
+            u_full, damage, history, False, True
+        )
+        reaction_forces = np.zeros(self.n_total, dtype=float)
+        reaction_forces[self.fixed] = (
+            f_int[self.fixed] - self.f_ext_unit[self.fixed]
+        )
+        reaction_sum = np.array(
+            [
+                float(np.sum(reaction_forces[0::2])),
+                float(np.sum(reaction_forces[1::2])),
+                0.0,
+            ]
+        )
+        f_ext_total = np.array(
+            [
+                float(np.sum(self.f_ext_unit[0::2])),
+                float(np.sum(self.f_ext_unit[1::2])),
+                0.0,
+            ]
+        )
+        max_damage = float(np.max(damage))
+        return {
+            "u_full": u_full,
+            "nodal_damage": damage,
+            "reaction_forces": reaction_forces,
+            "reaction_sum": reaction_sum,
+            "f_ext_total": f_ext_total,
+            "load_steps": load_steps,
+            "n_load_steps": len(load_steps),
+            "n_staggers": n_staggers,
+            "n_cutbacks": n_cutbacks,
+            "final_load_factor": (
+                float(load_steps[-1]["load_factor"]) if load_steps else 1.0
+            ),
+            "max_damage": max_damage,
+            "n_free_dof": int(self.free_dofs.size),
+            "relative_residual": last_relative_residual,
+            "crack_nodes": self.crack_nodes,
+        }
+
+
+def solve_phase_field_python(msh_path: Path, case: dict) -> dict[str, object]:
+    return PhaseField2DReference(msh_path, case).solve()
+
+
+def assert_phase_field_match(
+    label: str,
+    report: dict[str, object],
+    payload: dict[str, object],
+    py_result: dict[str, object],
+    vtu_damage: np.ndarray,
+    crack_nodes: np.ndarray,
+) -> dict[str, float]:
+    u_rust = np.asarray(payload["u_full"], dtype=float)
+    u_py = np.asarray(py_result["u_full"], dtype=float)
+    if u_rust.shape != u_py.shape:
+        raise AssertionError(f"{label}: u_full shape {u_rust.shape} != {u_py.shape}")
+    u_scale = max(float(np.max(np.abs(u_py))) if u_py.size else 0.0, 1.0)
+    u_abs = float(np.max(np.abs(u_rust - u_py))) if u_py.size else 0.0
+    if u_abs > PHASE_CLI_DISPLACEMENT_ATOL + PHASE_CLI_DISPLACEMENT_RTOL * u_scale:
+        raise AssertionError(
+            f"{label}: u_full mismatch max_abs={u_abs:.3e} scale={u_scale:.3e}"
+        )
+
+    d_rust = np.asarray(payload["nodal_damage"], dtype=float)
+    d_py = np.asarray(py_result["nodal_damage"], dtype=float)
+    if d_rust.shape != d_py.shape:
+        raise AssertionError(
+            f"{label}: nodal_damage shape {d_rust.shape} != {d_py.shape}"
+        )
+    d_scale = max(float(np.max(np.abs(d_py))), 1.0)
+    d_abs = float(np.max(np.abs(d_rust - d_py)))
+    if d_abs > PHASE_CLI_DAMAGE_ATOL + PHASE_CLI_DAMAGE_RTOL * d_scale:
+        raise AssertionError(
+            f"{label}: nodal_damage mismatch max_abs={d_abs:.3e} "
+            f"rust_max={float(np.max(d_rust)):.6e} "
+            f"python_max={float(np.max(d_py)):.6e}"
+        )
+    if np.any(d_rust < -1e-12) or np.any(d_rust > 1.0 + 1e-12):
+        raise AssertionError(f"{label}: Rust nodal_damage outside [0, 1]")
+    vtu_damage = np.asarray(vtu_damage, dtype=float)
+    if vtu_damage.shape != d_rust.shape:
+        raise AssertionError(
+            f"{label}: VTU Damage shape {vtu_damage.shape} != {d_rust.shape}"
+        )
+    vtu_abs = float(np.max(np.abs(vtu_damage - d_rust)))
+    if vtu_abs > PHASE_CLI_DAMAGE_ATOL:
+        raise AssertionError(
+            f"{label}: VTU Damage differs from JSON nodal_damage by {vtu_abs:.3e}"
+        )
+    for node in np.asarray(crack_nodes, dtype=int):
+        if abs(float(d_rust[node]) - 1.0) > 1.0e-12:
+            raise AssertionError(
+                f"{label}: Rust crack node {int(node)} damage={d_rust[node]} != 1"
+            )
+        if abs(float(d_py[node]) - 1.0) > 1.0e-12:
+            raise AssertionError(
+                f"{label}: Python crack node {int(node)} damage={d_py[node]} != 1"
+            )
+
+    r_rust = np.asarray(payload["reaction_sum"], dtype=float)
+    r_report = np.asarray(report["reaction_sum"], dtype=float)
+    r_py = np.asarray(py_result["reaction_sum"], dtype=float)
+    r_scale = max(float(np.max(np.abs(r_py))), 1.0)
+    if r_rust.shape != (3,) or r_report.shape != (3,) or r_py.shape != (3,):
+        raise AssertionError(f"{label}: reaction_sum must have 3 components")
+    report_r_abs = float(np.max(np.abs(r_report - r_rust)))
+    if (
+        report_r_abs
+        > PHASE_CLI_REACTION_ATOL + PHASE_CLI_REACTION_RTOL * r_scale
+    ):
+        raise AssertionError(
+            f"{label}: stdout reaction_sum differs from JSON by {report_r_abs:.3e}"
+        )
+    r_abs = float(np.max(np.abs(r_rust - r_py)))
+    if r_abs > PHASE_CLI_REACTION_ATOL + PHASE_CLI_REACTION_RTOL * r_scale:
+        raise AssertionError(
+            f"{label}: reaction_sum mismatch max_abs={r_abs:.3e} "
+            f"rust={r_rust.tolist()} python={r_py.tolist()}"
+        )
+
+    max_d_rust = float(report["max_damage"])
+    max_d_py = float(py_result["max_damage"])
+    if abs(max_d_rust - max_d_py) > max(
+        PHASE_CLI_MAX_DAMAGE_ATOL,
+        PHASE_CLI_DAMAGE_RTOL * max(abs(max_d_py), 1.0),
+    ):
+        raise AssertionError(
+            f"{label}: max_damage mismatch rust={max_d_rust:.9e} "
+            f"python={max_d_py:.9e}"
+        )
+    nodal_max = float(np.max(d_rust))
+    if abs(max_d_rust - nodal_max) > max(
+        PHASE_CLI_MAX_DAMAGE_ATOL,
+        PHASE_CLI_DAMAGE_RTOL * max(abs(nodal_max), 1.0),
+    ):
+        raise AssertionError(
+            f"{label}: report max_damage={max_d_rust:.9e} != max(nodal_damage)={nodal_max:.9e}"
+        )
+
+    steps = report["load_steps"]
+    py_steps = py_result["load_steps"]
+    if int(report["n_load_steps"]) != len(steps) or len(steps) != len(py_steps):
+        raise AssertionError(
+            f"{label}: load step count mismatch rust_report={report['n_load_steps']} "
+            f"rust_steps={len(steps)} python_steps={len(py_steps)}"
+        )
+    if int(report["n_cutbacks"]) != int(py_result["n_cutbacks"]):
+        raise AssertionError(
+            f"{label}: n_cutbacks mismatch rust={report['n_cutbacks']} "
+            f"python={py_result['n_cutbacks']}"
+        )
+    if abs(float(report["final_load_factor"]) - float(py_result["final_load_factor"])) > (
+        PHASE_CLI_LOAD_FACTOR_ATOL
+    ):
+        raise AssertionError(
+            f"{label}: final_load_factor mismatch rust={report['final_load_factor']} "
+            f"python={py_result['final_load_factor']}"
+        )
+    total_staggers = 0
+    max_step_damage_diff = 0.0
+    for idx, (rust_step, py_step) in enumerate(zip(steps, py_steps)):
+        factor_diff = abs(
+            float(rust_step["load_factor"]) - float(py_step["load_factor"])
+        )
+        if factor_diff > PHASE_CLI_LOAD_FACTOR_ATOL:
+            raise AssertionError(
+                f"{label}: load_damage/load factor step {idx} mismatch "
+                f"rust={rust_step['load_factor']} python={py_step['load_factor']}"
+            )
+        step_damage_diff = abs(
+            float(rust_step["max_damage"]) - float(py_step["max_damage"])
+        )
+        max_step_damage_diff = max(max_step_damage_diff, step_damage_diff)
+        step_damage_scale = max(abs(float(py_step["max_damage"])), 1.0)
+        if step_damage_diff > PHASE_CLI_MAX_DAMAGE_ATOL + (
+            PHASE_CLI_DAMAGE_RTOL * step_damage_scale
+        ):
+            raise AssertionError(
+                f"{label}: step {idx} max_damage mismatch rust={rust_step['max_damage']} "
+                f"python={py_step['max_damage']}"
+            )
+        total_staggers += int(rust_step["staggers"])
+    if int(report["n_staggers"]) != total_staggers:
+        raise AssertionError(
+            f"{label}: n_staggers={report['n_staggers']} != sum(step staggers)={total_staggers}"
+        )
+    if int(report["n_staggers"]) != int(py_result["n_staggers"]):
+        raise AssertionError(
+            f"{label}: n_staggers mismatch rust={report['n_staggers']} "
+            f"python={py_result['n_staggers']}"
+        )
+    if steps and abs(float(steps[-1]["max_damage"]) - max_d_rust) > max(
+        PHASE_CLI_MAX_DAMAGE_ATOL,
+        PHASE_CLI_DAMAGE_RTOL * max(abs(max_d_rust), 1.0),
+    ):
+        raise AssertionError(
+            f"{label}: last step max_damage={steps[-1]['max_damage']} "
+            f"!= final max_damage={max_d_rust}"
+        )
+    if int(payload["n_free_dof"]) != int(py_result["n_free_dof"]) or int(
+        report["n_free_dof"]
+    ) != int(py_result["n_free_dof"]):
+        raise AssertionError(
+            f"{label}: n_free_dof mismatch rust_json={payload['n_free_dof']} "
+            f"rust_report={report['n_free_dof']} python={py_result['n_free_dof']}"
+        )
+    return {
+        "u_abs": u_abs,
+        "damage_abs": d_abs,
+        "reaction_abs": r_abs,
+        "max_step_damage_diff": max_step_damage_diff,
+        "vtu_damage_abs": vtu_abs,
+    }
+
+
+def run_phase_field_cli_notch_oracle(binary: Path, workdir: Path) -> None:
+    E, nu = 1000.0, 0.3
+    gc, length_scale, residual = 0.1, 0.1, 1.0e-8
+    L, H, nx, ny, notch_cells = 2.0, 1.0, 10, 6, 3
+    msh_path = workdir / "notched_plate.msh"
+    write_notched_plate_msh(msh_path, L, H, nx, ny, notch_cells)
+    _, xyz, _, _, _ = parse_msh22(msh_path)
+    top_right = np.array([L, H])
+    nodal_node = int(np.argmin(np.sum((xyz[:, :2] - top_right) ** 2, axis=1)))
+    traction_y = 4.0
+    nodal_force = [-0.2, -0.4, 0.0]
+    body_force = [0.0, 0.1, 0.0]
+    case = {
+        "mesh_path": msh_path.name,
+        "material": {
+            "youngs_modulus": E,
+            "poisson_ratio": nu,
+            "kind": "PlaneStrain",
+        },
+        "fracture": {
+            "model": "PhaseFieldAT2",
+            "critical_energy_release_rate": gc,
+            "length_scale": length_scale,
+            "residual_stiffness": residual,
+            "initial_crack_group": "notch",
+            "damage_tolerance": 1.0e-6,
+        },
+        "dirichlet": [{"group": "bottom", "components": [0, 1]}],
+        "surface_tractions": [
+            {"group": "top", "traction": [0.0, traction_y, 0.0]}
+        ],
+        "nodal_forces": [
+            {"node": nodal_node, "force": nodal_force}
+        ],
+        "body_force": body_force,
+        "nonlinear": {
+            "initial_increment": 0.25,
+            "min_increment": 1.0e-4,
+            "max_increment": 0.25,
+            "max_iterations": 100,
+            "residual_tolerance": 1.0e-8,
+            "displacement_tolerance": 1.0e-8,
+            "max_steps": 1000,
+        },
+        "output_vtu": "notch_result.vtu",
+        "output_json": "notch_result.json",
+    }
+    case_path = workdir / "notch_case.json"
+    case_path.write_text(json.dumps(case, indent=2))
+    report = run_cli_case(binary, case_path)
+    payload = json.loads((workdir / "notch_result.json").read_text())
+    vtu_damage = parse_vtu_data_array(workdir / "notch_result.vtu", "Damage")
+    py_result = solve_phase_field_python(msh_path, case)
+    stats = assert_phase_field_match(
+        "PHASE-CLI-NOTCH",
+        report,
+        payload,
+        py_result,
+        vtu_damage,
+        np.asarray(py_result["crack_nodes"], dtype=int),
+    )
+
+    factors = [float(step["load_factor"]) for step in py_result["load_steps"]]
+    expected_factors = [0.25, 0.5, 0.75, 1.0]
+    if len(factors) != len(expected_factors):
+        raise AssertionError(f"PHASE-CLI-NOTCH load factors {factors}")
+    for got, want in zip(factors, expected_factors):
+        if abs(got - want) > PHASE_CLI_LOAD_FACTOR_ATOL:
+            raise AssertionError(f"PHASE-CLI-NOTCH load factors {factors}")
+
+    damage_py = np.asarray(py_result["nodal_damage"], dtype=float)
+    crack_nodes = np.asarray(py_result["crack_nodes"], dtype=int)
+    free_damage_mask = np.ones(damage_py.shape, dtype=bool)
+    free_damage_mask[crack_nodes] = False
+    free_damage = damage_py[free_damage_mask]
+    max_damage = float(np.max(free_damage))
+    min_damage = float(np.min(free_damage))
+    if not (0.05 < max_damage < 0.9):
+        raise AssertionError(
+            f"PHASE-CLI-NOTCH benchmark free-node damage not in a nontrivial range: "
+            f"min_free={min_damage:.6e} max_free={max_damage:.6e}"
+        )
+    if max_damage - min_damage < 1.0e-3:
+        raise AssertionError(
+            f"PHASE-CLI-NOTCH damage field is spatially uniform: "
+            f"min_free={min_damage:.6e} max_free={max_damage:.6e}"
+        )
+    if crack_nodes.size == 0:
+        raise AssertionError("PHASE-CLI-NOTCH initial crack group resolved no nodes")
+    for node in crack_nodes:
+        if abs(float(py_result["nodal_damage"][node]) - 1.0) > 1.0e-12:
+            raise AssertionError(
+                f"PHASE-CLI-NOTCH crack node {int(node)} not fixed at d=1"
+            )
+
+    # Global equilibrium: support reactions balance all applied dead loads.
+    f_ext = np.asarray(py_result["f_ext_total"], dtype=float)
+    reaction_sum = np.asarray(py_result["reaction_sum"], dtype=float)
+    imbalance = float(np.max(np.abs(reaction_sum + f_ext)))
+    force_scale = max(float(np.max(np.abs(f_ext))), 1.0)
+    if imbalance > PHASE_CLI_REACTION_ATOL + PHASE_CLI_REACTION_RTOL * force_scale:
+        raise AssertionError(
+            f"PHASE-CLI-NOTCH reaction equilibrium imbalance {imbalance:.3e} "
+            f"reaction_sum={reaction_sum.tolist()} f_ext={f_ext.tolist()}"
+        )
+
+    print(
+        f"[PHASE-CLI-NOTCH] nodes={len(xyz)} n_load_steps={report['n_load_steps']} "
+        f"n_staggers={report['n_staggers']} max_free_damage={max_damage:.6e} "
+        f"u_abs_diff={stats['u_abs']:.3e} damage_abs_diff={stats['damage_abs']:.3e} "
+        f"reaction_abs_diff={stats['reaction_abs']:.3e} "
+        f"step_damage_diff={stats['max_step_damage_diff']:.3e} "
+        f"reaction_sum={reaction_sum.tolist()}"
+    )
+
+
+def run_phase_field_cli_compression_oracle(binary: Path, workdir: Path) -> None:
+    E, nu = 1000.0, 0.3
+    gc, length_scale, residual = 0.1, 0.1, 1.0e-8
+    L, H, nx, ny = 2.0, 1.0, 2, 2
+    strain = np.array([-0.01, -0.01, 0.0], dtype=float)
+    msh_path = workdir / "compression_plate.msh"
+    write_beam_msh(msh_path, L, H, nx, ny, "q4")
+    _, xyz, _, _, _ = parse_msh22(msh_path)
+    dirichlet = []
+    for node, point in enumerate(xyz):
+        on_boundary = (
+            abs(point[0]) < 1e-12
+            or abs(point[0] - L) < 1e-12
+            or abs(point[1]) < 1e-12
+            or abs(point[1] - H) < 1e-12
+        )
+        if not on_boundary:
+            continue
+        ux = strain[0] * point[0] + 0.5 * strain[2] * point[1]
+        uy = strain[1] * point[1] + 0.5 * strain[2] * point[0]
+        dirichlet.append(
+            {"node": int(node), "components": [0], "value": float(ux)}
+        )
+        dirichlet.append(
+            {"node": int(node), "components": [1], "value": float(uy)}
+        )
+    case = {
+        "mesh_path": msh_path.name,
+        "material": {
+            "youngs_modulus": E,
+            "poisson_ratio": nu,
+            "kind": "PlaneStrain",
+        },
+        "fracture": {
+            "model": "PhaseFieldAT2",
+            "critical_energy_release_rate": gc,
+            "length_scale": length_scale,
+            "residual_stiffness": residual,
+            "damage_tolerance": 1.0e-6,
+        },
+        "dirichlet": dirichlet,
+        "nonlinear": {
+            "initial_increment": 0.25,
+            "min_increment": 1.0e-4,
+            "max_increment": 0.25,
+            "max_iterations": 100,
+            "residual_tolerance": 1.0e-8,
+            "displacement_tolerance": 1.0e-8,
+            "max_steps": 1000,
+        },
+        "output_vtu": "compression_result.vtu",
+        "output_json": "compression_result.json",
+    }
+    case_path = workdir / "compression_case.json"
+    case_path.write_text(json.dumps(case, indent=2))
+    report = run_cli_case(binary, case_path)
+    payload = json.loads((workdir / "compression_result.json").read_text())
+    vtu_damage = parse_vtu_data_array(workdir / "compression_result.vtu", "Damage")
+    py_result = solve_phase_field_python(msh_path, case)
+    stats = assert_phase_field_match(
+        "PHASE-CLI-COMPRESSION",
+        report,
+        payload,
+        py_result,
+        vtu_damage,
+        np.asarray(py_result["crack_nodes"], dtype=int),
+    )
+
+    material = PhaseFieldAT2Reference(
+        E, nu, "PlaneStrain", gc, length_scale, residual
+    )
+    point = material.update(strain, 0.0)
+    psi_plus = float(point["psi_plus"])
+    psi_minus = float(point["psi_minus"])
+    trace = float(strain[0] + strain[1])
+    mean = trace / 3.0
+    dev = np.array(
+        [strain[0] - mean, strain[1] - mean, -mean, 0.5 * strain[2]]
+    )
+    dev_norm_sq = float(
+        dev[0] ** 2 + dev[1] ** 2 + dev[2] ** 2 + 2.0 * dev[3] ** 2
+    )
+    expected_psi_plus = material.mu * dev_norm_sq
+    if abs(psi_plus - expected_psi_plus) > PHASE_MATERIAL_ATOL + (
+        PHASE_MATERIAL_RTOL * abs(expected_psi_plus)
+    ):
+        raise AssertionError(
+            f"PHASE-CLI-COMPRESSION psi+={psi_plus} != deviatoric {expected_psi_plus}"
+        )
+    if not (psi_minus > 0.0):
+        raise AssertionError(
+            f"PHASE-CLI-COMPRESSION expected compressive volumetric energy, got {psi_minus}"
+        )
+    expected_damage = analytic_uniform_phase_field_damage(
+        psi_plus, gc, length_scale
+    )
+    naive_damage = analytic_uniform_phase_field_damage(
+        psi_plus + psi_minus, gc, length_scale
+    )
+    if not (expected_damage < 0.1 and naive_damage > 0.2):
+        raise AssertionError(
+            "PHASE-CLI-COMPRESSION compression split not discriminating: "
+            f"split={expected_damage}, naive={naive_damage}"
+        )
+    damage_py = np.asarray(py_result["nodal_damage"], dtype=float)
+    for node, value in enumerate(damage_py):
+        if abs(float(value) - expected_damage) > PHASE_CLI_ANALYTIC_DAMAGE_ATOL + (
+            PHASE_CLI_DAMAGE_RTOL * expected_damage
+        ):
+            raise AssertionError(
+                f"PHASE-CLI-COMPRESSION node {node} damage={value:.9e} "
+                f"!= analytic {expected_damage:.9e}"
+            )
+    u_py = np.asarray(py_result["u_full"], dtype=float)
+    for node, point_xy in enumerate(xyz):
+        ux = strain[0] * point_xy[0] + 0.5 * strain[2] * point_xy[1]
+        uy = strain[1] * point_xy[1] + 0.5 * strain[2] * point_xy[0]
+        if abs(u_py[2 * node] - ux) > PHASE_CLI_DISPLACEMENT_ATOL + (
+            PHASE_CLI_DISPLACEMENT_RTOL * max(abs(ux), 1.0)
+        ) or abs(u_py[2 * node + 1] - uy) > PHASE_CLI_DISPLACEMENT_ATOL + (
+            PHASE_CLI_DISPLACEMENT_RTOL * max(abs(uy), 1.0)
+        ):
+            raise AssertionError(
+                f"PHASE-CLI-COMPRESSION node {node} displacement "
+                f"({u_py[2 * node]},{u_py[2 * node + 1]}) != ({ux},{uy})"
+            )
+    reaction_sum = np.asarray(py_result["reaction_sum"], dtype=float)
+    reaction_forces = np.asarray(py_result["reaction_forces"], dtype=float)
+    reaction_scale = max(float(np.max(np.abs(reaction_forces))), 1.0)
+    if float(np.max(np.abs(reaction_sum))) > (
+        PHASE_CLI_REACTION_ATOL + PHASE_CLI_REACTION_RTOL * reaction_scale
+    ):
+        raise AssertionError(
+            f"PHASE-CLI-COMPRESSION reaction_sum not self-equilibrated: "
+            f"{reaction_sum.tolist()}"
+        )
+
+    factors = [float(step["load_factor"]) for step in py_result["load_steps"]]
+    expected_factors = [0.25, 0.5, 0.75, 1.0]
+    if len(factors) != len(expected_factors):
+        raise AssertionError(f"PHASE-CLI-COMPRESSION load factors {factors}")
+    for got, want in zip(factors, expected_factors):
+        if abs(got - want) > PHASE_CLI_LOAD_FACTOR_ATOL:
+            raise AssertionError(f"PHASE-CLI-COMPRESSION load factors {factors}")
+
+    print(
+        f"[PHASE-CLI-COMPRESSION] psi+={psi_plus:.6e} psi-={psi_minus:.6e} "
+        f"analytic_damage={expected_damage:.6e} max_damage={float(np.max(damage_py)):.6e} "
+        f"u_abs_diff={stats['u_abs']:.3e} damage_abs_diff={stats['damage_abs']:.3e} "
+        f"reaction_abs_diff={stats['reaction_abs']:.3e}"
+    )
+
+
 def main() -> int:
     self_check_unit_square()
     subprocess.run(["cargo", "build", "--release"], cwd=ROOT, check=True)
@@ -1282,9 +2832,13 @@ def main() -> int:
         run_j2_cli_uniform_oracle(binary, workdir)
         run_neo_api_oracle(probe)
         run_neo_cli_uniaxial_oracle(binary, workdir)
+        run_phase_field_material_oracle(probe)
+        run_phase_field_cli_notch_oracle(binary, workdir)
+        run_phase_field_cli_compression_oracle(binary, workdir)
     print(
         "PASS: Python cross-oracle matches rust-fem within explicit tolerances "
-        "(linear Q4/Tri3, J2 cyclic/uniform, Neo-Hookean uniaxial)."
+        "(linear Q4/Tri3, J2 cyclic/uniform, Neo-Hookean uniaxial, "
+        "phase-field material/notch/compression)."
     )
     return 0
 
