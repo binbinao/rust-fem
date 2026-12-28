@@ -123,7 +123,7 @@ struct GaussData {
     fac: f64,
     shape: Vec<f64>,
     b: DMatrix<f64>,
-    grads: Vec<[f64; 2]>,
+    grads: Vec<[f64; 3]>,
 }
 
 struct ElementData {
@@ -228,9 +228,13 @@ impl<'a> Workspace<'a> {
             fracture.length_scale,
             fracture.residual_stiffness,
         )?;
-        if mesh.dim != 2 || material.kind != ElasticityKind::PlaneStrain {
+        let dimension_kind_supported = matches!(
+            (mesh.dim, material.kind),
+            (2, ElasticityKind::PlaneStrain) | (3, ElasticityKind::ThreeDimensional)
+        );
+        if !dimension_kind_supported {
             return Err(FemError::Config(format!(
-                "phase-field solver currently supports 2D PlaneStrain Quad4, got mesh.dim = {} and kind = {:?}",
+                "phase-field solver supports 2D PlaneStrain (Tri3/Quad4) and 3D ThreeDimensional (Tet4/Hex8), got mesh.dim = {} and kind = {:?}",
                 mesh.dim, material.kind
             )));
         }
@@ -240,16 +244,22 @@ impl<'a> Workspace<'a> {
             return Err(FemError::Config("mesh has no domain cells".into()));
         }
         for cell in &domain_cells {
-            if cell.cell_type != CellType::Quad4 {
+            let supported_cell = matches!(
+                (mesh.dim, cell.cell_type),
+                (2, CellType::Tri3 | CellType::Quad4) | (3, CellType::Tet4 | CellType::Hex8)
+            );
+            if !supported_cell {
                 return Err(FemError::Config(format!(
-                    "phase-field solver currently supports 2D PlaneStrain Quad4 elements only, got {:?}",
-                    cell.cell_type
+                    "phase-field solver does not support {:?} elements for mesh.dim = {}",
+                    cell.cell_type, mesh.dim
                 )));
             }
-            if cell.nodes.len() != 4 || cell.nodes.iter().any(|&node| node >= mesh.nodes.len()) {
+            if cell.nodes.len() != cell.cell_type.node_count()
+                || cell.nodes.iter().any(|&node| node >= mesh.nodes.len())
+            {
                 return Err(FemError::Mesh(format!(
-                    "invalid Quad4 connectivity: {:?}",
-                    cell.nodes
+                    "invalid {:?} connectivity: {:?}",
+                    cell.cell_type, cell.nodes
                 )));
             }
         }
@@ -280,7 +290,12 @@ impl<'a> Workspace<'a> {
         }
         phase_dof_map.finalize();
 
-        let dummy = LinearElastic::new(1.0, 0.0, ElasticityKind::PlaneStrain)?;
+        let dummy_kind = match mesh.dim {
+            2 => ElasticityKind::PlaneStrain,
+            _ => ElasticityKind::ThreeDimensional,
+        };
+        let dummy = LinearElastic::new(1.0, 0.0, dummy_kind)?;
+        let strain_dim = material.strain_dim();
         let mut cells = Vec::with_capacity(domain_cells.len());
         let mut n_gp = 0usize;
         let mut domain_vol = 0.0_f64;
@@ -297,7 +312,10 @@ impl<'a> Workspace<'a> {
                     .map_err(|err| err.with_element_id(cell.id))?;
                 let shape = elem.shape_at(&gp.local_coords);
                 let expected_edof = cell.nodes.len() * mesh.dim;
-                if b.nrows() != 3 || b.ncols() != expected_edof || shape.len() != cell.nodes.len() {
+                if b.nrows() != strain_dim
+                    || b.ncols() != expected_edof
+                    || shape.len() != cell.nodes.len()
+                {
                     return Err(FemError::Config(format!(
                         "element {:?} produced incompatible field dimensions",
                         cell.cell_type
@@ -312,7 +330,11 @@ impl<'a> Workspace<'a> {
                 }
                 let mut grads = Vec::with_capacity(cell.nodes.len());
                 for a in 0..cell.nodes.len() {
-                    grads.push([b[(0, 2 * a)], b[(1, 2 * a + 1)]]);
+                    let mut grad = [0.0_f64; 3];
+                    for axis in 0..mesh.dim {
+                        grad[axis] = b[(axis, mesh.dim * a + axis)];
+                    }
+                    grads.push(grad);
                 }
                 domain_vol += fac;
                 gauss.push(GaussData {
@@ -476,8 +498,9 @@ impl<'a> Workspace<'a> {
             .map(|cell| cell.dofs.len())
             .max()
             .unwrap_or(0);
+        let strain_dim = self.material.strain_dim();
         let mut db_buf = if need_tangent {
-            vec![[0.0_f64; 3]; max_edof]
+            vec![[0.0_f64; MAX_STRAIN_DIM]; max_edof]
         } else {
             Vec::new()
         };
@@ -486,8 +509,8 @@ impl<'a> Workspace<'a> {
         for cell in &self.cells {
             let ndof = cell.dofs.len();
             for gp in &cell.gauss {
-                let mut strain = [0.0_f64; 3];
-                for (row, strain_value) in strain.iter_mut().enumerate() {
+                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
                     let mut sum = 0.0_f64;
                     for col in 0..ndof {
                         sum += gp.b[(row, col)] * u[cell.dofs[col]];
@@ -504,7 +527,7 @@ impl<'a> Workspace<'a> {
                 };
                 let point = self
                     .material
-                    .update(&strain, damage_gp, &state)
+                    .update(&strain[..strain_dim], damage_gp, &state)
                     .map_err(|err| err.with_element_id(cell.cell_id))?;
                 psi_plus[gp_index] = point.psi_plus;
                 if need_stress {
@@ -513,7 +536,7 @@ impl<'a> Workspace<'a> {
                 let fac = gp.fac;
                 for col in 0..ndof {
                     let mut value = 0.0_f64;
-                    for row in 0..3 {
+                    for row in 0..strain_dim {
                         value += gp.b[(row, col)] * point.stress[row];
                     }
                     f_int[cell.dofs[col]] += value * fac;
@@ -521,15 +544,15 @@ impl<'a> Workspace<'a> {
                 if need_tangent {
                     let tangent = self
                         .material
-                        .tangent(&strain, damage_gp)
+                        .tangent(&strain[..strain_dim], damage_gp)
                         .map_err(|err| err.with_element_id(cell.cell_id))?;
                     for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
-                        for (row, db_entry) in db_col.iter_mut().enumerate() {
+                        for row in 0..strain_dim {
                             let mut sum = 0.0_f64;
-                            for inner in 0..3 {
+                            for inner in 0..strain_dim {
                                 sum += tangent[(row, inner)] * gp.b[(inner, col)];
                             }
-                            *db_entry = sum;
+                            db_col[row] = sum;
                         }
                     }
                     for i in 0..ndof {
@@ -546,7 +569,7 @@ impl<'a> Workspace<'a> {
                                 continue;
                             }
                             let mut value = 0.0_f64;
-                            for (row, &db_value) in db_col.iter().enumerate() {
+                            for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
                                 value += gp.b[(row, i)] * db_value;
                             }
                             if value != 0.0 {
@@ -685,9 +708,11 @@ impl<'a> Workspace<'a> {
                     for b in 0..n {
                         let node_b = cell.nodes[b];
                         let grad_b = gp.grads[b];
-                        let local = (reaction * shape_a * gp.shape[b]
-                            + gc_l * (grad_a[0] * grad_b[0] + grad_a[1] * grad_b[1]))
-                            * fac;
+                        let mut grad_dot = 0.0_f64;
+                        for axis in 0..self.mesh.dim {
+                            grad_dot += grad_a[axis] * grad_b[axis];
+                        }
+                        let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
                         match (free_a, self.phase_dof_map.free_index[node_b]) {
                             (Some(ri), Some(col_j)) => {
                                 if ri >= col_j {

@@ -13,7 +13,7 @@ use rust_fem::io::{
 };
 use rust_fem::material::von_mises_stress;
 use rust_fem::material::{ElasticityKind, MaterialModel, PhaseFieldAT2, PhaseFieldState};
-use rust_fem::mesh::{Mesh, structured_quad};
+use rust_fem::mesh::{Mesh, structured_hex, structured_quad};
 
 const E: f64 = 210_000.0;
 const NU: f64 = 0.3;
@@ -969,16 +969,26 @@ fn invalid_phase_field_solver_inputs_are_rejected() {
         "PlaneStress fracture must be rejected"
     );
 
-    // Tri3 is outside ticket 02 scope (2D Quad4 only).
-    let tri_mesh = structured_quad(2, 1, 2.0, 1.0, true);
-    let mut tri_cfg = phase_field_cfg(
+    // Mesh dimension and material kind must agree.
+    let mut mismatch_2d = phase_field_cfg(
+        ElasticityKind::ThreeDimensional,
+        fracture_config(GC, LENGTH_SCALE, None),
+        NonlinearConfig::default(),
+    );
+    mismatch_2d.dirichlet = plane_stress.dirichlet.clone();
+    assert!(matches!(
+        PhaseFieldStaticAnalysis::solve(&mesh, &mismatch_2d),
+        Err(FemError::Config(_))
+    ));
+    let hex_mesh = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+    let mut mismatch_3d = phase_field_cfg(
         ElasticityKind::PlaneStrain,
         fracture_config(GC, LENGTH_SCALE, None),
         NonlinearConfig::default(),
     );
-    tri_cfg.dirichlet = plane_stress.dirichlet.clone();
+    mismatch_3d.dirichlet = plane_stress.dirichlet.clone();
     assert!(matches!(
-        PhaseFieldStaticAnalysis::solve(&tri_mesh, &tri_cfg),
+        PhaseFieldStaticAnalysis::solve(&hex_mesh, &mismatch_3d),
         Err(FemError::Config(_))
     ));
 
