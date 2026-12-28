@@ -1,0 +1,891 @@
+//! Nonlinear static analysis for J2 plasticity on 2D PlaneStrain Quad4 meshes.
+//!
+//! The solver is load-controlled: it applies proportional Dead Loads and scaled
+//! non-zero Dirichlet values from load factor 0 to 1 using Newton–Raphson with
+//! backtracking line search and consistent algorithmic tangents. Material
+//! history is only committed after a load step converges.
+
+use std::collections::BTreeMap;
+
+use nalgebra::DMatrix;
+use serde::{Deserialize, Serialize};
+
+use crate::assembly::{
+    NodalForce, SurfaceTraction, integrate_surface_traction, validate_vector_3d,
+};
+use crate::dof::DofMap;
+use crate::element::element_for_cell;
+use crate::error::FemError;
+use crate::io::config::{CaseConfig, NonlinearConfig};
+use crate::io::{write_nonlinear_json_result, write_nonlinear_vtu_result};
+use crate::material::{
+    ElasticityKind, J2Plasticity, J2State, LinearElastic, ResolvedMaterial, von_mises_stress,
+};
+use crate::mesh::{CellType, Mesh};
+use crate::solver::solve_spd_triplets;
+
+use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
+
+const MAX_STRAIN_DIM: usize = 6;
+const ARMIJO_SLOPE: f64 = 1.0e-4;
+const MAX_BACKTRACKS: usize = 30;
+
+/// Summary of one converged load step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadStepSummary {
+    pub load_factor: f64,
+    pub iterations: usize,
+    pub relative_residual: f64,
+    pub displacement_increment_norm: f64,
+    pub max_displacement_norm: f64,
+}
+
+/// Result of a nonlinear static analysis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NonlinearAnalysisResult {
+    pub report: AnalysisReport,
+    pub u_full: Vec<f64>,
+    pub reaction_forces: Vec<f64>,
+    pub nodal_von_mises: Vec<f64>,
+    pub nodal_equivalent_plastic_strain: Option<Vec<f64>>,
+    pub load_steps: Vec<LoadStepSummary>,
+    pub n_newton_iterations: usize,
+    pub n_cutbacks: usize,
+}
+
+impl NonlinearAnalysisResult {
+    /// JSON report shape emitted by the CLI: base [`AnalysisReport`] fields plus
+    /// nonlinear load-step metadata.
+    pub fn cli_report(&self) -> NonlinearCliReport {
+        NonlinearCliReport {
+            report: self.report.clone(),
+            n_load_steps: self.load_steps.len(),
+            n_newton_iterations: self.n_newton_iterations,
+            n_cutbacks: self.n_cutbacks,
+            final_load_factor: self
+                .load_steps
+                .last()
+                .map(|step| step.load_factor)
+                .unwrap_or(1.0),
+            load_steps: self.load_steps.clone(),
+        }
+    }
+}
+
+/// CLI stdout report for a nonlinear analysis.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NonlinearCliReport {
+    #[serde(flatten)]
+    pub report: AnalysisReport,
+    pub n_load_steps: usize,
+    pub n_newton_iterations: usize,
+    pub n_cutbacks: usize,
+    pub final_load_factor: f64,
+    pub load_steps: Vec<LoadStepSummary>,
+}
+
+/// Pure nonlinear static analysis entry point.
+///
+/// `solve` never reads or writes files; `run` delegates to `solve` and writes
+/// the configured final-step VTU/JSON outputs only after a successful solve.
+pub struct NonlinearStaticAnalysis;
+
+impl NonlinearStaticAnalysis {
+    pub fn solve(mesh: &Mesh, cfg: &CaseConfig) -> Result<NonlinearAnalysisResult, FemError> {
+        let workspace = Workspace::new(mesh, cfg)?;
+        workspace.solve(cfg)
+    }
+
+    pub fn run(mesh: &Mesh, cfg: &CaseConfig) -> Result<NonlinearAnalysisResult, FemError> {
+        let result = Self::solve(mesh, cfg)?;
+        if let Some(path) = &cfg.output_vtu {
+            write_nonlinear_vtu_result(path, mesh, &result)?;
+        }
+        if let Some(path) = &cfg.output_json {
+            write_nonlinear_json_result(path, &result)?;
+        }
+        Ok(result)
+    }
+}
+
+struct GaussData {
+    fac: f64,
+    shape: Vec<f64>,
+    b: DMatrix<f64>,
+}
+
+struct ElementData {
+    cell_id: usize,
+    nodes: Vec<usize>,
+    dofs: Vec<usize>,
+    gauss: Vec<GaussData>,
+}
+
+struct Workspace<'a> {
+    mesh: &'a Mesh,
+    material: J2Plasticity,
+    strain_dim: usize,
+    dof_map: DofMap,
+    dirichlet: Vec<(usize, usize, f64)>,
+    cells: Vec<ElementData>,
+    max_edof: usize,
+    n_gp: usize,
+    f_ext_unit: Vec<f64>,
+    f_ext_free_unit_norm: f64,
+    nodal_forces: Vec<NodalForce>,
+    tractions: Vec<SurfaceTraction>,
+    body_force: [f64; 3],
+    domain_vol: f64,
+}
+
+struct Evaluation {
+    f_int: Vec<f64>,
+    tangent_lower: Vec<(usize, usize, f64)>,
+    trial_states: Vec<J2State>,
+    gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
+}
+
+struct LoadStepOutcome {
+    u_full: Vec<f64>,
+    trial_states: Vec<J2State>,
+    iterations: usize,
+    summary: LoadStepSummary,
+}
+
+struct LoadStepFailure {
+    reason: String,
+    relative_residual: f64,
+    iterations: usize,
+}
+
+struct AcceptedTrial {
+    u: Vec<f64>,
+    trial_states: Vec<J2State>,
+    relative_residual: f64,
+    increment_norm: f64,
+    converged: bool,
+}
+
+fn l2_norm(values: &[f64]) -> f64 {
+    values.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+fn max_displacement_norm(u_full: &[f64], dim: usize) -> f64 {
+    let mut max_norm = 0.0_f64;
+    for node in u_full.chunks_exact(dim) {
+        let mut norm_sq = 0.0_f64;
+        for &value in node {
+            norm_sq += value * value;
+        }
+        max_norm = max_norm.max(norm_sq.sqrt());
+    }
+    max_norm
+}
+
+fn validate_solver_config(nl: &NonlinearConfig) -> Result<(), FemError> {
+    if !nl.initial_increment.is_finite() || nl.initial_increment <= 0.0 {
+        return Err(FemError::Config(format!(
+            "nonlinear.initial_increment must be finite and positive, got {}",
+            nl.initial_increment
+        )));
+    }
+    if nl.max_iterations < 1 {
+        return Err(FemError::Config(format!(
+            "nonlinear.max_iterations must be >= 1, got {}",
+            nl.max_iterations
+        )));
+    }
+    if nl.max_steps < 1 {
+        return Err(FemError::Config(format!(
+            "nonlinear.max_steps must be >= 1, got {}",
+            nl.max_steps
+        )));
+    }
+    if !nl.residual_tolerance.is_finite() || nl.residual_tolerance <= 0.0 {
+        return Err(FemError::Config(format!(
+            "nonlinear.residual_tolerance must be finite and positive, got {}",
+            nl.residual_tolerance
+        )));
+    }
+    if !nl.displacement_tolerance.is_finite() || nl.displacement_tolerance <= 0.0 {
+        return Err(FemError::Config(format!(
+            "nonlinear.displacement_tolerance must be finite and positive, got {}",
+            nl.displacement_tolerance
+        )));
+    }
+    Ok(())
+}
+
+impl<'a> Workspace<'a> {
+    fn new(mesh: &'a Mesh, cfg: &CaseConfig) -> Result<Self, FemError> {
+        let material = match cfg.resolved_material()? {
+            ResolvedMaterial::J2Plasticity(material) => material,
+            ResolvedMaterial::NeoHookean(_) => {
+                return Err(FemError::Config(
+                    "NeoHookean nonlinear static solve is not implemented".into(),
+                ));
+            }
+            ResolvedMaterial::LinearElastic(_) => {
+                return Err(FemError::Config(
+                    "NonlinearStaticAnalysis requires a nonlinear material model".into(),
+                ));
+            }
+        };
+        if mesh.dim != 2 || material.kind != ElasticityKind::PlaneStrain {
+            return Err(FemError::Config(format!(
+                "nonlinear J2 solver currently supports only 2D PlaneStrain, got mesh.dim = {} and kind = {:?}",
+                mesh.dim, material.kind
+            )));
+        }
+        let domain_cells = mesh.domain_cells();
+        if domain_cells.is_empty() {
+            return Err(FemError::Config("mesh has no domain cells".into()));
+        }
+        if domain_cells
+            .iter()
+            .any(|cell| cell.cell_type != CellType::Quad4)
+        {
+            return Err(FemError::Config(
+                "nonlinear J2 solver currently supports only Quad4 elements".into(),
+            ));
+        }
+        let strain_dim = material.strain_dim();
+        if strain_dim != 3 {
+            return Err(FemError::Config(
+                "PlaneStrain J2 material must have 3 active strain components".into(),
+            ));
+        }
+
+        let dirichlet = build_dirichlet_dofs(mesh, &cfg.dirichlet)?;
+        let mut dof_map = DofMap::new(mesh.nodes.len(), mesh.dim);
+        for &(node, comp, value) in &dirichlet {
+            dof_map.add_dirichlet(node, comp, value)?;
+        }
+        dof_map.finalize();
+        if dof_map.n_free == 0 {
+            return Err(FemError::MissingConstraint(
+                "no free degrees of freedom remain after applying Dirichlet constraints".into(),
+            ));
+        }
+
+        let dummy = LinearElastic::new(1.0, 0.0, ElasticityKind::PlaneStrain)?;
+        let mut cells = Vec::with_capacity(domain_cells.len());
+        let mut n_gp = 0usize;
+        let mut max_edof = 0usize;
+        let mut domain_vol = 0.0_f64;
+        for cell in domain_cells {
+            if cell.nodes.len() != 4 {
+                return Err(FemError::Mesh(format!(
+                    "invalid Quad4 connectivity: {:?}",
+                    cell.nodes
+                )));
+            }
+            if cell.nodes.iter().any(|&node| node >= mesh.nodes.len()) {
+                return Err(FemError::Mesh(format!(
+                    "cell {} references out-of-bounds node",
+                    cell.id
+                )));
+            }
+            let elem = element_for_cell(cell.cell_type)?;
+            let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&node| mesh.nodes[node]).collect();
+            let resp = elem
+                .compute(&coords, &dummy)
+                .map_err(|err| err.with_element_id(cell.id))?;
+            let mut gauss = Vec::with_capacity(resp.gauss.len());
+            for gp in &resp.gauss {
+                let b = elem
+                    .strain_disp_at(&gp.local_coords, &coords)
+                    .map_err(|err| err.with_element_id(cell.id))?;
+                let shape = elem.shape_at(&gp.local_coords);
+                let fac = gp.weight * gp.det_j;
+                if !fac.is_finite() || fac <= 0.0 {
+                    return Err(FemError::NegativeJacobian {
+                        element_id: cell.id,
+                        det_j: gp.det_j,
+                    });
+                }
+                domain_vol += fac;
+                gauss.push(GaussData { fac, shape, b });
+            }
+            let mut dofs = Vec::with_capacity(cell.nodes.len() * mesh.dim);
+            for &node in &cell.nodes {
+                for comp in 0..mesh.dim {
+                    dofs.push(node * mesh.dim + comp);
+                }
+            }
+            max_edof = max_edof.max(dofs.len());
+            n_gp += gauss.len();
+            cells.push(ElementData {
+                cell_id: cell.id,
+                nodes: cell.nodes.clone(),
+                dofs,
+                gauss,
+            });
+        }
+
+        let nodal_forces: Vec<NodalForce> = cfg
+            .nodal_forces
+            .iter()
+            .map(|nf| NodalForce {
+                node: nf.node,
+                force: nf.force,
+            })
+            .collect();
+        let tractions: Vec<SurfaceTraction> = cfg
+            .surface_tractions
+            .iter()
+            .map(|st| SurfaceTraction {
+                physical_name_or_tag: st.group.clone(),
+                traction: st.traction,
+            })
+            .collect();
+
+        let n_total = dof_map.n_total;
+        let mut f_ext_unit = vec![0.0_f64; n_total];
+        for nf in &nodal_forces {
+            if nf.node >= mesh.nodes.len() {
+                return Err(FemError::Mesh(format!(
+                    "nodal force node index {} out of bounds (n_nodes = {})",
+                    nf.node,
+                    mesh.nodes.len()
+                )));
+            }
+            validate_vector_3d(&nf.force, mesh.dim, "nodal force")?;
+            for comp in 0..mesh.dim {
+                f_ext_unit[nf.node * mesh.dim + comp] += nf.force[comp];
+            }
+        }
+        for st in &tractions {
+            integrate_surface_traction(mesh, st, &mut f_ext_unit)?;
+        }
+        validate_vector_3d(&cfg.body_force, mesh.dim, "body force")?;
+        for cell in &cells {
+            for gp in &cell.gauss {
+                for a in 0..cell.nodes.len() {
+                    for comp in 0..mesh.dim {
+                        f_ext_unit[cell.dofs[a * mesh.dim + comp]] +=
+                            gp.shape[a] * cfg.body_force[comp] * gp.fac;
+                    }
+                }
+            }
+        }
+
+        let mut f_ext_free_unit_norm_sq = 0.0_f64;
+        for (free, &value) in dof_map.free_index.iter().zip(&f_ext_unit) {
+            if free.is_some() {
+                f_ext_free_unit_norm_sq += value * value;
+            }
+        }
+
+        Ok(Self {
+            mesh,
+            material,
+            strain_dim,
+            dof_map,
+            dirichlet,
+            cells,
+            max_edof,
+            n_gp,
+            f_ext_unit,
+            f_ext_free_unit_norm: f_ext_free_unit_norm_sq.sqrt(),
+            nodal_forces,
+            tractions,
+            body_force: cfg.body_force,
+            domain_vol,
+        })
+    }
+
+    fn apply_prescribed(&self, u: &mut [f64], lambda: f64) {
+        let dim = self.mesh.dim;
+        for &(node, comp, value) in &self.dirichlet {
+            u[node * dim + comp] = lambda * value;
+        }
+    }
+
+    fn add_free_increment(&self, u: &mut [f64], delta_free: &[f64], alpha: f64) {
+        for (value, free) in u.iter_mut().zip(&self.dof_map.free_index) {
+            if let Some(free_index) = *free {
+                *value += alpha * delta_free[free_index];
+            }
+        }
+    }
+
+    fn free_residual(&self, f_int: &[f64], lambda: f64) -> Vec<f64> {
+        let mut residual = vec![0.0_f64; self.dof_map.n_free];
+        for ((free, &f_int_value), &f_ext_value) in self
+            .dof_map
+            .free_index
+            .iter()
+            .zip(f_int)
+            .zip(&self.f_ext_unit)
+        {
+            if let Some(free_index) = *free {
+                residual[free_index] = f_int_value - lambda * f_ext_value;
+            }
+        }
+        residual
+    }
+
+    fn free_norm(&self, u: &[f64]) -> f64 {
+        let mut sum_sq = 0.0_f64;
+        for (free, &value) in self.dof_map.free_index.iter().zip(u) {
+            if free.is_some() {
+                sum_sq += value * value;
+            }
+        }
+        sum_sq.sqrt()
+    }
+
+    fn evaluate(
+        &self,
+        u: &[f64],
+        committed: &[J2State],
+        need_tangent: bool,
+        need_stress: bool,
+    ) -> Result<Evaluation, FemError> {
+        let n_total = self.dof_map.n_total;
+        let n = self.strain_dim;
+        let mut f_int = vec![0.0_f64; n_total];
+        let mut trial_states = vec![J2State::default(); self.n_gp];
+        let mut gp_stress_3d = if need_stress {
+            vec![[0.0_f64; MAX_STRAIN_DIM]; self.n_gp]
+        } else {
+            Vec::new()
+        };
+        let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut db_buf = if need_tangent {
+            vec![[0.0_f64; MAX_STRAIN_DIM]; self.max_edof]
+        } else {
+            Vec::new()
+        };
+        let mut gp_index = 0usize;
+
+        for cell in &self.cells {
+            let ndof = cell.dofs.len();
+            for gp in &cell.gauss {
+                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                for (row, strain_value) in strain.iter_mut().take(n).enumerate() {
+                    let mut sum = 0.0_f64;
+                    for col in 0..ndof {
+                        sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                    }
+                    *strain_value = sum;
+                }
+                let point = self
+                    .material
+                    .update(&strain[..n], &committed[gp_index])
+                    .map_err(|err| err.with_element_id(cell.cell_id))?;
+                trial_states[gp_index] = point.state;
+                if need_stress {
+                    gp_stress_3d[gp_index] = point.stress_3d;
+                }
+                let fac = gp.fac;
+                for col in 0..ndof {
+                    let mut value = 0.0_f64;
+                    for row in 0..n {
+                        value += gp.b[(row, col)] * point.stress[row];
+                    }
+                    f_int[cell.dofs[col]] += value * fac;
+                }
+                if need_tangent {
+                    for (col, db_col) in db_buf.iter_mut().take(ndof).enumerate() {
+                        for (row, db_entry) in db_col.iter_mut().take(n).enumerate() {
+                            let mut sum = 0.0_f64;
+                            for inner in 0..n {
+                                sum += point.tangent[(row, inner)] * gp.b[(inner, col)];
+                            }
+                            *db_entry = sum;
+                        }
+                    }
+                    for i in 0..ndof {
+                        let global_i = cell.dofs[i];
+                        let Some(row_i) = self.dof_map.free_index[global_i] else {
+                            continue;
+                        };
+                        for (j, db_col) in db_buf.iter().take(ndof).enumerate() {
+                            let global_j = cell.dofs[j];
+                            let Some(col_j) = self.dof_map.free_index[global_j] else {
+                                continue;
+                            };
+                            if row_i < col_j {
+                                continue;
+                            }
+                            let mut value = 0.0_f64;
+                            for (row, &db_value) in db_col.iter().take(n).enumerate() {
+                                value += gp.b[(row, i)] * db_value;
+                            }
+                            if value != 0.0 {
+                                *k_lower.entry((row_i, col_j)).or_insert(0.0) += value * fac;
+                            }
+                        }
+                    }
+                }
+                gp_index += 1;
+            }
+        }
+
+        let tangent_lower = if need_tangent {
+            k_lower
+                .into_iter()
+                .map(|((row, col), value)| (row, col, value))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Evaluation {
+            f_int,
+            tangent_lower,
+            trial_states,
+            gp_stress_3d,
+        })
+    }
+
+    fn solve(&self, cfg: &CaseConfig) -> Result<NonlinearAnalysisResult, FemError> {
+        let nl = cfg.nonlinear_config();
+        validate_solver_config(&nl)?;
+
+        let mut lambda = 0.0_f64;
+        let increment = nl.initial_increment;
+        let mut u_full = vec![0.0_f64; self.dof_map.n_total];
+        let mut committed = vec![J2State::default(); self.n_gp];
+        let mut load_steps = Vec::new();
+        let mut n_newton_iterations = 0usize;
+        let n_cutbacks = 0usize;
+        let mut attempts = 0usize;
+        let mut last_relative_residual = 0.0_f64;
+
+        loop {
+            if lambda >= 1.0 - 1e-12 {
+                break;
+            }
+            let mut target = (lambda + increment).min(1.0);
+            if 1.0 - target <= 1e-12 {
+                target = 1.0;
+            }
+            if attempts >= nl.max_steps as usize {
+                return Err(FemError::NonlinearSolveFailed {
+                    load_factor: target,
+                    iterations: n_newton_iterations,
+                    cutbacks: n_cutbacks,
+                    relative_residual: last_relative_residual,
+                    reason: format!(
+                        "maximum number of load steps (max_steps = {}) reached before load factor {target:.6}",
+                        nl.max_steps
+                    ),
+                });
+            }
+            attempts += 1;
+
+            match self.solve_load_step(&u_full, &committed, target, &nl) {
+                Ok(outcome) => {
+                    n_newton_iterations += outcome.iterations;
+                    last_relative_residual = outcome.summary.relative_residual;
+                    u_full = outcome.u_full;
+                    committed = outcome.trial_states;
+                    load_steps.push(outcome.summary);
+                    lambda = target;
+                }
+                Err(failure) => {
+                    n_newton_iterations += failure.iterations;
+                    return Err(FemError::NonlinearSolveFailed {
+                        load_factor: target,
+                        iterations: n_newton_iterations,
+                        cutbacks: n_cutbacks,
+                        relative_residual: failure.relative_residual,
+                        reason: failure.reason,
+                    });
+                }
+            }
+        }
+
+        let final_eval = self.evaluate(&u_full, &committed, false, true)?;
+        let n_total = self.dof_map.n_total;
+        let mut reaction_forces = vec![0.0_f64; n_total];
+        for (dof, reaction) in reaction_forces.iter_mut().enumerate() {
+            if self.dof_map.is_fixed[dof] {
+                *reaction = final_eval.f_int[dof] - self.f_ext_unit[dof];
+            }
+        }
+
+        let dim = self.mesh.dim;
+        let n_nodes = self.mesh.nodes.len();
+        let mut reaction_sum = [0.0_f64; 3];
+        for node in 0..n_nodes {
+            for (component, reaction) in reaction_sum.iter_mut().enumerate().take(dim) {
+                *reaction += reaction_forces[node * dim + component];
+            }
+        }
+
+        let mut f_total = traction_resultant(self.mesh, &self.tractions)?;
+        for nf in &self.nodal_forces {
+            for (component, &value) in f_total.iter_mut().take(dim).zip(nf.force.iter()) {
+                *component += value;
+            }
+        }
+        for (component, &value) in f_total.iter_mut().take(dim).zip(self.body_force.iter()) {
+            *component += value * self.domain_vol;
+        }
+        let diff_norm = ((reaction_sum[0] + f_total[0]).powi(2)
+            + (reaction_sum[1] + f_total[1]).powi(2)
+            + (reaction_sum[2] + f_total[2]).powi(2))
+        .sqrt();
+        let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2)).sqrt();
+        let reaction_l1_norm: f64 = reaction_sum.iter().map(|value| value.abs()).sum();
+        let denominator = f_norm.max(0.5 * reaction_l1_norm).max(1e-30);
+        let equilibrium_rel_error = diff_norm / denominator;
+        if !equilibrium_rel_error.is_finite() || equilibrium_rel_error > nl.residual_tolerance {
+            return Err(FemError::NonlinearSolveFailed {
+                load_factor: 1.0,
+                iterations: n_newton_iterations,
+                cutbacks: n_cutbacks,
+                relative_residual: last_relative_residual,
+                reason: format!(
+                    "global force equilibrium relative error {equilibrium_rel_error:.3e} exceeds residual tolerance {:.3e}",
+                    nl.residual_tolerance
+                ),
+            });
+        }
+
+        let (nodal_von_mises, nodal_equivalent_plastic_strain) =
+            self.nodal_fields(&final_eval.gp_stress_3d, &committed);
+        let report = AnalysisReport {
+            n_nodes,
+            n_elements: self.cells.len(),
+            n_total_dof: n_total,
+            n_free_dof: self.dof_map.n_free,
+            relative_residual: last_relative_residual,
+            equilibrium_rel_error,
+            max_displacement_norm: max_displacement_norm(&u_full, dim),
+            reaction_sum,
+        };
+
+        Ok(NonlinearAnalysisResult {
+            report,
+            u_full,
+            reaction_forces,
+            nodal_von_mises,
+            nodal_equivalent_plastic_strain: Some(nodal_equivalent_plastic_strain),
+            load_steps,
+            n_newton_iterations,
+            n_cutbacks,
+        })
+    }
+
+    fn solve_load_step(
+        &self,
+        u_prev: &[f64],
+        committed: &[J2State],
+        lambda: f64,
+        nl: &NonlinearConfig,
+    ) -> Result<LoadStepOutcome, LoadStepFailure> {
+        let mut u = u_prev.to_vec();
+        self.apply_prescribed(&mut u, lambda);
+
+        let initial_eval =
+            self.evaluate(&u, committed, false, false)
+                .map_err(|err| LoadStepFailure {
+                    reason: format!("failed to evaluate initial residual: {err}"),
+                    relative_residual: f64::INFINITY,
+                    iterations: 0,
+                })?;
+        let initial_residual = self.free_residual(&initial_eval.f_int, lambda);
+        let r0_norm = l2_norm(&initial_residual);
+        let f_ext_norm = lambda * self.f_ext_free_unit_norm;
+        let denominator = f_ext_norm.max(r0_norm).max(1e-30);
+        let mut relative_residual = r0_norm / denominator;
+        if !relative_residual.is_finite() {
+            return Err(LoadStepFailure {
+                reason: "initial relative residual is non-finite".into(),
+                relative_residual,
+                iterations: 0,
+            });
+        }
+        if relative_residual <= nl.residual_tolerance {
+            let summary = LoadStepSummary {
+                load_factor: lambda,
+                iterations: 0,
+                relative_residual,
+                displacement_increment_norm: 0.0,
+                max_displacement_norm: max_displacement_norm(&u, self.mesh.dim),
+            };
+            return Ok(LoadStepOutcome {
+                u_full: u,
+                trial_states: initial_eval.trial_states,
+                iterations: 0,
+                summary,
+            });
+        }
+
+        let n_total = self.dof_map.n_total;
+        let mut iterations = 0usize;
+        let mut u_trial = vec![0.0_f64; n_total];
+        while iterations < nl.max_iterations as usize {
+            iterations += 1;
+            let tangent_eval =
+                self.evaluate(&u, committed, true, false)
+                    .map_err(|err| LoadStepFailure {
+                        reason: format!("failed to assemble tangent: {err}"),
+                        relative_residual,
+                        iterations,
+                    })?;
+            let residual = self.free_residual(&tangent_eval.f_int, lambda);
+            let residual_norm = l2_norm(&residual);
+            relative_residual = residual_norm / denominator;
+            if !relative_residual.is_finite() {
+                return Err(LoadStepFailure {
+                    reason: "residual is non-finite".into(),
+                    relative_residual,
+                    iterations,
+                });
+            }
+            let rhs: Vec<f64> = residual.iter().map(|value| -value).collect();
+            let delta_free =
+                solve_spd_triplets(self.dof_map.n_free, &tangent_eval.tangent_lower, &rhs)
+                    .map_err(|err| LoadStepFailure {
+                        reason: format!("reduced tangent solve failed: {err}"),
+                        relative_residual,
+                        iterations,
+                    })?;
+            if delta_free.iter().any(|value| !value.is_finite()) {
+                return Err(LoadStepFailure {
+                    reason: "Newton increment contains non-finite values".into(),
+                    relative_residual,
+                    iterations,
+                });
+            }
+            let delta_norm = l2_norm(&delta_free);
+
+            let mut alpha = 1.0_f64;
+            let mut accepted: Option<AcceptedTrial> = None;
+            let mut last_line_search_reason =
+                "line search could not find an acceptable step".to_string();
+            for _ in 0..=MAX_BACKTRACKS {
+                u_trial.copy_from_slice(&u);
+                self.add_free_increment(&mut u_trial, &delta_free, alpha);
+                match self.evaluate(&u_trial, committed, false, false) {
+                    Ok(trial_eval) => {
+                        let trial_residual = self.free_residual(&trial_eval.f_int, lambda);
+                        let trial_residual_norm = l2_norm(&trial_residual);
+                        if !trial_residual_norm.is_finite() {
+                            last_line_search_reason =
+                                format!("trial residual is non-finite at alpha={alpha:.3e}");
+                        } else {
+                            let trial_relative_residual = trial_residual_norm / denominator;
+                            let increment_norm = alpha * delta_norm;
+                            let u_norm = self.free_norm(&u_trial);
+                            let displacement_ratio = increment_norm / u_norm.max(1e-30);
+                            let converged = trial_relative_residual <= nl.residual_tolerance
+                                && displacement_ratio <= nl.displacement_tolerance;
+                            let armijo =
+                                trial_residual_norm <= (1.0 - ARMIJO_SLOPE * alpha) * residual_norm;
+                            if converged || armijo {
+                                accepted = Some(AcceptedTrial {
+                                    u: u_trial.clone(),
+                                    trial_states: trial_eval.trial_states,
+                                    relative_residual: trial_relative_residual,
+                                    increment_norm,
+                                    converged,
+                                });
+                                break;
+                            }
+                            last_line_search_reason = format!(
+                                "residual did not decrease sufficiently at alpha={alpha:.3e} (||R||={trial_residual_norm:.3e}, previous={residual_norm:.3e})"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        last_line_search_reason =
+                            format!("trial state rejected at alpha={alpha:.3e}: {err}");
+                    }
+                }
+                alpha *= 0.5;
+            }
+            let Some(trial) = accepted else {
+                return Err(LoadStepFailure {
+                    reason: format!("backtracking line search failed: {last_line_search_reason}"),
+                    relative_residual,
+                    iterations,
+                });
+            };
+
+            u = trial.u;
+            relative_residual = trial.relative_residual;
+            if trial.converged {
+                let summary = LoadStepSummary {
+                    load_factor: lambda,
+                    iterations,
+                    relative_residual: trial.relative_residual,
+                    displacement_increment_norm: trial.increment_norm,
+                    max_displacement_norm: max_displacement_norm(&u, self.mesh.dim),
+                };
+                return Ok(LoadStepOutcome {
+                    u_full: u,
+                    trial_states: trial.trial_states,
+                    iterations,
+                    summary,
+                });
+            }
+        }
+
+        Err(LoadStepFailure {
+            reason: format!(
+                "Newton-Raphson did not converge within max_iterations = {}",
+                nl.max_iterations
+            ),
+            relative_residual,
+            iterations,
+        })
+    }
+
+    fn nodal_fields(
+        &self,
+        gp_stress_3d: &[[f64; MAX_STRAIN_DIM]],
+        committed: &[J2State],
+    ) -> (Vec<f64>, Vec<f64>) {
+        let n_nodes = self.mesh.nodes.len();
+        let mut stress_sum = vec![[0.0_f64; MAX_STRAIN_DIM]; n_nodes];
+        let mut peeq_sum = vec![0.0_f64; n_nodes];
+        let mut weight_sum = vec![0.0_f64; n_nodes];
+        let mut gp_index = 0usize;
+        for cell in &self.cells {
+            for gp in &cell.gauss {
+                let weight = gp.fac;
+                let stress = gp_stress_3d[gp_index];
+                let gp_peeq = committed[gp_index].equivalent_plastic_strain;
+                for &node in &cell.nodes {
+                    for component in 0..MAX_STRAIN_DIM {
+                        stress_sum[node][component] += weight * stress[component];
+                    }
+                    peeq_sum[node] += weight * gp_peeq;
+                    weight_sum[node] += weight;
+                }
+                gp_index += 1;
+            }
+        }
+        let nodal_von_mises = stress_sum
+            .into_iter()
+            .zip(&weight_sum)
+            .map(|(stress, &weight)| {
+                if weight > 0.0 {
+                    let avg = [
+                        stress[0] / weight,
+                        stress[1] / weight,
+                        stress[2] / weight,
+                        stress[3] / weight,
+                        stress[4] / weight,
+                        stress[5] / weight,
+                    ];
+                    von_mises_stress(avg[0], avg[1], avg[2], avg[3], avg[4], avg[5])
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let nodal_peeq = peeq_sum
+            .into_iter()
+            .zip(&weight_sum)
+            .map(|(sum, &weight)| if weight > 0.0 { sum / weight } else { 0.0 })
+            .collect();
+        (nodal_von_mises, nodal_peeq)
+    }
+}

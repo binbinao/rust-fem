@@ -1,17 +1,29 @@
 use std::path::PathBuf;
 
-use rust_fem::analysis::LinearStaticAnalysis;
+use rust_fem::analysis::{LinearStaticAnalysis, NonlinearStaticAnalysis};
 use rust_fem::error::{FemError, FemResult};
 use rust_fem::io::CaseConfig;
+use rust_fem::material::ResolvedMaterial;
 use rust_fem::mesh::read_gmsh_22;
 
 fn run_cli(case_path: PathBuf) -> FemResult<()> {
     let cfg = CaseConfig::from_file(&case_path)?;
     let mesh = read_gmsh_22(&cfg.mesh_path)?;
-    let (_res, report) = LinearStaticAnalysis::run(&mesh, &cfg)?;
-    let json = serde_json::to_string_pretty(&report)
-        .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;
-    println!("{json}");
+    match cfg.resolved_material()? {
+        ResolvedMaterial::LinearElastic(_) => {
+            let (_res, report) = LinearStaticAnalysis::run(&mesh, &cfg)?;
+            let json = serde_json::to_string_pretty(&report)
+                .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;
+            println!("{json}");
+        }
+        ResolvedMaterial::J2Plasticity(_) | ResolvedMaterial::NeoHookean(_) => {
+            let result = NonlinearStaticAnalysis::run(&mesh, &cfg)?;
+            let report = result.cli_report();
+            let json = serde_json::to_string_pretty(&report)
+                .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;
+            println!("{json}");
+        }
+    }
     Ok(())
 }
 

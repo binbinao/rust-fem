@@ -21,6 +21,17 @@ pub enum FemError {
     #[error("solver failed: {0}")]
     SolverFailed(String),
 
+    #[error(
+        "nonlinear solve failed at load factor {load_factor:.6} (iterations={iterations}, cutbacks={cutbacks}, relative_residual={relative_residual:.3e}): {reason}"
+    )]
+    NonlinearSolveFailed {
+        load_factor: f64,
+        iterations: usize,
+        cutbacks: usize,
+        relative_residual: f64,
+        reason: String,
+    },
+
     #[error("configuration error: {0}")]
     Config(String),
 
