@@ -1,7 +1,5 @@
 //! Global stiffness/load assembly, free-DOF Dirichlet elimination, and reaction recovery.
 
-use std::collections::BTreeMap;
-
 use nalgebra::DMatrix;
 
 use crate::dof::DofMap;
@@ -9,7 +7,10 @@ use crate::element::ke_from_b_and_j;
 use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
 use crate::mesh::Mesh;
-use crate::solver::solve_spd_triplets;
+use crate::solver::SpdSolver;
+use crate::sparse::{
+    FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace,
+};
 use crate::workspace::{ElementData, ElementKernel, FemWorkspace, GaussData};
 
 /// Result of a linear elastic static solve.
@@ -90,7 +91,7 @@ pub(crate) fn integrate_surface_traction(
 /// public [`assemble_and_solve`] contract.
 pub(crate) struct AssembledLinearSystem {
     pub(crate) dof_map: DofMap,
-    pub(crate) triplets: Vec<(usize, usize, f64)>,
+    pub(crate) matrix: LowerCsrMatrix,
     pub(crate) b_free: Vec<f64>,
     f_ext_full: Vec<f64>,
     elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
@@ -161,7 +162,6 @@ pub(crate) fn assemble_free_system(
         integrate_surface_traction(mesh, st, &mut f_ext_full)?;
     }
 
-    let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     let mut elim_rhs = vec![0.0_f64; dof_map.n_free]; // -(K_fc * u_c) contributions
 
     // Cache element stiffnesses and global index maps for reaction recovery pass.
@@ -169,16 +169,22 @@ pub(crate) fn assemble_free_system(
         Vec::with_capacity(mesh.domain_cells().len());
 
     let workspace = FemWorkspace::new(mesh)?;
+    let free_pattern =
+        build_free_dof_pattern_for_workspace(&workspace, dof_map.n_free, &dof_map.free_index)?;
+    let mut matrix = free_pattern.zeros_matrix();
     let mut kernel = LinearAssemblyKernel {
         dof_map: &dof_map,
         body_force,
         dim,
         d_mat: material.tangent(),
-        k_lower: &mut k_lower,
+        matrix: &mut matrix,
+        free_pattern: &free_pattern,
         elim_rhs: &mut elim_rhs,
         f_ext_full: &mut f_ext_full,
         elem_cache: &mut elem_cache,
         current_ke: None,
+        current_cell_index: 0,
+        next_cell_index: 0,
     };
     workspace.run_kernel(&mut kernel)?;
 
@@ -189,11 +195,9 @@ pub(crate) fn assemble_free_system(
         }
     }
 
-    let triplets = k_lower.into_iter().map(|((r, c), v)| (r, c, v)).collect();
-
     Ok(AssembledLinearSystem {
         dof_map,
-        triplets,
+        matrix,
         b_free,
         f_ext_full,
         elem_cache,
@@ -205,16 +209,21 @@ struct LinearAssemblyKernel<'a> {
     body_force: [f64; 3],
     dim: usize,
     d_mat: DMatrix<f64>,
-    k_lower: &'a mut BTreeMap<(usize, usize), f64>,
+    matrix: &'a mut LowerCsrMatrix,
+    free_pattern: &'a FreeDofPattern,
     elim_rhs: &'a mut [f64],
     f_ext_full: &'a mut [f64],
     elem_cache: &'a mut Vec<(DMatrix<f64>, Vec<usize>)>,
     current_ke: Option<DMatrix<f64>>,
+    current_cell_index: usize,
+    next_cell_index: usize,
 }
 
 impl ElementKernel for LinearAssemblyKernel<'_> {
     fn begin_element(&mut self, element: &ElementData) -> Result<(), FemError> {
         let n_edof = element.dofs.len();
+        self.current_cell_index = self.next_cell_index;
+        self.next_cell_index += 1;
         self.current_ke = Some(DMatrix::<f64>::zeros(n_edof, n_edof));
         Ok(())
     }
@@ -253,6 +262,7 @@ impl ElementKernel for LinearAssemblyKernel<'_> {
             )));
         }
 
+        let scatter = self.free_pattern.scatter_for_cell(self.current_cell_index);
         for i in 0..n_edof {
             let gi = element.dofs[i];
             let Some(ri) = self.dof_map.free_index[gi] else {
@@ -261,9 +271,10 @@ impl ElementKernel for LinearAssemblyKernel<'_> {
             for j in 0..n_edof {
                 let gj = element.dofs[j];
                 let kval = ke[(i, j)];
-                if let Some(ci) = self.dof_map.free_index[gj] {
-                    if ri >= ci {
-                        *self.k_lower.entry((ri, ci)).or_insert(0.0) += kval;
+                if self.dof_map.free_index[gj].is_some() {
+                    let position = scatter[i * n_edof + j];
+                    if position != NO_ENTRY {
+                        self.matrix.values_mut()[position] += kval;
                     }
                 } else {
                     self.elim_rhs[ri] -= kval * self.dof_map.prescribed_value[gj];
@@ -281,7 +292,7 @@ impl ElementKernel for LinearAssemblyKernel<'_> {
 ///
 /// # Error mapping
 /// If the reduced stiffness matrix is singular or not positive definite due to missing
-/// rigid-body constraints, Cholesky factorization inside [`solve_spd_triplets`] returns
+/// rigid-body constraints, Cholesky factorization inside [`SpdSolver::solve`] returns
 /// [`FemError::SolverFailed`]; this function maps that factorization failure to
 /// [`FemError::MissingConstraint`] with diagnostic context so under-constrained models
 /// report cleanly rather than panicking or returning non-finite values.
@@ -295,7 +306,7 @@ pub fn assemble_and_solve(
 ) -> Result<SystemResult, FemError> {
     let AssembledLinearSystem {
         dof_map,
-        triplets,
+        matrix,
         b_free,
         f_ext_full,
         elem_cache,
@@ -309,7 +320,8 @@ pub fn assemble_and_solve(
     )?;
 
     let n_total = dof_map.n_total;
-    let u_free = solve_spd_triplets(dof_map.n_free, &triplets, &b_free).map_err(|err| match err {
+    let mut solver = SpdSolver::new();
+    let u_free = solver.solve(&matrix, &b_free).map_err(|err| match err {
         FemError::SolverFailed(msg)
             if msg.contains("Cholesky") || msg.contains("non-SPD") || msg.contains("singular") =>
         {

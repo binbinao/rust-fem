@@ -12,6 +12,7 @@ pub mod io;
 pub mod material;
 pub mod mesh;
 pub mod solver;
+pub mod sparse;
 pub mod validation;
 pub mod workspace;
 

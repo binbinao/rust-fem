@@ -6,8 +6,6 @@
 //! backtracking line search and consistent algorithmic tangents. Material
 //! history is only committed after a load step converges.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{
@@ -21,7 +19,10 @@ use crate::material::{
     ElasticityKind, J2Plasticity, J2State, NeoHookean, ResolvedMaterial, von_mises_stress,
 };
 use crate::mesh::{CellType, Mesh};
-use crate::solver::solve_spd_triplets;
+use crate::solver::SpdSolver;
+use crate::sparse::{
+    FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace,
+};
 use crate::workspace::FemWorkspace;
 
 use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
@@ -130,6 +131,7 @@ struct Workspace<'a> {
     material: NonlinearMaterial,
     strain_dim: usize,
     dof_map: DofMap,
+    tangent_pattern: FreeDofPattern,
     dirichlet: Vec<(usize, usize, f64)>,
     f_ext_unit: Vec<f64>,
     f_ext_free_unit_norm: f64,
@@ -140,7 +142,7 @@ struct Workspace<'a> {
 
 struct Evaluation {
     f_int: Vec<f64>,
-    tangent_lower: Vec<(usize, usize, f64)>,
+    tangent: Option<LowerCsrMatrix>,
     trial_states: Vec<J2State>,
     gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
 }
@@ -328,6 +330,8 @@ impl<'a> Workspace<'a> {
         }
 
         let workspace = FemWorkspace::new(mesh)?;
+        let tangent_pattern =
+            build_free_dof_pattern_for_workspace(&workspace, dof_map.n_free, &dof_map.free_index)?;
 
         let nodal_forces: Vec<NodalForce> = cfg
             .nodal_forces
@@ -389,6 +393,7 @@ impl<'a> Workspace<'a> {
             material,
             strain_dim,
             dof_map,
+            tangent_pattern,
             dirichlet,
             f_ext_unit,
             f_ext_free_unit_norm: f_ext_free_unit_norm_sq.sqrt(),
@@ -474,86 +479,74 @@ impl<'a> Workspace<'a> {
         } else {
             Vec::new()
         };
-        let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut tangent = need_tangent.then(|| self.tangent_pattern.zeros_matrix());
         let mut db_buf = if need_tangent {
             vec![[0.0_f64; MAX_STRAIN_DIM]; self.workspace.max_edof()]
         } else {
             Vec::new()
         };
-        let dof_map = &self.dof_map;
 
-        self.workspace.for_each_gauss_point(|cell, gp, gp_index| {
-            let ndof = cell.dofs.len();
-            let mut strain = [0.0_f64; MAX_STRAIN_DIM];
-            for (row, strain_value) in strain.iter_mut().take(n).enumerate() {
-                let mut sum = 0.0_f64;
+        let mut gp_index = 0usize;
+        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
+            let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
+            for gp in &cell.gauss {
+                let ndof = cell.dofs.len();
+                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                for (row, strain_value) in strain.iter_mut().take(n).enumerate() {
+                    let mut sum = 0.0_f64;
+                    for col in 0..ndof {
+                        sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                    }
+                    *strain_value = sum;
+                }
+                let point = material
+                    .update(&strain[..n], &committed[gp_index])
+                    .map_err(|err| err.with_element_id(cell.cell_id))?;
+                trial_states[gp_index] = point.state;
+                if need_stress {
+                    gp_stress_3d[gp_index] = point.stress_3d;
+                }
+                let fac = gp.fac;
                 for col in 0..ndof {
-                    sum += gp.b[(row, col)] * u[cell.dofs[col]];
-                }
-                *strain_value = sum;
-            }
-            let point = material
-                .update(&strain[..n], &committed[gp_index])
-                .map_err(|err| err.with_element_id(cell.cell_id))?;
-            trial_states[gp_index] = point.state;
-            if need_stress {
-                gp_stress_3d[gp_index] = point.stress_3d;
-            }
-            let fac = gp.fac;
-            for col in 0..ndof {
-                let mut value = 0.0_f64;
-                for row in 0..n {
-                    value += gp.b[(row, col)] * point.stress[row];
-                }
-                f_int[cell.dofs[col]] += value * fac;
-            }
-            if need_tangent {
-                for (col, db_col) in db_buf.iter_mut().take(ndof).enumerate() {
-                    for (row, db_entry) in db_col.iter_mut().take(n).enumerate() {
-                        let mut sum = 0.0_f64;
-                        for inner in 0..n {
-                            sum += point.tangent[(row, inner)] * gp.b[(inner, col)];
-                        }
-                        *db_entry = sum;
+                    let mut value = 0.0_f64;
+                    for row in 0..n {
+                        value += gp.b[(row, col)] * point.stress[row];
                     }
+                    f_int[cell.dofs[col]] += value * fac;
                 }
-                for i in 0..ndof {
-                    let global_i = cell.dofs[i];
-                    let Some(row_i) = dof_map.free_index[global_i] else {
-                        continue;
-                    };
-                    for (j, db_col) in db_buf.iter().take(ndof).enumerate() {
-                        let global_j = cell.dofs[j];
-                        let Some(col_j) = dof_map.free_index[global_j] else {
-                            continue;
-                        };
-                        if row_i < col_j {
-                            continue;
+                if let Some(tangent_matrix) = tangent.as_mut() {
+                    for (col, db_col) in db_buf.iter_mut().take(ndof).enumerate() {
+                        for (row, db_entry) in db_col.iter_mut().take(n).enumerate() {
+                            let mut sum = 0.0_f64;
+                            for inner in 0..n {
+                                sum += point.tangent[(row, inner)] * gp.b[(inner, col)];
+                            }
+                            *db_entry = sum;
                         }
-                        let mut value = 0.0_f64;
-                        for (row, &db_value) in db_col.iter().take(n).enumerate() {
-                            value += gp.b[(row, i)] * db_value;
-                        }
-                        if value != 0.0 {
-                            *k_lower.entry((row_i, col_j)).or_insert(0.0) += value * fac;
+                    }
+                    for i in 0..ndof {
+                        for (j, db_col) in db_buf.iter().take(ndof).enumerate() {
+                            let position = scatter[i * ndof + j];
+                            if position == NO_ENTRY {
+                                continue;
+                            }
+                            let mut value = 0.0_f64;
+                            for (row, &db_value) in db_col.iter().take(n).enumerate() {
+                                value += gp.b[(row, i)] * db_value;
+                            }
+                            if value != 0.0 {
+                                tangent_matrix.values_mut()[position] += value * fac;
+                            }
                         }
                     }
                 }
+                gp_index += 1;
             }
-            Ok(())
-        })?;
+        }
 
-        let tangent_lower = if need_tangent {
-            k_lower
-                .into_iter()
-                .map(|((row, col), value)| (row, col, value))
-                .collect()
-        } else {
-            Vec::new()
-        };
         Ok(Evaluation {
             f_int,
-            tangent_lower,
+            tangent,
             trial_states,
             gp_stress_3d,
         })
@@ -575,116 +568,104 @@ impl<'a> Workspace<'a> {
         } else {
             Vec::new()
         };
-        let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut tangent = need_tangent.then(|| self.tangent_pattern.zeros_matrix());
         let mut db_buf = if need_tangent {
             vec![[0.0_f64; MAX_GRAD_COMPONENTS]; self.workspace.max_edof()]
         } else {
             Vec::new()
         };
-        let dof_map = &self.dof_map;
 
-        self.workspace.for_each_gauss_point(|cell, gp, gp_index| {
-            let ndof = cell.dofs.len();
-            let n_nodes = cell.nodes.len();
-            // Total Lagrangian deformation gradient F = I + Grad_X u.
-            let mut f = [[0.0_f64; 3]; 3];
-            f[0][0] = 1.0;
-            f[1][1] = 1.0;
-            f[2][2] = 1.0;
-            for a in 0..n_nodes {
-                let g = gp.grads[a];
-                for i in 0..dim {
-                    let u_i = u[cell.dofs[a * dim + i]];
-                    for j in 0..dim {
-                        f[i][j] += u_i * g[j];
-                    }
-                }
-            }
-            let response = if dim == 2 {
-                material
-                    .evaluate_plane_strain(&[[f[0][0], f[0][1]], [f[1][0], f[1][1]]])
-                    .map_err(|err| err.with_element_id(cell.cell_id))?
-            } else {
-                material
-                    .evaluate(&f)
-                    .map_err(|err| err.with_element_id(cell.cell_id))?
-            };
-            let fac = gp.fac;
-
-            for a in 0..n_nodes {
-                let g = gp.grads[a];
-                for i in 0..dim {
-                    let mut value = 0.0_f64;
-                    for (j, &g_j) in g.iter().enumerate().take(dim) {
-                        value += g_j * response.pk1[i][j];
-                    }
-                    f_int[cell.dofs[a * dim + i]] += value * fac;
-                }
-            }
-
-            if need_stress {
-                let c = &response.cauchy;
-                gp_stress_3d[gp_index] = [c[0][0], c[1][1], c[2][2], c[0][1], c[1][2], c[2][0]];
-            }
-
-            if need_tangent {
-                // db_buf[col_b] stores A * g_b for spatial component k:
-                // sum_L A[(i,J),(k,L)] g_b[L], compact-indexed by i*dim+J.
-                for (col_b, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
-                    let b = col_b / dim;
-                    let k = col_b % dim;
-                    let gb = gp.grads[b];
+        let mut gp_index = 0usize;
+        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
+            let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
+            for gp in &cell.gauss {
+                let ndof = cell.dofs.len();
+                let n_nodes = cell.nodes.len();
+                // Total Lagrangian deformation gradient F = I + Grad_X u.
+                let mut f = [[0.0_f64; 3]; 3];
+                f[0][0] = 1.0;
+                f[1][1] = 1.0;
+                f[2][2] = 1.0;
+                for a in 0..n_nodes {
+                    let g = gp.grads[a];
                     for i in 0..dim {
+                        let u_i = u[cell.dofs[a * dim + i]];
                         for j in 0..dim {
-                            let row = i * 3 + j;
-                            let mut sum = 0.0_f64;
-                            for (l, &g_l) in gb.iter().enumerate().take(dim) {
-                                sum += response.tangent[(row, k * 3 + l)] * g_l;
-                            }
-                            db_col[i * dim + j] = sum;
+                            f[i][j] += u_i * g[j];
                         }
                     }
                 }
-                for i_local in 0..ndof {
-                    let global_i = cell.dofs[i_local];
-                    let Some(row_i) = dof_map.free_index[global_i] else {
-                        continue;
-                    };
-                    let a = i_local / dim;
-                    let i_comp = i_local % dim;
-                    let ga = gp.grads[a];
-                    for (j_local, db_col) in db_buf.iter().enumerate().take(ndof) {
-                        let global_j = cell.dofs[j_local];
-                        let Some(col_j) = dof_map.free_index[global_j] else {
-                            continue;
-                        };
-                        if row_i < col_j {
-                            continue;
-                        }
-                        let mut value = 0.0_f64;
-                        for (j_ref, &ga_j) in ga.iter().enumerate().take(dim) {
-                            value += ga_j * db_col[i_comp * dim + j_ref];
-                        }
-                        if value != 0.0 {
-                            *k_lower.entry((row_i, col_j)).or_insert(0.0) += value * fac;
-                        }
-                    }
-                }
-            }
-            Ok(())
-        })?;
+                let response = if dim == 2 {
+                    material
+                        .evaluate_plane_strain(&[[f[0][0], f[0][1]], [f[1][0], f[1][1]]])
+                        .map_err(|err| err.with_element_id(cell.cell_id))?
+                } else {
+                    material
+                        .evaluate(&f)
+                        .map_err(|err| err.with_element_id(cell.cell_id))?
+                };
+                let fac = gp.fac;
 
-        let tangent_lower = if need_tangent {
-            k_lower
-                .into_iter()
-                .map(|((row, col), value)| (row, col, value))
-                .collect()
-        } else {
-            Vec::new()
-        };
+                for a in 0..n_nodes {
+                    let g = gp.grads[a];
+                    for i in 0..dim {
+                        let mut value = 0.0_f64;
+                        for (j, &g_j) in g.iter().enumerate().take(dim) {
+                            value += g_j * response.pk1[i][j];
+                        }
+                        f_int[cell.dofs[a * dim + i]] += value * fac;
+                    }
+                }
+
+                if need_stress {
+                    let c = &response.cauchy;
+                    gp_stress_3d[gp_index] = [c[0][0], c[1][1], c[2][2], c[0][1], c[1][2], c[2][0]];
+                }
+
+                if let Some(tangent_matrix) = tangent.as_mut() {
+                    // db_buf[col_b] stores A * g_b for spatial component k:
+                    // sum_L A[(i,J),(k,L)] g_b[L], compact-indexed by i*dim+J.
+                    for (col_b, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                        let b = col_b / dim;
+                        let k = col_b % dim;
+                        let gb = gp.grads[b];
+                        for i in 0..dim {
+                            for j in 0..dim {
+                                let row = i * 3 + j;
+                                let mut sum = 0.0_f64;
+                                for (l, &g_l) in gb.iter().enumerate().take(dim) {
+                                    sum += response.tangent[(row, k * 3 + l)] * g_l;
+                                }
+                                db_col[i * dim + j] = sum;
+                            }
+                        }
+                    }
+                    for i_local in 0..ndof {
+                        let a = i_local / dim;
+                        let i_comp = i_local % dim;
+                        let ga = gp.grads[a];
+                        for (j_local, db_col) in db_buf.iter().enumerate().take(ndof) {
+                            let position = scatter[i_local * ndof + j_local];
+                            if position == NO_ENTRY {
+                                continue;
+                            }
+                            let mut value = 0.0_f64;
+                            for (j_ref, &ga_j) in ga.iter().enumerate().take(dim) {
+                                value += ga_j * db_col[i_comp * dim + j_ref];
+                            }
+                            if value != 0.0 {
+                                tangent_matrix.values_mut()[position] += value * fac;
+                            }
+                        }
+                    }
+                }
+                gp_index += 1;
+            }
+        }
+
         Ok(Evaluation {
             f_int,
-            tangent_lower,
+            tangent,
             trial_states: Vec::new(),
             gp_stress_3d,
         })
@@ -704,6 +685,7 @@ impl<'a> Workspace<'a> {
         let mut load_steps = Vec::new();
         let mut n_newton_iterations = 0usize;
         let mut n_cutbacks = 0usize;
+        let mut solver = SpdSolver::new();
         let mut attempts = 0usize;
         let mut step_had_cutback = false;
         let mut last_relative_residual = 0.0_f64;
@@ -732,7 +714,7 @@ impl<'a> Workspace<'a> {
             }
             attempts += 1;
 
-            match self.solve_load_step(&u_full, &committed, target, &nl) {
+            match self.solve_load_step(&u_full, &committed, target, &nl, &mut solver) {
                 Ok(outcome) => {
                     n_newton_iterations += outcome.iterations;
                     last_relative_residual = outcome.summary.relative_residual;
@@ -860,6 +842,7 @@ impl<'a> Workspace<'a> {
         committed: &[J2State],
         lambda: f64,
         nl: &NonlinearConfig,
+        solver: &mut SpdSolver,
     ) -> Result<LoadStepOutcome, LoadStepFailure> {
         let mut u = u_prev.to_vec();
         self.apply_prescribed(&mut u, lambda);
@@ -922,13 +905,19 @@ impl<'a> Workspace<'a> {
                 });
             }
             let rhs: Vec<f64> = residual.iter().map(|value| -value).collect();
-            let delta_free =
-                solve_spd_triplets(self.dof_map.n_free, &tangent_eval.tangent_lower, &rhs)
-                    .map_err(|err| LoadStepFailure {
-                        reason: format!("reduced tangent solve failed: {err}"),
-                        relative_residual,
-                        iterations,
-                    })?;
+            let tangent = tangent_eval
+                .tangent
+                .as_ref()
+                .ok_or_else(|| LoadStepFailure {
+                    reason: "tangent matrix was not assembled".into(),
+                    relative_residual,
+                    iterations,
+                })?;
+            let delta_free = solver.solve(tangent, &rhs).map_err(|err| LoadStepFailure {
+                reason: format!("reduced tangent solve failed: {err}"),
+                relative_residual,
+                iterations,
+            })?;
             if delta_free.iter().any(|value| !value.is_finite()) {
                 return Err(LoadStepFailure {
                     reason: "Newton increment contains non-finite values".into(),
@@ -1253,7 +1242,8 @@ mod tests {
                 .map(|(p, m)| (p - m) / (2.0 * eps))
                 .collect();
             let mut kv = vec![0.0_f64; n_free];
-            for &(row, col, value) in &eval.tangent_lower {
+            let tangent = eval.tangent.as_ref().expect("tangent was requested");
+            for (row, col, value) in tangent.iter_lower() {
                 kv[row] += value * direction[col];
                 if row != col {
                     kv[col] += value * direction[row];
