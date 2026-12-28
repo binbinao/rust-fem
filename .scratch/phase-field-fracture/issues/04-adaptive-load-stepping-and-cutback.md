@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 — Phase-Field CLI 分发与结果输出契约
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

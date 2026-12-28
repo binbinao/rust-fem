@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 — 2D PlaneStrain Quad4 基础相场交错求解
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

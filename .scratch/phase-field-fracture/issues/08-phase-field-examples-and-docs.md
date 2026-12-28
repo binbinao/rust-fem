@@ -4,7 +4,7 @@
 
 **Blocked by:** 06 — Phase-Field 数值验证与断裂基准；07 — 独立 Python Phase-Field Cross-Oracle
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

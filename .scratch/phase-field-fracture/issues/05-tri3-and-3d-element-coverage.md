@@ -4,7 +4,7 @@
 
 **Blocked by:** 04 — Phase-Field 自适应载荷步、cutback 与状态回滚
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

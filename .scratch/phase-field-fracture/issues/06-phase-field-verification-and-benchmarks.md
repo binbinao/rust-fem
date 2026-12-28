@@ -4,7 +4,7 @@
 
 **Blocked by:** 05 — Tri3 与 3D Tet4/Hex8 Phase-Field 覆盖
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

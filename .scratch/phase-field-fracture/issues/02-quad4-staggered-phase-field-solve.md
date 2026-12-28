@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — Phase-Field 配置、校验与材料点模型
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
