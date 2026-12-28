@@ -2,6 +2,23 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.5.0 - 2026-12-28
+
+### 新功能
+- **Phase 4A 性能基础：** 新增共享 `FemWorkspace`/单元内核、确定性 CSR 稀疏模式与符号 LLT 复用、`rayon` 并行组装/残差、统一边界积分的 `MeshTopology`、可变每节点 DOF 布局，以及可选核心基准工具与基准/验证报告。
+- **Phase 4B 线性壳单元：** 新增平面四边形 Quad4 MITC4 壳单元，每节点 6 DOF、单层各向同性厚度、`nodal_forces`/`shell.pressure` 载荷、壳 CLI/VTU/JSON 输出、验证基准（刚体模态、patch test、Navier 板、剪切锁死收敛、MMS）、独立 Python 壳交叉验证、CLI-only GUI 拒绝，以及 `shell_plate_quad4` 示例。
+- **Phase 4C 接触力学：** 新增小应变无摩擦小滑移罚函数节点-面（NTS）接触，支持显式主/从边界 Physical Group 对、自动或显式罚刚度、活跃集 Newton 与自适应载荷步/cutback/回滚、`LinearElastic` 与 `J2Plasticity` 支持、接触 CLI/VTU/JSON 输出（`ContactPressure`、`nodal_contact_pressure`、接触摘要）、验证套件、独立 Python 接触交叉验证、CLI-only GUI 拒绝，以及 `contact_compression_2d`/`contact_compression_3d` 示例。
+- 新增壳与接触 Analysis Case 的 GUI 拒绝契约测试，同时保持 Phase 1 线性 GUI 工作流不变。
+
+### 文档
+- 更新 README、GLOSSARY、项目规则/路线图、示例索引、Phase 4 示例/操作说明以及 Phase 4 验证记录。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo` 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.5.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新构建**：`CFBundleVersion = 20261228.152729`；`rust-fem-prepost_0.5.0_aarch64.dmg` SHA-256 为 `513d4bc7ee47bc97c84f4fb59cc89ce42145b521a4a3985add74d18097a73b03`。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.4.0 - 2026-12-28
 
 ### 新功能

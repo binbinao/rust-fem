@@ -2,6 +2,23 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.5.0 - 2026-12-28
+
+### Features
+- **Phase 4A performance foundation:** added a shared `FemWorkspace`/element kernel, deterministic CSR sparse pattern with symbolic LLT reuse, `rayon` parallel assembly/residual, `MeshTopology` with unified boundary integration, variable per-node DOF layout, and an opt-in core benchmark harness with benchmark matrix/validation report.
+- **Phase 4B linear shell elements:** added flat-facet Quad4 MITC4 shell elements with 6 DOF/node, single-layer isotropic thickness, `nodal_forces`/`shell.pressure` loads, shell CLI/VTU/JSON outputs, verification benchmarks (rigid modes, patch tests, Navier plate, shear-locking convergence, MMS), independent Python shell oracle, CLI-only GUI rejection, and the `shell_plate_quad4` example.
+- **Phase 4C contact mechanics:** added small-strain frictionless small-sliding penalty node-to-segment contact with explicit master/slave boundary Physical Group pairs, automatic or explicit penalty stiffness, active-set Newton with adaptive load stepping/cutback/rollback, `LinearElastic` and `J2Plasticity` support, contact CLI/VTU/JSON outputs (`ContactPressure`, `nodal_contact_pressure`, contact summary), verification suite, independent Python contact oracle, CLI-only GUI rejection, and `contact_compression_2d`/`contact_compression_3d` examples.
+- Added GUI rejection contracts for shell and contact Analysis Cases while preserving the Phase 1 linear GUI workflow.
+
+### Documentation
+- Updated README, GLOSSARY, project rules/roadmap, examples index, Phase 4 examples/operation guides, and Phase 4 verification records.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo` generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.5.0 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261228.152729`; `rust-fem-prepost_0.5.0_aarch64.dmg` SHA-256 `513d4bc7ee47bc97c84f4fb59cc89ce42145b521a4a3985add74d18097a73b03`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.4.0 - 2026-12-28
 
 ### Features
