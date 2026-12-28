@@ -5,7 +5,7 @@ pub mod vtu;
 
 pub use config::{
     CaseConfig, DirichletSpec, FractureConfig, FractureModel, MaterialSpec, NodalForceSpec,
-    NonlinearConfig, SurfaceTractionSpec,
+    NonlinearConfig, ShellConfig, SurfaceTractionSpec,
 };
 pub use result::{
     write_json_result, write_nonlinear_json_result, write_nonlinear_vtu_result,

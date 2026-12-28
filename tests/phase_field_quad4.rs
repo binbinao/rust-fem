@@ -63,6 +63,8 @@ fn phase_field_cfg(
         output_json: None,
         nonlinear: Some(nonlinear),
         fracture: Some(fracture),
+        shell: None,
+        contact: None,
     }
 }
 
@@ -485,6 +487,8 @@ fn valid_phase_field_solution_matches_linear_elasticity_for_negligible_damage() 
         output_json: None,
         nonlinear: None,
         fracture: None,
+        shell: None,
+        contact: None,
     };
     linear_cfg.mesh_path = "unused.msh".into();
 

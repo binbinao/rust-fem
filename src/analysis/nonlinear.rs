@@ -1330,6 +1330,8 @@ mod tests {
             output_json: None,
             nonlinear: None,
             fracture: None,
+            shell: None,
+            contact: None,
         };
         Workspace::new(mesh, &cfg).expect("workspace construction")
     }
@@ -1592,6 +1594,8 @@ mod tests {
                 ..NonlinearConfig::default()
             }),
             fracture: None,
+            shell: None,
+            contact: None,
         }
     }
 

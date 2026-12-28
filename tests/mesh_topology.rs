@@ -470,6 +470,8 @@ fn analysis_tolerates_malformed_auxiliary_cells_while_topology_rejects_them() {
         output_json: None,
         nonlinear: None,
         fracture: None,
+        shell: None,
+        contact: None,
     };
     let result = LinearStaticAnalysis::solve(&malformed, &cfg).unwrap();
     assert_relative_eq!(result.report.equilibrium_rel_error, 0.0, epsilon = 1e-10);

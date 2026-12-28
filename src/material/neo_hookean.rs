@@ -33,9 +33,9 @@ pub struct NeoHookean {
 
 impl NeoHookean {
     pub fn new(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> FemResult<Self> {
-        if matches!(kind, ElasticityKind::PlaneStress) {
+        if matches!(kind, ElasticityKind::PlaneStress | ElasticityKind::Shell) {
             return Err(FemError::InvalidMaterial(
-                "NeoHookean does not support PlaneStress; use PlaneStrain or ThreeDimensional"
+                "NeoHookean does not support PlaneStress or Shell; use PlaneStrain or ThreeDimensional"
                     .into(),
             ));
         }

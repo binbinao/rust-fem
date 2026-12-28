@@ -33,6 +33,10 @@ pub enum ValidationCode {
     FractureNotApplicable,
     FracturePlaneStressUnsupported,
     FractureInitialCrackGroupInvalid,
+    ShellConfigInvalid,
+    ShellNotApplicable,
+    ShellMeshUnsupported,
+    ShellLoadUnsupported,
     MeshInvalidDimension,
     MeshNoDomainCells,
     MeshInvalidConnectivity,
@@ -73,6 +77,10 @@ impl ValidationCode {
             Self::FractureNotApplicable => "FRACTURE_NOT_APPLICABLE",
             Self::FracturePlaneStressUnsupported => "FRACTURE_PLANE_STRESS_UNSUPPORTED",
             Self::FractureInitialCrackGroupInvalid => "FRACTURE_INITIAL_CRACK_GROUP_INVALID",
+            Self::ShellConfigInvalid => "SHELL_CONFIG_INVALID",
+            Self::ShellNotApplicable => "SHELL_NOT_APPLICABLE",
+            Self::ShellMeshUnsupported => "SHELL_MESH_UNSUPPORTED",
+            Self::ShellLoadUnsupported => "SHELL_LOAD_UNSUPPORTED",
             Self::MeshInvalidDimension => "MESH_INVALID_DIMENSION",
             Self::MeshNoDomainCells => "MESH_NO_DOMAIN_CELLS",
             Self::MeshInvalidConnectivity => "MESH_INVALID_CONNECTIVITY",
@@ -234,12 +242,13 @@ fn validate_material(mesh_dim: usize, cfg: &CaseConfig, issues: &mut Vec<Validat
     }
 
     if mesh_dim == 2 || mesh_dim == 3 {
-        let kind_ok = (mesh_dim == 2
-            && matches!(
-                material.kind,
-                ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain
-            ))
-            || (mesh_dim == 3 && material.kind == ElasticityKind::ThreeDimensional);
+        let kind_ok = match material.kind {
+            // Shell mesh/material compatibility (2D surface mesh with Quad4
+            // domain cells) is validated by the shell-specific rules.
+            ElasticityKind::Shell => true,
+            ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain => mesh_dim == 2,
+            ElasticityKind::ThreeDimensional => mesh_dim == 3,
+        };
         if !kind_ok {
             issues.push(issue(
                 ValidationCode::MaterialKindIncompatible,
@@ -489,7 +498,12 @@ fn cell_target(cell: &Cell, domain_index: Option<usize>) -> ValidationTarget {
     }
 }
 
-fn validate_domain_cells(mesh: &Mesh, domain_cells: &[&Cell], issues: &mut Vec<ValidationIssue>) {
+fn validate_domain_cells(
+    mesh: &Mesh,
+    domain_cells: &[&Cell],
+    shell: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let dummy_kind = if mesh.dim == 2 {
         ElasticityKind::PlaneStress
     } else {
@@ -536,6 +550,24 @@ fn validate_domain_cells(mesh: &Mesh, domain_cells: &[&Cell], issues: &mut Vec<V
                 cell_target(cell, Some(domain_index)),
                 None,
             ));
+            continue;
+        }
+
+        if shell {
+            if cell.cell_type != CellType::Quad4 {
+                issues.push(issue(
+                    ValidationCode::ShellMeshUnsupported,
+                    format!(
+                        "shell domain cell {domain_index} (cell id {}, {:?}, nodes {:?}) is not supported; shell analyses require Quad4 domain cells",
+                        cell.id, cell.cell_type, cell.nodes
+                    ),
+                    cell_target(cell, Some(domain_index)),
+                    None,
+                ));
+            }
+            // Planarity and shell Jacobian checks are owned by the shell
+            // element kernel (which constructs local 3D frames), not the 2D
+            // continuum element evaluator used below.
             continue;
         }
 
@@ -748,7 +780,12 @@ fn resolve_dirichlet_group_nodes(
     None
 }
 
-fn validate_dirichlet(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
+fn validate_dirichlet(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    is_shell: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let mut assignments: BTreeMap<(usize, usize), f64> = BTreeMap::new();
 
     for (index, spec) in cfg.dirichlet.iter().enumerate() {
@@ -774,15 +811,23 @@ fn validate_dirichlet(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validation
                 None,
             ));
         }
+        let component_limit = if is_shell { 6 } else { mesh.dim };
         let mut valid_components = BTreeSet::new();
         for &component in &spec.components {
-            if component >= mesh.dim {
-                issues.push(issue(
-                    ValidationCode::DirichletComponentOutOfBounds,
+            if component >= component_limit {
+                let message = if is_shell {
+                    format!(
+                        "dirichlet[{index}] component {component} out of bounds for shell analysis; valid components are 0..5 (3 translations + 3 rotations)"
+                    )
+                } else {
                     format!(
                         "dirichlet[{index}] component {component} out of bounds for mesh.dim = {}",
                         mesh.dim
-                    ),
+                    )
+                };
+                issues.push(issue(
+                    ValidationCode::DirichletComponentOutOfBounds,
+                    message,
                     target.clone(),
                     None,
                 ));
@@ -946,7 +991,28 @@ fn validate_2d_out_of_plane(
     }
 }
 
-fn validate_surface_tractions(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
+fn validate_surface_tractions(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    is_shell: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    if is_shell {
+        for (index, spec) in cfg.surface_tractions.iter().enumerate() {
+            issues.push(issue(
+                ValidationCode::ShellLoadUnsupported,
+                format!(
+                    "surface_tractions[{index}] is not supported for shell analyses; use nodal_forces or shell.pressure"
+                ),
+                ValidationTarget::SurfaceTraction {
+                    index,
+                    group: spec.group.clone(),
+                },
+                None,
+            ));
+        }
+        return;
+    }
     for (index, spec) in cfg.surface_tractions.iter().enumerate() {
         let target = ValidationTarget::SurfaceTraction {
             index,
@@ -1057,7 +1123,12 @@ fn validate_surface_tractions(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Va
     }
 }
 
-fn validate_nodal_forces(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
+fn validate_nodal_forces(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    is_shell: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
     for (index, spec) in cfg.nodal_forces.iter().enumerate() {
         let target = ValidationTarget::NodalForce {
             index,
@@ -1083,18 +1154,25 @@ fn validate_nodal_forces(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validat
                 None,
             ));
         }
-        validate_2d_out_of_plane(
-            mesh.dim,
-            spec.force,
-            ValidationCode::NodalForceOutOfPlane,
-            target.clone(),
-            &format!("nodal_forces[{index}]"),
-            issues,
-        );
+        if !is_shell {
+            validate_2d_out_of_plane(
+                mesh.dim,
+                spec.force,
+                ValidationCode::NodalForceOutOfPlane,
+                target.clone(),
+                &format!("nodal_forces[{index}]"),
+                issues,
+            );
+        }
     }
 }
 
-fn validate_body_force(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
+fn validate_body_force(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    is_shell: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let body_force = cfg.body_force;
     if body_force.iter().any(|value| !value.is_finite()) {
         issues.push(issue(
@@ -1103,6 +1181,19 @@ fn validate_body_force(mesh: &Mesh, cfg: &CaseConfig, issues: &mut Vec<Validatio
             ValidationTarget::BodyForce,
             None,
         ));
+    }
+    if is_shell {
+        if body_force.iter().any(|&value| value != 0.0) {
+            issues.push(issue(
+                ValidationCode::ShellLoadUnsupported,
+                format!(
+                    "body_force is not supported for shell analyses, got {body_force:?}; use nodal_forces or shell.pressure"
+                ),
+                ValidationTarget::BodyForce,
+                None,
+            ));
+        }
+        return;
     }
     validate_2d_out_of_plane(
         mesh.dim,
@@ -1124,12 +1215,111 @@ pub fn validate_bc_loads(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> 
     if mesh.dim != 2 && mesh.dim != 3 {
         return Vec::new();
     }
+    let is_shell = cfg.material.kind == ElasticityKind::Shell;
     let mut issues = Vec::new();
-    validate_dirichlet(mesh, cfg, &mut issues);
-    validate_surface_tractions(mesh, cfg, &mut issues);
-    validate_nodal_forces(mesh, cfg, &mut issues);
-    validate_body_force(mesh, cfg, &mut issues);
+    validate_dirichlet(mesh, cfg, is_shell, &mut issues);
+    validate_surface_tractions(mesh, cfg, is_shell, &mut issues);
+    validate_nodal_forces(mesh, cfg, is_shell, &mut issues);
+    validate_body_force(mesh, cfg, is_shell, &mut issues);
     issues
+}
+
+fn validate_shell_config(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    dim_valid: bool,
+    domain_cells: &[&Cell],
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let shell_kind = cfg.material.kind == ElasticityKind::Shell;
+
+    if let Some(shell) = &cfg.shell {
+        if !shell_kind {
+            issues.push(issue(
+                ValidationCode::ShellNotApplicable,
+                "shell configuration block requires material.kind = \"Shell\"".to_string(),
+                ValidationTarget::ConfigField("shell".into()),
+                None,
+            ));
+        }
+        if !shell.thickness.is_finite() || shell.thickness <= 0.0 {
+            issues.push(issue(
+                ValidationCode::ShellConfigInvalid,
+                format!(
+                    "shell.thickness must be finite and positive, got {}",
+                    shell.thickness
+                ),
+                ValidationTarget::ConfigField("shell.thickness".into()),
+                None,
+            ));
+        }
+        if !shell.pressure.is_finite() {
+            issues.push(issue(
+                ValidationCode::ShellConfigInvalid,
+                format!("shell.pressure must be finite, got {}", shell.pressure),
+                ValidationTarget::ConfigField("shell.pressure".into()),
+                None,
+            ));
+        }
+    } else if shell_kind {
+        issues.push(issue(
+            ValidationCode::ShellConfigInvalid,
+            "material.kind = \"Shell\" requires a 'shell' configuration block with finite positive thickness"
+                .to_string(),
+            ValidationTarget::ConfigField("shell".into()),
+            None,
+        ));
+    }
+
+    if !shell_kind {
+        return;
+    }
+
+    if cfg.material.model != MaterialModel::LinearElastic {
+        issues.push(issue(
+            ValidationCode::ShellNotApplicable,
+            format!(
+                "material.model {:?} is not supported for material.kind = \"Shell\"; only LinearElastic is supported",
+                cfg.material.model
+            ),
+            ValidationTarget::ConfigField("material.model".into()),
+            None,
+        ));
+    }
+    if cfg.fracture.is_some() {
+        issues.push(issue(
+            ValidationCode::ShellNotApplicable,
+            "fracture configuration is not supported on shell analyses".to_string(),
+            ValidationTarget::ConfigField("fracture".into()),
+            None,
+        ));
+    }
+    if cfg.contact.is_some() {
+        issues.push(issue(
+            ValidationCode::ShellNotApplicable,
+            "contact configuration is not supported on shell analyses".to_string(),
+            ValidationTarget::ConfigField("contact".into()),
+            None,
+        ));
+    }
+    if dim_valid && mesh.dim != 2 {
+        issues.push(issue(
+            ValidationCode::ShellMeshUnsupported,
+            format!(
+                "shell analyses require a 2D surface mesh (mesh.dim = 2) with Quad4 domain cells and 3D reference coordinates, got mesh.dim = {}",
+                mesh.dim
+            ),
+            ValidationTarget::Mesh,
+            None,
+        ));
+    } else if mesh.dim == 2 && domain_cells.is_empty() {
+        issues.push(issue(
+            ValidationCode::ShellMeshUnsupported,
+            "shell mesh has no Quad4 domain cells".to_string(),
+            ValidationTarget::Mesh,
+            None,
+        ));
+    }
 }
 
 /// Validate static mesh/config invariants and return every issue found.
@@ -1160,8 +1350,10 @@ pub fn validate(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> {
     validate_material(mesh.dim, cfg, &mut issues);
     validate_nonlinear_config(cfg, &mut issues);
     validate_fracture(mesh, cfg, dim_valid, &mut issues);
+    validate_shell_config(mesh, cfg, dim_valid, &domain_cells, &mut issues);
     if dim_valid {
-        validate_domain_cells(mesh, &domain_cells, &mut issues);
+        let shell_domain = cfg.material.kind == ElasticityKind::Shell && mesh.dim == 2;
+        validate_domain_cells(mesh, &domain_cells, shell_domain, &mut issues);
         issues.extend(validate_bc_loads(mesh, cfg));
     }
     issues
