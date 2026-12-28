@@ -42,8 +42,26 @@ pub struct LoadStepSummary {
     pub max_displacement_norm: f64,
 }
 
+/// Contact diagnostics for one converged nonlinear load step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContactLoadStepSummary {
+    pub n_active_contacts: usize,
+    pub max_penetration: f64,
+}
+
+/// Optional contact summary attached to a nonlinear analysis result when the
+/// case configures contact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContactSummary {
+    pub n_contact_pairs: usize,
+    pub n_active_contacts: usize,
+    pub max_penetration: f64,
+    #[serde(default)]
+    pub load_steps: Vec<ContactLoadStepSummary>,
+}
+
 /// Result of a nonlinear static analysis.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NonlinearAnalysisResult {
     pub report: AnalysisReport,
     pub u_full: Vec<f64>,
@@ -53,6 +71,13 @@ pub struct NonlinearAnalysisResult {
     pub load_steps: Vec<LoadStepSummary>,
     pub n_newton_iterations: usize,
     pub n_cutbacks: usize,
+    /// Contact summary; omitted from serialized output for non-contact cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<ContactSummary>,
+    /// Nodal contact pressure scalar field (zero on non-contact/free nodes);
+    /// omitted from serialized output for non-contact cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodal_contact_pressure: Option<Vec<f64>>,
 }
 
 impl NonlinearAnalysisResult {
@@ -70,6 +95,7 @@ impl NonlinearAnalysisResult {
                 .map(|step| step.load_factor)
                 .unwrap_or(1.0),
             load_steps: self.load_steps.clone(),
+            contact: self.contact.clone(),
         }
     }
 }
@@ -84,6 +110,8 @@ pub struct NonlinearCliReport {
     pub n_cutbacks: usize,
     pub final_load_factor: f64,
     pub load_steps: Vec<LoadStepSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<ContactSummary>,
 }
 
 /// Pure nonlinear static analysis entry point.
@@ -998,6 +1026,8 @@ impl<'a> Workspace<'a> {
             load_steps,
             n_newton_iterations,
             n_cutbacks,
+            contact: None,
+            nodal_contact_pressure: None,
         })
     }
 

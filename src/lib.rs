@@ -5,6 +5,7 @@
 
 pub mod analysis;
 pub mod assembly;
+pub mod contact;
 pub mod dof;
 pub mod element;
 pub mod error;

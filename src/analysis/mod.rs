@@ -18,7 +18,8 @@ mod nonlinear;
 mod phase_field;
 mod shell;
 pub use nonlinear::{
-    LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
+    ContactLoadStepSummary, ContactSummary, LoadStepSummary, NonlinearAnalysisResult,
+    NonlinearCliReport, NonlinearStaticAnalysis,
 };
 pub use phase_field::{
     PhaseFieldAnalysisResult, PhaseFieldCliReport, PhaseFieldLoadStepSummary,
