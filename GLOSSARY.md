@@ -13,7 +13,7 @@ _Avoid_: 前端界面（未限定含义）、Web 前端、Nastran 前端
 _Avoid_: Gmsh 插件、Gmsh 外部工具
 
 **Analysis Case（工况）**：
-一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性、Phase 2 非线性或 Phase 3 相场断裂），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；Phase 3 另含可选顶层 `fracture` 配置块；一个项目目录对应一个 Analysis Case。
+一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性、Phase 2 非线性、Phase 3 相场断裂或 Phase 4B 线性壳分析），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；Phase 3 另含可选顶层 `fracture` 配置块；Phase 4B 壳分析另含 `material.kind = "Shell"` 与顶层 `shell` 厚度/压力配置块；一个项目目录对应一个 Analysis Case。
 _Avoid_: Project（作为独立领域对象）、Load Case、Subcase
 
 **Mesh（网格）**：
@@ -33,7 +33,7 @@ Gmsh 中按 `(dimension, tag)` 唯一的拓扑实体分组（可为命名或未�
 _Avoid_: Entity Group、Boundary Name
 
 **Material（材料）**：
-每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**；Phase 3 中 `LinearElastic` 材料可与顶层 `fracture` 配置块组合启用 **Phase-Field Fracture**。
+每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**；Phase 3 中 `LinearElastic` 材料可与顶层 `fracture` 配置块组合启用 **Phase-Field Fracture**；Phase 4B 增加 `Shell` 类型，仅允许与 `LinearElastic` 组合并需顶层 `shell` 配置块。
 _Avoid_: 材料集、区域材料
 
 **Nonlinear Static Analysis（非线性静力分析）**：
@@ -109,7 +109,7 @@ _Avoid_: Pre-Crack Nodes、Geometric Notch Selector
 _Avoid_: Constraint Set、BC Set
 
 **Loads（载荷）**：
-作用在模型上的外力集合，由 **Surface Traction**、**Nodal Force** 与 **Body Force** 组成。
+作用在模型上的外力集合，由 **Surface Traction**、**Nodal Force** 与 **Body Force** 组成；Phase 4B 壳分析仅支持 **Nodal Force** 与 **Shell Pressure**，非零 **Body Force** 与非空 **Surface Traction** 会被拒绝。
 _Avoid_: Force Set、Load Set
 
 **Surface Traction（面载荷）**：
@@ -125,11 +125,11 @@ _Avoid_: Point Load
 _Avoid_: Gravity（仅当其专指重力时）
 
 **Analysis Result（分析结果）**：
-一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力；Phase 3 **Phase-Field Fracture** 结果另含节点 **Damage Variable** 场 `nodal_damage`、各 **Load Step** 摘要以及总交错次数与 cutback 次数。
+一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力；Phase 3 **Phase-Field Fracture** 结果另含节点 **Damage Variable** 场 `nodal_damage`、各 **Load Step** 摘要以及总交错次数与 cutback 次数；Phase 4B 壳分析结果以每节点 6 自由度（`[u_x, u_y, u_z, θ_x, θ_y, θ_z]`）存储 `u_full` 与 `reaction_forces`，不包含 **Nodal von Mises** 或壳应力合力/内力场。
 _Avoid_: Output Set、Result File
 
 **Analysis Report（分析报告）**：
-求解后的汇总指标（节点/单元/自由度数量、相对残差、全局平衡相对误差、最大位移范数与反力和），用于收敛与平衡校验展示。
+求解后的汇总指标（节点/单元/自由度数量、相对残差、全局平衡相对误差、最大位移范数与反力和），用于收敛与平衡校验展示；Phase 4B 壳分析中 `n_total_dof = 6 * n_nodes`，最大位移范数仅取节点平动幅值。
 _Avoid_: Report（指代 VTU/JSON 文件时）
 
 **Nodal von Mises（节点 von Mises 应力）**：
@@ -153,8 +153,12 @@ _Avoid_: 发布流程、CI
 _Avoid_: Gmsh 依赖（指代库时）、Bundled Gmsh
 
 **Shell Element（壳单元）**：
-Phase 4 中的线性小变形 Reissner–Mindlin 平坦壳；第一版限定为 Quad4 MITC4、单层各向同性线弹性与每节点 3 平动 + 3 转动（6 DOF/node，含钻孔转动稳定化）；暂不包含 Tri3 壳、几何非线性、复合材料、壳-实体混合或壳接触。
+Phase 4B 已实现的线性小变形 Reissner–Mindlin 平坦壳；第一版限定为 Quad4 MITC4、单层各向同性线弹性与每节点 3 平动 + 3 转动（6 DOF/node，含钻孔转动稳定化）；暂不包含 Tri3 壳、几何非线性、复合材料、壳-实体混合或壳接触。
 _Avoid_: Plate Element（纯板单元）、Solid-Shell、Cable Element
+
+**Shell Static Analysis（壳静力分析）**：
+Phase 4B 中由 `material.kind = "Shell"` 与顶层 `shell` 配置块启用的线性小变形静力分析，以 6 DOF/node 的 Free-DOF 消元与稀疏 Cholesky 求解，输出 CLI 报告、VTU `Displacement`/`Rotation` 与 JSON `u_full`/`reaction_sum`/`n_free_dof`/`shell` 元数据；仅支持 CLI，GUI 安全拒绝，求解失败非零退出且不写部分输出。
+_Avoid_: 非线性壳分析、壳动力学、壳接触
 
 **Contact Pair（接触对）**：
 由两个边界 **Physical Group** 指定的主/从接触面组；Phase 4 第一版仅支持显式接触对，不支持自接触或自动全局多体配对。

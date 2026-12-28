@@ -2,7 +2,7 @@
 
 本目录包含可直接运行和验证的 `rust-fem` 示例。每个案例目录都提供：
 
-- `case.json`：求解配置（材料、边界条件、载荷、输出路径；Phase 2 非线性案例另含 `material.model` 与可选 `nonlinear` 求解控制块；Phase 3 相场断裂案例在 `LinearElastic` 材料上另含顶层 `fracture` 配置块与 `nonlinear` 载荷步/交错求解控制块）
+- `case.json`：求解配置（材料、边界条件、载荷、输出路径；Phase 2 非线性案例另含 `material.model` 与可选 `nonlinear` 求解控制块；Phase 3 相场断裂案例在 `LinearElastic` 材料上另含顶层 `fracture` 配置块与 `nonlinear` 载荷步/交错求解控制块；Phase 4B 壳分析案例含 `material.kind = "Shell"` 与顶层 `shell` 厚度/压力配置块）
 - `mesh.msh`：已提交的 Gmsh 2.2 ASCII 网格
 - `mesh.geo`：网格重新生成脚本
 - `README.md`：英文案例说明与预期结果
@@ -16,9 +16,12 @@
 | 3D Hex8 超弹性块 | 3D `ThreeDimensional` / `NeoHookean` / Hex8（大变形） | [README.md](block_hyperelastic_3d/README.md) · [操作说明.md](block_hyperelastic_3d/操作说明.md) |
 | 2D Q4 单边缺口拉伸（SENT，相场断裂） | 2D `PlaneStrain` / `LinearElastic` + `PhaseFieldAT2` / Quad4 | [README.md](sent_phase_field_2d/README.md) · [操作说明.md](sent_phase_field_2d/操作说明.md) |
 | 3D Hex8 缺口块（相场断裂） | 3D `ThreeDimensional` / `LinearElastic` + `PhaseFieldAT2` / Hex8 | [README.md](notched_block_phase_field_3d/README.md) · [操作说明.md](notched_block_phase_field_3d/操作说明.md) |
+| 3D 坐标 Q4 四边简支壳板（线性壳，MITC4） | 2D 曲面网格（3D 参考坐标）/ `Shell` / `LinearElastic` / Quad4 MITC4（6 DOF/node） | [README.md](shell_plate_quad4/README.md) · [操作说明.md](shell_plate_quad4/操作说明.md) |
 
 > 打开示例工程不需要本机安装 Gmsh；只有重新生成网格（`mesh.geo`）或导入/生成其他 Gmsh 4.x/二进制/CAD 网格时才需要外部 Gmsh CLI >= 4.0。
 >
 > Phase 2 的非线性示例（`cantilever_plastic_2d`、`block_hyperelastic_3d`）与 Phase 3 的相场断裂示例（`sent_phase_field_2d`、`notched_block_phase_field_3d`）请使用 CLI 运行：桌面 GUI 仅支持线性弹性分析，打开含 `J2Plasticity` / `NeoHookean` 或顶层 `fracture` 配置块的 `case.json` 时会给出诊断并保持当前工程不变（Phase 3 明确提示 Phase-Field Fracture 仅支持 `rust-fem` CLI）。
 >
 > Phase 3 示例的 `mesh.msh` 已包含初始裂纹 `Physical Group`（2D 为物理曲线 `crack`，3D 为内部物理曲面 `crack`），直接运行不需要本机 Gmsh。
+>
+> Phase 4B 的壳分析示例（`shell_plate_quad4`）同样仅支持 CLI：桌面 GUI 打开含 `material.kind = "Shell"` 或顶层 `shell` 配置块的 `case.json` 会在修改当前工程或写入文件之前给出诊断并安全拒绝（提示壳分析仅支持 `rust-fem` CLI）。壳分析 v1 仅支持线性小变形 Quad4 MITC4 平坦面片壳、6 DOF/node、单层各向同性常厚度、`nodal_forces` 与 `shell.pressure` 载荷；不支持 Tri3/翘曲壳、几何非线性、复合材料、壳-实体耦合、壳接触/相场断裂与壳应力合力输出。直接运行示例不需要本机 Gmsh。
