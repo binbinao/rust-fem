@@ -41,7 +41,7 @@ pub struct SurfaceTraction {
     pub traction: [f64; 3],
 }
 
-fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), FemError> {
+pub(crate) fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), FemError> {
     if vec.iter().any(|v| !v.is_finite()) {
         return Err(FemError::Config(format!(
             "{label} components must be finite"
@@ -93,8 +93,8 @@ pub(crate) fn boundary_face_quadrature(cell_type: CellType) -> Vec<(f64, f64, f6
     let sixth = 1.0 / 6.0;
     match cell_type {
         CellType::Tri3 => vec![
-            (2.0 * sixth, sixth, sixth),
-            (sixth, 2.0 * sixth, sixth),
+            (4.0 * sixth, sixth, sixth),
+            (sixth, 4.0 * sixth, sixth),
             (sixth, sixth, sixth),
         ],
         CellType::Quad4 => vec![
@@ -138,7 +138,7 @@ pub(crate) fn boundary_face_point(
     }
 }
 
-fn integrate_surface_traction(
+pub(crate) fn integrate_surface_traction(
     mesh: &Mesh,
     st: &SurfaceTraction,
     f_ext: &mut [f64],

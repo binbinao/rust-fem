@@ -1,0 +1,42 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "model": "NeoHookean",
+    "youngs_modulus": 10000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "ThreeDimensional"
+  },
+  "nonlinear": {
+    "initial_increment": 0.1,
+    "min_increment": 0.0001,
+    "max_increment": 0.25,
+    "max_iterations": 25,
+    "residual_tolerance": 1e-8,
+    "displacement_tolerance": 1e-8,
+    "max_steps": 1000
+  },
+  "dirichlet": [
+    {
+      "group": "left",
+      "components": [0]
+    },
+    {
+      "group": "origin",
+      "components": [1, 2]
+    },
+    {
+      "group": "y_axis",
+      "components": [2]
+    }
+  ],
+  "surface_tractions": [
+    {
+      "group": "right",
+      "traction": [2000000.0, 0.0, 0.0]
+    }
+  ],
+  "nodal_forces": [],
+  "body_force": [0.0, 0.0, 0.0],
+  "output_vtu": "block_hyperelastic_out.vtu",
+  "output_json": null
+}

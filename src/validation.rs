@@ -6,7 +6,7 @@ use crate::element::element_for_cell;
 use crate::error::FemError;
 use crate::io::config::CaseConfig;
 use crate::material::{
-    ElasticityKind, LinearElastic, is_valid_poisson_ratio, is_valid_youngs_modulus,
+    ElasticityKind, LinearElastic, MaterialModel, is_valid_poisson_ratio, is_valid_youngs_modulus,
     poisson_upper_bound,
 };
 use crate::mesh::{Cell, CellType, Mesh, PhysicalGroup};
@@ -22,6 +22,11 @@ pub enum ValidationCode {
     MaterialYoungsModulusInvalid,
     MaterialPoissonRatioInvalid,
     MaterialKindIncompatible,
+    MaterialYieldStressInvalid,
+    MaterialHardeningModulusInvalid,
+    MaterialModelKindUnsupported,
+    NonlinearConfigInvalid,
+    NonlinearConfigNotApplicable,
     MeshInvalidDimension,
     MeshNoDomainCells,
     MeshInvalidConnectivity,
@@ -53,6 +58,11 @@ impl ValidationCode {
             Self::MaterialYoungsModulusInvalid => "MATERIAL_YOUNGS_MODULUS_INVALID",
             Self::MaterialPoissonRatioInvalid => "MATERIAL_POISSON_RATIO_INVALID",
             Self::MaterialKindIncompatible => "MATERIAL_KIND_INCOMPATIBLE",
+            Self::MaterialYieldStressInvalid => "MATERIAL_YIELD_STRESS_INVALID",
+            Self::MaterialHardeningModulusInvalid => "MATERIAL_HARDENING_MODULUS_INVALID",
+            Self::MaterialModelKindUnsupported => "MATERIAL_MODEL_KIND_UNSUPPORTED",
+            Self::NonlinearConfigInvalid => "NONLINEAR_CONFIG_INVALID",
+            Self::NonlinearConfigNotApplicable => "NONLINEAR_CONFIG_NOT_APPLICABLE",
             Self::MeshInvalidDimension => "MESH_INVALID_DIMENSION",
             Self::MeshNoDomainCells => "MESH_NO_DOMAIN_CELLS",
             Self::MeshInvalidConnectivity => "MESH_INVALID_CONNECTIVITY",
@@ -179,6 +189,14 @@ fn issue(
 
 fn validate_material(mesh_dim: usize, cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
     let material = &cfg.material;
+    if material.model == MaterialModel::Unsupported {
+        issues.push(issue(
+            ValidationCode::MaterialModelKindUnsupported,
+            "material.model is not supported".to_string(),
+            ValidationTarget::ConfigField("material.model".into()),
+            None,
+        ));
+    }
     if !is_valid_youngs_modulus(material.youngs_modulus) {
         issues.push(issue(
             ValidationCode::MaterialYoungsModulusInvalid,
@@ -223,6 +241,73 @@ fn validate_material(mesh_dim: usize, cfg: &CaseConfig, issues: &mut Vec<Validat
                 None,
             ));
         }
+    }
+
+    if material.model.is_nonlinear() && material.kind == ElasticityKind::PlaneStress {
+        issues.push(issue(
+            ValidationCode::MaterialModelKindUnsupported,
+            format!(
+                "material.model {:?} does not support PlaneStress; use PlaneStrain or ThreeDimensional",
+                material.model
+            ),
+            ValidationTarget::ConfigField("material.kind".into()),
+            None,
+        ));
+    }
+
+    if material.model == MaterialModel::J2Plasticity {
+        match material.yield_stress {
+            Some(value) if value.is_finite() && value > 0.0 => {}
+            Some(value) => issues.push(issue(
+                ValidationCode::MaterialYieldStressInvalid,
+                format!("material.yield_stress must be finite and positive, got {value}"),
+                ValidationTarget::ConfigField("material.yield_stress".into()),
+                None,
+            )),
+            None => issues.push(issue(
+                ValidationCode::MaterialYieldStressInvalid,
+                "material.yield_stress is required for J2Plasticity".to_string(),
+                ValidationTarget::ConfigField("material.yield_stress".into()),
+                None,
+            )),
+        }
+        match material.hardening_modulus {
+            Some(value) if value.is_finite() && value >= 0.0 => {}
+            Some(value) => issues.push(issue(
+                ValidationCode::MaterialHardeningModulusInvalid,
+                format!("material.hardening_modulus must be finite and non-negative, got {value}"),
+                ValidationTarget::ConfigField("material.hardening_modulus".into()),
+                None,
+            )),
+            None => issues.push(issue(
+                ValidationCode::MaterialHardeningModulusInvalid,
+                "material.hardening_modulus is required for J2Plasticity".to_string(),
+                ValidationTarget::ConfigField("material.hardening_modulus".into()),
+                None,
+            )),
+        }
+    }
+}
+
+fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>) {
+    let Some(nl) = cfg.nonlinear else {
+        return;
+    };
+    if cfg.material.model.is_linear_elastic() {
+        issues.push(issue(
+            ValidationCode::NonlinearConfigNotApplicable,
+            "nonlinear configuration block is not applicable to LinearElastic material".to_string(),
+            ValidationTarget::ConfigField("nonlinear".into()),
+            None,
+        ));
+    }
+    for violation in nl.invariant_violations() {
+        issues.push(issue(
+            ValidationCode::NonlinearConfigInvalid,
+            violation.message,
+            ValidationTarget::ConfigField(format!("nonlinear.{}", violation.field)),
+            None,
+        ));
     }
 }
 
@@ -904,6 +989,7 @@ pub fn validate(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> {
     }
 
     validate_material(mesh.dim, cfg, &mut issues);
+    validate_nonlinear_config(cfg, &mut issues);
     if dim_valid {
         validate_domain_cells(mesh, &domain_cells, &mut issues);
         issues.extend(validate_bc_loads(mesh, cfg));

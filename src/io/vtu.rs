@@ -27,6 +27,32 @@ pub fn write_vtu(
     u_full: &[f64],
     nodal_von_mises: Option<&[f64]>,
 ) -> Result<(), FemError> {
+    write_vtu_with_fields(path, mesh, u_full, nodal_von_mises, None)
+}
+
+fn push_scalar_array(out: &mut String, name: &str, values: &[f64]) {
+    out.push_str(&format!(
+        "        <DataArray type=\"Float64\" Name=\"{name}\" NumberOfComponents=\"1\" format=\"ascii\">\n"
+    ));
+    for (i, &v) in values.iter().enumerate() {
+        if i % 6 == 5 || i + 1 == values.len() {
+            out.push_str(&format!("{v:.15e}\n"));
+        } else {
+            out.push_str(&format!("{v:.15e} "));
+        }
+    }
+    out.push_str("        </DataArray>\n");
+}
+
+/// Write an ASCII VTU file with optional nodal von Mises and optional
+/// equivalent plastic strain point fields.
+pub fn write_vtu_with_fields(
+    path: &Path,
+    mesh: &Mesh,
+    u_full: &[f64],
+    nodal_von_mises: Option<&[f64]>,
+    nodal_equivalent_plastic_strain: Option<&[f64]>,
+) -> Result<(), FemError> {
     let n_nodes = mesh.nodes.len();
     let dim = mesh.dim;
     if u_full.len() != n_nodes * dim {
@@ -42,6 +68,14 @@ pub fn write_vtu(
         return Err(FemError::Config(format!(
             "nodal_von_mises length {} does not match n_nodes = {n_nodes}",
             vm.len()
+        )));
+    }
+    if let Some(peeq) = nodal_equivalent_plastic_strain
+        && peeq.len() != n_nodes
+    {
+        return Err(FemError::Config(format!(
+            "nodal_equivalent_plastic_strain length {} does not match n_nodes = {n_nodes}",
+            peeq.len()
         )));
     }
 
@@ -60,6 +94,10 @@ pub fn write_vtu(
     // PointData
     if nodal_von_mises.is_some() {
         out.push_str("      <PointData Scalars=\"NodalVonMises\" Vectors=\"Displacement\">\n");
+    } else if nodal_equivalent_plastic_strain.is_some() {
+        out.push_str(
+            "      <PointData Scalars=\"EquivalentPlasticStrain\" Vectors=\"Displacement\">\n",
+        );
     } else {
         out.push_str("      <PointData Vectors=\"Displacement\">\n");
     }
@@ -80,15 +118,10 @@ pub fn write_vtu(
     }
     out.push_str("        </DataArray>\n");
     if let Some(vm) = nodal_von_mises {
-        out.push_str("        <DataArray type=\"Float64\" Name=\"NodalVonMises\" NumberOfComponents=\"1\" format=\"ascii\">\n");
-        for (i, &v) in vm.iter().enumerate() {
-            if i % 6 == 5 || i + 1 == vm.len() {
-                out.push_str(&format!("{v:.15e}\n"));
-            } else {
-                out.push_str(&format!("{v:.15e} "));
-            }
-        }
-        out.push_str("        </DataArray>\n");
+        push_scalar_array(&mut out, "NodalVonMises", vm);
+    }
+    if let Some(peeq) = nodal_equivalent_plastic_strain {
+        push_scalar_array(&mut out, "EquivalentPlasticStrain", peeq);
     }
     out.push_str("      </PointData>\n");
 

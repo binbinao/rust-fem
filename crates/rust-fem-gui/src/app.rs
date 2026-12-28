@@ -11,7 +11,7 @@ use std::sync::Arc;
 use rust_fem::analysis::{AnalysisResult, LinearStaticAnalysis};
 use rust_fem::error::FemError;
 use rust_fem::io::{CaseConfig, MaterialSpec};
-use rust_fem::material::{ElasticityKind, LinearElastic};
+use rust_fem::material::{ElasticityKind, LinearElastic, MaterialModel};
 use rust_fem::mesh::Mesh;
 use rust_fem::validation::{ValidationDetail, ValidationIssue, ValidationTarget, validate};
 
@@ -221,9 +221,12 @@ impl MaterialEditor {
         let youngs_modulus = self.youngs_modulus_text.trim().parse::<f64>().ok()?;
         let poisson_ratio = self.poisson_ratio_text.trim().parse::<f64>().ok()?;
         Some(MaterialSpec {
+            model: MaterialModel::LinearElastic,
             youngs_modulus,
             poisson_ratio,
             kind: self.kind,
+            yield_stress: None,
+            hardening_modulus: None,
         })
     }
 }
@@ -1691,9 +1694,12 @@ impl AppState {
             config: CaseConfig {
                 mesh_path: PathBuf::new(),
                 material: MaterialSpec {
+                    model: MaterialModel::LinearElastic,
                     youngs_modulus: 0.0,
                     poisson_ratio: 0.0,
                     kind: ElasticityKind::PlaneStress,
+                    yield_stress: None,
+                    hardening_modulus: None,
                 },
                 dirichlet: Vec::new(),
                 surface_tractions: Vec::new(),
@@ -1701,6 +1707,7 @@ impl AppState {
                 body_force: [0.0; 3],
                 output_vtu: None,
                 output_json: None,
+                nonlinear: None,
             },
             mesh: None,
             metrics: None,
@@ -1722,6 +1729,10 @@ impl AppState {
         }
         let case_path = case_path.into();
         if self.is_dirty() {
+            if let Err(error) = project_io::reject_unsupported_material(&case_path) {
+                self.push_error(error);
+                return;
+            }
             self.dirty_prompt = Some(PendingAction::Open { path: case_path });
         } else {
             self.open_case_at(case_path);
@@ -1732,6 +1743,13 @@ impl AppState {
     /// and the current project stays intact until that job succeeds.
     pub fn open_case_at(&mut self, case_path: impl Into<PathBuf>) {
         let case_path = case_path.into();
+        let config = match project_io::load_config(&case_path) {
+            Ok(config) => config,
+            Err(error) => {
+                self.push_error(error);
+                return;
+            }
+        };
         self.dirty_prompt = None;
         if let Some(pending) = self.pending_mesh_job.take() {
             self.jobs.cancel(pending.job_id);
@@ -1741,13 +1759,6 @@ impl AppState {
         self.open_mesh_stage = None;
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
-        let config = match project_io::load_config(&case_path) {
-            Ok(config) => config,
-            Err(error) => {
-                self.push_error(error);
-                return;
-            }
-        };
         let input = config.mesh_path.clone();
         let gmsh_config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {
