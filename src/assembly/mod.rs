@@ -8,7 +8,7 @@ use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
 use crate::mesh::{Mesh, MeshTopology};
 use crate::parallel::{Parallelism, process_ordered};
-use crate::solver::SpdSolver;
+use crate::solver::{SpdSolver, symmetric_frobenius_norm};
 use crate::sparse::{LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace};
 use crate::workspace::FemWorkspace;
 
@@ -354,6 +354,52 @@ pub(crate) fn assemble_and_solve_with_topology(
 pub(crate) fn solve_assembled_system(
     assembled: AssembledLinearSystem,
 ) -> Result<SystemResult, FemError> {
+    solve_assembled_system_with(assembled, false).map(|(result, _)| result)
+}
+
+/// Solve the assembled shell free-DOF system with the normwise backward-error
+/// check `||r|| / (||K_ff||_F ||u_f|| + ||b_f||)`. The primal Mindlin shell
+/// stiffness has a shear/bending penalty ratio of order `(L/t)^2`, so thin
+/// shells are backward stable to machine precision while their unscaled
+/// RHS-relative residual can exceed `1e-10`.
+///
+/// Returns the system result together with the stiffness-scaled force norm
+/// `||K_ff||_F ||u_f|| + ||b_f||` used by the shell solver to distinguish
+/// floating-point cancellation in the global force balance from a physical
+/// equilibrium failure.
+pub(crate) fn solve_assembled_system_shell(
+    assembled: AssembledLinearSystem,
+) -> Result<(SystemResult, f64), FemError> {
+    solve_assembled_system_with(assembled, true)
+}
+
+/// Compensated double-double dot product of one element stiffness row with
+/// the corresponding global displacement components.
+fn accurate_row_dot(ke: &DMatrix<f64>, u_full: &[f64], global_idx: &[usize], row: usize) -> f64 {
+    let mut hi = 0.0_f64;
+    let mut lo = 0.0_f64;
+    for (j, &dof) in global_idx.iter().enumerate() {
+        let a = ke[(row, j)];
+        let b = u_full[dof];
+        let prod = a * b;
+        let prod_err = a.mul_add(b, -prod);
+        let sum = hi + prod;
+        let bb = sum - hi;
+        let sum_err = (hi - (sum - bb)) + (prod - bb);
+        hi = sum;
+        lo += sum_err + prod_err;
+        let renorm = hi + lo;
+        let bb2 = renorm - hi;
+        lo = (hi - (renorm - bb2)) + (lo - bb2);
+        hi = renorm;
+    }
+    hi + lo
+}
+
+fn solve_assembled_system_with(
+    assembled: AssembledLinearSystem,
+    shell_backward_error: bool,
+) -> Result<(SystemResult, f64), FemError> {
     let AssembledLinearSystem {
         dof_map,
         matrix,
@@ -364,7 +410,12 @@ pub(crate) fn solve_assembled_system(
 
     let n_total = dof_map.n_total;
     let mut solver = SpdSolver::new();
-    let u_free = solver.solve(&matrix, &b_free).map_err(|err| match err {
+    let solved = if shell_backward_error {
+        solver.solve_backward_error(&matrix, &b_free)
+    } else {
+        solver.solve(&matrix, &b_free)
+    };
+    let u_free = solved.map_err(|err| match err {
         FemError::SolverFailed(msg)
             if msg.contains("Cholesky") || msg.contains("non-SPD") || msg.contains("singular") =>
         {
@@ -385,6 +436,9 @@ pub(crate) fn solve_assembled_system(
     }
 
     // Full uneliminated K * u_full via element-level matrix-vector products.
+    // For thin shells the element stiffness mixes large shear/membrane terms
+    // that cancel in the reaction sum, so use compensated double-double dot
+    // products there to keep the global equilibrium check meaningful.
     let mut ku_global = vec![0.0_f64; n_total];
     process_ordered(
         &elem_cache,
@@ -393,11 +447,15 @@ pub(crate) fn solve_assembled_system(
             let n_edof = global_idx.len();
             let mut local = vec![0.0_f64; n_edof];
             for i in 0..n_edof {
-                let mut sum = 0.0;
-                for j in 0..n_edof {
-                    sum += ke[(i, j)] * u_full[global_idx[j]];
-                }
-                local[i] = sum;
+                local[i] = if shell_backward_error {
+                    accurate_row_dot(ke, &u_full, global_idx, i)
+                } else {
+                    let mut sum = 0.0;
+                    for j in 0..n_edof {
+                        sum += ke[(i, j)] * u_full[global_idx[j]];
+                    }
+                    sum
+                };
             }
             Ok(local)
         },
@@ -428,19 +486,36 @@ pub(crate) fn solve_assembled_system(
             ku_free_norm_sq += ku_global[dof] * ku_global[dof];
         }
     }
-    let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
-    let relative_residual = if r_norm_sq == 0.0 {
-        0.0
+    let internal_force_scale = if shell_backward_error {
+        let x_norm = u_free.iter().map(|v| v * v).sum::<f64>().sqrt();
+        symmetric_frobenius_norm(&matrix) * x_norm + b_norm_sq.sqrt()
     } else {
-        r_norm_sq.sqrt() / scale
+        0.0
+    };
+    let relative_residual = if shell_backward_error {
+        if r_norm_sq == 0.0 {
+            0.0
+        } else {
+            r_norm_sq.sqrt() / internal_force_scale.max(1e-30)
+        }
+    } else {
+        let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
+        if r_norm_sq == 0.0 {
+            0.0
+        } else {
+            r_norm_sq.sqrt() / scale
+        }
     };
 
-    Ok(SystemResult {
-        u_full,
-        reaction_forces,
-        relative_residual,
-        n_free: dof_map.n_free,
-    })
+    Ok((
+        SystemResult {
+            u_full,
+            reaction_forces,
+            relative_residual,
+            n_free: dof_map.n_free,
+        },
+        internal_force_scale,
+    ))
 }
 
 #[cfg(test)]
