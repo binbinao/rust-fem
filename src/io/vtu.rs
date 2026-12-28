@@ -53,6 +53,43 @@ pub fn write_vtu_with_fields(
     nodal_von_mises: Option<&[f64]>,
     nodal_equivalent_plastic_strain: Option<&[f64]>,
 ) -> Result<(), FemError> {
+    write_vtu_impl(
+        path,
+        mesh,
+        u_full,
+        nodal_von_mises,
+        nodal_equivalent_plastic_strain,
+        None,
+    )
+}
+
+/// Write an ASCII VTU file carrying phase-field damage point data alongside
+/// optional nodal von Mises values.
+pub fn write_vtu_with_damage(
+    path: &Path,
+    mesh: &Mesh,
+    u_full: &[f64],
+    nodal_von_mises: Option<&[f64]>,
+    nodal_damage: &[f64],
+) -> Result<(), FemError> {
+    write_vtu_impl(
+        path,
+        mesh,
+        u_full,
+        nodal_von_mises,
+        None,
+        Some(nodal_damage),
+    )
+}
+
+fn write_vtu_impl(
+    path: &Path,
+    mesh: &Mesh,
+    u_full: &[f64],
+    nodal_von_mises: Option<&[f64]>,
+    nodal_equivalent_plastic_strain: Option<&[f64]>,
+    nodal_damage: Option<&[f64]>,
+) -> Result<(), FemError> {
     let n_nodes = mesh.nodes.len();
     let dim = mesh.dim;
     if u_full.len() != n_nodes * dim {
@@ -78,6 +115,14 @@ pub fn write_vtu_with_fields(
             peeq.len()
         )));
     }
+    if let Some(damage) = nodal_damage
+        && damage.len() != n_nodes
+    {
+        return Err(FemError::Config(format!(
+            "nodal_damage length {} does not match n_nodes = {n_nodes}",
+            damage.len()
+        )));
+    }
 
     let domain_cells = mesh.domain_cells();
     let mut out = String::new();
@@ -98,6 +143,8 @@ pub fn write_vtu_with_fields(
         out.push_str(
             "      <PointData Scalars=\"EquivalentPlasticStrain\" Vectors=\"Displacement\">\n",
         );
+    } else if nodal_damage.is_some() {
+        out.push_str("      <PointData Scalars=\"Damage\" Vectors=\"Displacement\">\n");
     } else {
         out.push_str("      <PointData Vectors=\"Displacement\">\n");
     }
@@ -122,6 +169,9 @@ pub fn write_vtu_with_fields(
     }
     if let Some(peeq) = nodal_equivalent_plastic_strain {
         push_scalar_array(&mut out, "EquivalentPlasticStrain", peeq);
+    }
+    if let Some(damage) = nodal_damage {
+        push_scalar_array(&mut out, "Damage", damage);
     }
     out.push_str("      </PointData>\n");
 

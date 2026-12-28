@@ -2,10 +2,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::analysis::{AnalysisResult, NonlinearAnalysisResult};
+use crate::analysis::{AnalysisResult, NonlinearAnalysisResult, PhaseFieldAnalysisResult};
 use crate::error::FemError;
 use crate::io::fs::write_text_file;
-use crate::io::vtu::{write_vtu, write_vtu_with_fields};
+use crate::io::vtu::{write_vtu, write_vtu_with_damage, write_vtu_with_fields};
 use crate::mesh::Mesh;
 
 /// Write an ASCII VTU file from an [`AnalysisResult`], reusing its computed
@@ -30,6 +30,40 @@ pub fn write_nonlinear_vtu_result(
     )
 }
 
+/// Write an ASCII VTU file from a [`PhaseFieldAnalysisResult`], including the
+/// final-step `Displacement`, `NodalVonMises` and `Damage` point fields.
+pub fn write_phase_field_vtu_result(
+    path: &Path,
+    mesh: &Mesh,
+    result: &PhaseFieldAnalysisResult,
+) -> Result<(), FemError> {
+    write_vtu_with_damage(
+        path,
+        mesh,
+        &result.u_full,
+        Some(&result.nodal_von_mises),
+        &result.nodal_damage,
+    )
+}
+
+/// Write the CLI-compatible nodal JSON export from a [`PhaseFieldAnalysisResult`].
+///
+/// Payload shape: `{ "u_full": [...], "reaction_sum": [...],
+/// "n_free_dof": ..., "nodal_damage": [...] }`.
+pub fn write_phase_field_json_result(
+    path: &Path,
+    result: &PhaseFieldAnalysisResult,
+) -> Result<(), FemError> {
+    write_json_export(
+        path,
+        &result.u_full,
+        result.report.reaction_sum,
+        result.report.n_free_dof,
+        None,
+        Some(&result.nodal_damage),
+    )
+}
+
 /// Write the CLI-compatible nodal displacement JSON export from an [`AnalysisResult`].
 ///
 /// Payload shape (preserved from the pre-`AnalysisResult` CLI contract):
@@ -40,6 +74,7 @@ pub fn write_json_result(path: &Path, result: &AnalysisResult) -> Result<(), Fem
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
+        None,
         None,
     )
 }
@@ -58,6 +93,7 @@ pub fn write_nonlinear_json_result(
         result.report.reaction_sum,
         result.report.n_free_dof,
         result.nodal_equivalent_plastic_strain.as_deref(),
+        None,
     )
 }
 
@@ -67,6 +103,7 @@ fn write_json_export(
     reaction_sum: [f64; 3],
     n_free_dof: usize,
     nodal_equivalent_plastic_strain: Option<&[f64]>,
+    nodal_damage: Option<&[f64]>,
 ) -> Result<(), FemError> {
     #[derive(Serialize)]
     struct JsonResultExport<'a> {
@@ -75,6 +112,8 @@ fn write_json_export(
         n_free_dof: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         nodal_equivalent_plastic_strain: Option<&'a [f64]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        nodal_damage: Option<&'a [f64]>,
     }
 
     let payload = JsonResultExport {
@@ -82,6 +121,7 @@ fn write_json_export(
         reaction_sum,
         n_free_dof,
         nodal_equivalent_plastic_strain,
+        nodal_damage,
     };
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;

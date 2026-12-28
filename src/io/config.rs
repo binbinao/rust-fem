@@ -33,6 +33,12 @@ fn default_displacement_tolerance() -> f64 {
 fn default_max_steps() -> i64 {
     1000
 }
+fn default_residual_stiffness() -> f64 {
+    1.0e-8
+}
+fn default_damage_tolerance() -> f64 {
+    1.0e-6
+}
 
 /// Optional `nonlinear` solver configuration block in `case.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -156,6 +162,55 @@ impl NonlinearConfig {
     }
 }
 
+/// Phase-field fracture model discriminator in `case.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum FractureModel {
+    PhaseFieldAT2,
+    /// Catch-all for missing or unknown `fracture.model` strings so validation
+    /// can report a stable error code instead of failing during JSON parsing.
+    #[default]
+    Unsupported,
+}
+
+impl<'de> Deserialize<'de> for FractureModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "PhaseFieldAT2" => Self::PhaseFieldAT2,
+            _ => Self::Unsupported,
+        })
+    }
+}
+
+impl FractureModel {
+    pub fn is_supported(&self) -> bool {
+        matches!(self, Self::PhaseFieldAT2)
+    }
+}
+
+/// Optional `fracture` configuration block in `case.json` enabling
+/// phase-field fracture for a `LinearElastic` material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FractureConfig {
+    #[serde(default)]
+    pub model: FractureModel,
+    /// Required; omitted fields deserialize as 0 so validation reports
+    /// `FRACTURE_CONFIG_INVALID` instead of failing JSON parsing.
+    #[serde(default)]
+    pub critical_energy_release_rate: f64,
+    /// Required; omitted fields deserialize as 0 so validation reports
+    /// `FRACTURE_CONFIG_INVALID` instead of failing JSON parsing.
+    #[serde(default)]
+    pub length_scale: f64,
+    #[serde(default = "default_residual_stiffness")]
+    pub residual_stiffness: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_crack_group: Option<String>,
+    #[serde(default = "default_damage_tolerance")]
+    pub damage_tolerance: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSpec {
     #[serde(default, skip_serializing_if = "MaterialModel::is_linear_elastic")]
@@ -210,6 +265,8 @@ pub struct CaseConfig {
     pub output_json: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonlinear: Option<NonlinearConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fracture: Option<FractureConfig>,
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {

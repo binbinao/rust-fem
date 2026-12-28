@@ -11,8 +11,13 @@ use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
 
 mod nonlinear;
+mod phase_field;
 pub use nonlinear::{
     LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
+};
+pub use phase_field::{
+    PhaseFieldAnalysisResult, PhaseFieldCliReport, PhaseFieldLoadStepSummary,
+    PhaseFieldStaticAnalysis,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -782,6 +787,7 @@ $EndElements
             output_vtu: None,
             output_json: None,
             nonlinear: None,
+            fracture: None,
         };
         let (res, report) = LinearStaticAnalysis::run(&mesh, &cfg).unwrap();
         assert!(

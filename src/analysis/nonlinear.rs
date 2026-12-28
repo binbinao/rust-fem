@@ -1276,6 +1276,7 @@ mod tests {
             output_vtu: None,
             output_json: None,
             nonlinear: None,
+            fracture: None,
         };
         Workspace::new(mesh, &cfg).expect("workspace construction")
     }

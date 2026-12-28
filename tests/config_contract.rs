@@ -3,7 +3,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use approx::{assert_abs_diff_eq, assert_relative_eq};
-use rust_fem::io::{CaseConfig, MaterialSpec, NonlinearConfig};
+use rust_fem::io::{CaseConfig, FractureConfig, FractureModel, MaterialSpec, NonlinearConfig};
 
 fn assert_optional_f64_approx(actual: Option<f64>, expected: Option<f64>) {
     match (actual, expected) {
@@ -80,10 +80,51 @@ fn assert_material_spec_approx(actual: &MaterialSpec, expected: &MaterialSpec) {
     assert_optional_f64_approx(actual.hardening_modulus, expected.hardening_modulus);
 }
 
+fn assert_fracture_config_approx(actual: &FractureConfig, expected: &FractureConfig) {
+    assert_eq!(actual.model, expected.model);
+    assert_relative_eq!(
+        actual.critical_energy_release_rate,
+        expected.critical_energy_release_rate,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        actual.length_scale,
+        expected.length_scale,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        actual.residual_stiffness,
+        expected.residual_stiffness,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+    assert_eq!(actual.initial_crack_group, expected.initial_crack_group);
+    assert_relative_eq!(
+        actual.damage_tolerance,
+        expected.damage_tolerance,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+}
+
+fn assert_fracture_config_optional_approx(
+    actual: Option<&FractureConfig>,
+    expected: Option<&FractureConfig>,
+) {
+    match (actual, expected) {
+        (Some(got), Some(want)) => assert_fracture_config_approx(got, want),
+        (None, None) => {}
+        other => panic!("fracture config mismatch: {other:?}"),
+    }
+}
+
 fn assert_case_config_approx(actual: &CaseConfig, expected: &CaseConfig) {
     assert_eq!(actual.mesh_path, expected.mesh_path);
     assert_material_spec_approx(&actual.material, &expected.material);
     assert_nonlinear_config_optional_approx(actual.nonlinear, expected.nonlinear);
+    assert_fracture_config_optional_approx(actual.fracture.as_ref(), expected.fracture.as_ref());
     assert_eq!(actual.dirichlet.len(), expected.dirichlet.len());
     for (got, want) in actual.dirichlet.iter().zip(&expected.dirichlet) {
         assert_eq!(got.group, want.group);
@@ -235,6 +276,7 @@ fn linear_material_serialization_keeps_legacy_field_shape() {
     assert!(cfg.material.yield_stress.is_none());
     assert!(cfg.material.hardening_modulus.is_none());
     assert!(cfg.nonlinear.is_none());
+    assert!(cfg.fracture.is_none());
 
     let serialized = serde_json::to_string(&cfg).unwrap();
     let value: serde_json::Value = serde_json::from_str(&serialized).unwrap();
@@ -244,6 +286,7 @@ fn linear_material_serialization_keeps_legacy_field_shape() {
     assert!(material.contains_key("poisson_ratio"));
     assert!(material.contains_key("kind"));
     assert!(value.get("nonlinear").is_none());
+    assert!(value.get("fracture").is_none());
 
     // Explicit LinearElastic is equivalent to omitting `model` and the model is omitted on save.
     let explicit_path = write_case(
@@ -521,5 +564,181 @@ fn case_config_resolves_material_models_from_model_field() {
     assert!(unknown.resolved_material().is_err());
     assert!(unknown.material().is_err());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fracture_config_round_trips_with_defaults_and_overrides() {
+    let dir = common::temp_dir("config-contract-fracture");
+    let minimal_path = write_case(
+        &dir,
+        "minimal.json",
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStrain" },
+            "fracture": {
+                "model": "PhaseFieldAT2",
+                "critical_energy_release_rate": 2.7,
+                "length_scale": 0.015
+            }
+        }"#,
+    );
+    let minimal = CaseConfig::from_file(&minimal_path).unwrap();
+    let fracture = minimal.fracture.as_ref().expect("fracture config");
+    assert_eq!(fracture.model, FractureModel::PhaseFieldAT2);
+    assert_relative_eq!(
+        fracture.critical_energy_release_rate,
+        2.7,
+        max_relative = 1e-12,
+        epsilon = 1e-15
+    );
+    assert_relative_eq!(
+        fracture.length_scale,
+        0.015,
+        max_relative = 1e-12,
+        epsilon = 1e-15
+    );
+    assert_relative_eq!(fracture.residual_stiffness, 1.0e-8, epsilon = 1e-20);
+    assert_eq!(fracture.initial_crack_group, None);
+    assert_relative_eq!(fracture.damage_tolerance, 1.0e-6, epsilon = 1e-20);
+
+    let minimal_value: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&minimal).unwrap()).unwrap();
+    assert_eq!(minimal_value["fracture"]["model"], "PhaseFieldAT2");
+    assert!(
+        minimal_value["fracture"]
+            .get("initial_crack_group")
+            .is_none()
+    );
+    let minimal_reparsed: CaseConfig =
+        serde_json::from_str(&serde_json::to_string(&minimal).unwrap()).unwrap();
+    assert_case_config_approx(&minimal_reparsed, &minimal);
+
+    let full_path = write_case(
+        &dir,
+        "full.json",
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStrain" },
+            "fracture": {
+                "model": "PhaseFieldAT2",
+                "critical_energy_release_rate": 2.7,
+                "length_scale": 0.015,
+                "residual_stiffness": 1.0e-5,
+                "initial_crack_group": "crack",
+                "damage_tolerance": 1.0e-4
+            },
+            "nonlinear": { "max_iterations": 100 }
+        }"#,
+    );
+    let full = CaseConfig::from_file(&full_path).unwrap();
+    let full_fracture = full.fracture.as_ref().expect("fracture config");
+    assert_eq!(full_fracture.model, FractureModel::PhaseFieldAT2);
+    assert_relative_eq!(full_fracture.residual_stiffness, 1.0e-5, epsilon = 1e-20);
+    assert_eq!(full_fracture.initial_crack_group.as_deref(), Some("crack"));
+    assert_relative_eq!(full_fracture.damage_tolerance, 1.0e-4, epsilon = 1e-20);
+    assert_eq!(full.nonlinear.unwrap().max_iterations, 100);
+
+    let full_value: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    assert_eq!(full_value["fracture"]["initial_crack_group"], "crack");
+    assert_relative_eq!(
+        full_value["fracture"]["residual_stiffness"]
+            .as_f64()
+            .unwrap(),
+        1.0e-5,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+    assert_relative_eq!(
+        full_value["fracture"]["damage_tolerance"].as_f64().unwrap(),
+        1.0e-4,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+    let full_reparsed: CaseConfig =
+        serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    assert_case_config_approx(&full_reparsed, &full);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fracture_unknown_or_missing_model_parses_for_validation() {
+    let dir = common::temp_dir("config-contract-fracture-model");
+    let unknown_path = write_case(
+        &dir,
+        "unknown.json",
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStrain" },
+            "fracture": {
+                "model": "AT1",
+                "critical_energy_release_rate": 2.7,
+                "length_scale": 0.015
+            }
+        }"#,
+    );
+    let unknown = CaseConfig::from_file(&unknown_path).unwrap();
+    assert_eq!(unknown.fracture.unwrap().model, FractureModel::Unsupported);
+
+    let missing_model_path = write_case(
+        &dir,
+        "missing_model.json",
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStrain" },
+            "fracture": {
+                "critical_energy_release_rate": 2.7,
+                "length_scale": 0.015
+            }
+        }"#,
+    );
+    let missing_model = CaseConfig::from_file(&missing_model_path).unwrap();
+    assert_eq!(
+        missing_model.fracture.unwrap().model,
+        FractureModel::Unsupported
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fracture_config_defaults_when_subfields_are_omitted() {
+    let dir = common::temp_dir("config-contract-fracture-defaults");
+    let path = write_case(
+        &dir,
+        "case.json",
+        r#"{
+            "mesh_path": "mesh.msh",
+            "material": { "youngs_modulus": 2.0e11, "poisson_ratio": 0.3, "kind": "PlaneStrain" },
+            "fracture": {
+                "model": "PhaseFieldAT2",
+                "critical_energy_release_rate": 2.7,
+                "length_scale": 0.015
+            }
+        }"#,
+    );
+    let cfg = CaseConfig::from_file(&path).unwrap();
+    let expected = FractureConfig {
+        model: FractureModel::PhaseFieldAT2,
+        critical_energy_release_rate: 2.7,
+        length_scale: 0.015,
+        residual_stiffness: 1.0e-8,
+        initial_crack_group: None,
+        damage_tolerance: 1.0e-6,
+    };
+    let actual = cfg.fracture.expect("fracture config");
+    assert_eq!(actual.model, expected.model);
+    assert_relative_eq!(
+        actual.residual_stiffness,
+        expected.residual_stiffness,
+        epsilon = 1e-20
+    );
+    assert_relative_eq!(
+        actual.damage_tolerance,
+        expected.damage_tolerance,
+        epsilon = 1e-20
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
