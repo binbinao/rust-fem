@@ -35,7 +35,7 @@ impl FiniteElement for Tri3 {
 
         // 3-point rule on natural triangle with weights summing to natural area 0.5.
         let sixth = 1.0 / 6.0;
-        let points = [(2.0 * sixth, sixth), (sixth, 2.0 * sixth), (sixth, sixth)];
+        let points = [(4.0 * sixth, sixth), (sixth, 4.0 * sixth), (sixth, sixth)];
         for (xi, eta) in points {
             let (b, det_j) = b_matrix_2d(&DSHAPE_NAT, coords)?;
             ke += ke_from_b_and_j(&b, &d_mat, det_j, sixth);

@@ -93,8 +93,8 @@ pub(crate) fn boundary_face_quadrature(cell_type: CellType) -> Vec<(f64, f64, f6
     let sixth = 1.0 / 6.0;
     match cell_type {
         CellType::Tri3 => vec![
-            (2.0 * sixth, sixth, sixth),
-            (sixth, 2.0 * sixth, sixth),
+            (4.0 * sixth, sixth, sixth),
+            (sixth, 4.0 * sixth, sixth),
             (sixth, sixth, sixth),
         ],
         CellType::Quad4 => vec![

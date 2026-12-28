@@ -1,4 +1,5 @@
-//! Nonlinear static analysis for J2 plasticity on 2D PlaneStrain Quad4 meshes.
+//! Nonlinear static analysis for J2 plasticity on 2D PlaneStrain (Tri3/Quad4)
+//! and 3D ThreeDimensional (Tet4/Hex8) meshes.
 //!
 //! The solver is load-controlled: it applies proportional Dead Loads and scaled
 //! non-zero Dirichlet values from load factor 0 to 1 using Newton–Raphson with
@@ -325,9 +326,13 @@ impl<'a> Workspace<'a> {
                 ));
             }
         };
-        if mesh.dim != 2 || material.kind != ElasticityKind::PlaneStrain {
+        let dimension_ok = matches!(
+            (mesh.dim, material.kind),
+            (2, ElasticityKind::PlaneStrain) | (3, ElasticityKind::ThreeDimensional)
+        );
+        if !dimension_ok {
             return Err(FemError::Config(format!(
-                "nonlinear J2 solver currently supports only 2D PlaneStrain, got mesh.dim = {} and kind = {:?}",
+                "nonlinear J2 solver supports 2D PlaneStrain and 3D ThreeDimensional, got mesh.dim = {} and kind = {:?}",
                 mesh.dim, material.kind
             )));
         }
@@ -335,19 +340,26 @@ impl<'a> Workspace<'a> {
         if domain_cells.is_empty() {
             return Err(FemError::Config("mesh has no domain cells".into()));
         }
-        if domain_cells
-            .iter()
-            .any(|cell| cell.cell_type != CellType::Quad4)
-        {
-            return Err(FemError::Config(
-                "nonlinear J2 solver currently supports only Quad4 elements".into(),
-            ));
+        for cell in &domain_cells {
+            let supported = match mesh.dim {
+                2 => matches!(cell.cell_type, CellType::Tri3 | CellType::Quad4),
+                3 => matches!(cell.cell_type, CellType::Tet4 | CellType::Hex8),
+                _ => false,
+            };
+            if !supported {
+                return Err(FemError::Config(format!(
+                    "nonlinear J2 solver does not support {:?} elements for mesh.dim = {}",
+                    cell.cell_type, mesh.dim
+                )));
+            }
         }
         let strain_dim = material.strain_dim();
-        if strain_dim != 3 {
-            return Err(FemError::Config(
-                "PlaneStrain J2 material must have 3 active strain components".into(),
-            ));
+        let expected_strain_dim = if mesh.dim == 2 { 3 } else { 6 };
+        if strain_dim != expected_strain_dim {
+            return Err(FemError::Config(format!(
+                "J2 material for mesh.dim = {} must have {expected_strain_dim} active strain components, got {strain_dim}",
+                mesh.dim
+            )));
         }
 
         let dirichlet = build_dirichlet_dofs(mesh, &cfg.dirichlet)?;
@@ -362,16 +374,17 @@ impl<'a> Workspace<'a> {
             ));
         }
 
-        let dummy = LinearElastic::new(1.0, 0.0, ElasticityKind::PlaneStrain)?;
+        let dummy = LinearElastic::new(1.0, 0.0, material.kind)?;
         let mut cells = Vec::with_capacity(domain_cells.len());
         let mut n_gp = 0usize;
         let mut max_edof = 0usize;
         let mut domain_vol = 0.0_f64;
         for cell in domain_cells {
-            if cell.nodes.len() != 4 {
+            let elem = element_for_cell(cell.cell_type)?;
+            if cell.nodes.len() != elem.n_nodes() {
                 return Err(FemError::Mesh(format!(
-                    "invalid Quad4 connectivity: {:?}",
-                    cell.nodes
+                    "invalid {:?} connectivity: {:?}",
+                    cell.cell_type, cell.nodes
                 )));
             }
             if cell.nodes.iter().any(|&node| node >= mesh.nodes.len()) {
@@ -380,7 +393,6 @@ impl<'a> Workspace<'a> {
                     cell.id
                 )));
             }
-            let elem = element_for_cell(cell.cell_type)?;
             let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&node| mesh.nodes[node]).collect();
             let resp = elem
                 .compute(&coords, &dummy)
@@ -391,6 +403,16 @@ impl<'a> Workspace<'a> {
                     .strain_disp_at(&gp.local_coords, &coords)
                     .map_err(|err| err.with_element_id(cell.id))?;
                 let shape = elem.shape_at(&gp.local_coords);
+                let expected_edof = cell.nodes.len() * mesh.dim;
+                if b.nrows() != strain_dim
+                    || b.ncols() != expected_edof
+                    || shape.len() != cell.nodes.len()
+                {
+                    return Err(FemError::Config(format!(
+                        "element {:?} produced incompatible field dimensions",
+                        cell.cell_type
+                    )));
+                }
                 let fac = gp.weight * gp.det_j;
                 if !fac.is_finite() || fac <= 0.0 {
                     return Err(FemError::NegativeJacobian {
@@ -744,7 +766,7 @@ impl<'a> Workspace<'a> {
             + (reaction_sum[2] + f_total[2]).powi(2))
         .sqrt();
         let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2)).sqrt();
-        let reaction_l1_norm: f64 = reaction_sum.iter().map(|value| value.abs()).sum();
+        let reaction_l1_norm: f64 = reaction_forces.iter().map(|value| value.abs()).sum();
         let denominator = f_norm.max(0.5 * reaction_l1_norm).max(1e-30);
         let equilibrium_rel_error = diff_norm / denominator;
         if !equilibrium_rel_error.is_finite() || equilibrium_rel_error > nl.residual_tolerance {
