@@ -386,10 +386,14 @@ fn covariant_shear_row(
     row
 }
 
+/// In-plane Gauss point data for the 2x2 rule.
+///
+/// The four 2x2 Gauss points all carry unit quadrature weight on
+/// `[-1, 1]^2`, so physical integration multiplies integrands by `det_j`
+/// alone (no separate weight factor).
 #[derive(Debug, Clone, PartialEq)]
 struct InPlaneGauss {
     local_coords: [f64; 2],
-    weight: f64,
     det_j: f64,
     shape: [f64; 4],
     b_membrane: DMatrix<f64>,
@@ -474,7 +478,6 @@ fn build_in_plane_geometry(
 
             gauss.push(InPlaneGauss {
                 local_coords: [xi, eta],
-                weight: 1.0,
                 det_j,
                 shape,
                 b_membrane,
@@ -485,6 +488,37 @@ fn build_in_plane_geometry(
         }
     }
     Ok(gauss)
+}
+
+/// Shared through-thickness constitutive integration for one in-plane Gauss
+/// point.
+///
+/// Builds the 5-row shell strain-displacement matrix
+/// `B(z) = [B_membrane + z B_bending; B_shear]` at each 3-point
+/// Gauss–Legendre thickness station and invokes `visit(z, wz, d5, &B)` with
+/// the depth, station weight, 5x5 shell constitutive matrix and combined
+/// strain-displacement matrix. Both stiffness assembly and displacement
+/// post-processing use this single integration path.
+fn integrate_thickness(
+    d5: &DMatrix<f64>,
+    thickness: f64,
+    gp: &InPlaneGauss,
+    mut visit: impl FnMut(f64, f64, &DMatrix<f64>, &DMatrix<f64>),
+) {
+    let mut b = DMatrix::<f64>::zeros(5, SHELL_ELEMENT_DOFS);
+    for (z, wz) in thickness_quadrature(thickness) {
+        for row in 0..3 {
+            for col in 0..SHELL_ELEMENT_DOFS {
+                b[(row, col)] = gp.b_membrane[(row, col)] + z * gp.b_bending[(row, col)];
+            }
+        }
+        for row in 0..2 {
+            for col in 0..SHELL_ELEMENT_DOFS {
+                b[(3 + row, col)] = gp.b_shear[(row, col)];
+            }
+        }
+        visit(z, wz, d5, &b);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -506,26 +540,14 @@ fn assemble(
     let geometry = build_in_plane_geometry(element_id, &frame)?;
     let d5 = five_dof_constitutive(material);
     let d_drilling = drilling_modulus(material, thickness);
-    let thickness_points = thickness_quadrature(thickness);
 
     let mut ke_local = DMatrix::<f64>::zeros(SHELL_ELEMENT_DOFS, SHELL_ELEMENT_DOFS);
     for gp in &geometry {
-        let area_factor = gp.weight * gp.det_j;
+        let area_factor = gp.det_j;
         ke_local += gp.b_drilling.transpose() * &gp.b_drilling * (d_drilling * area_factor);
-        for (z, wz) in thickness_points {
-            let mut b = DMatrix::<f64>::zeros(5, SHELL_ELEMENT_DOFS);
-            for row in 0..3 {
-                for col in 0..SHELL_ELEMENT_DOFS {
-                    b[(row, col)] = gp.b_membrane[(row, col)] + z * gp.b_bending[(row, col)];
-                }
-            }
-            for row in 0..2 {
-                for col in 0..SHELL_ELEMENT_DOFS {
-                    b[(3 + row, col)] = gp.b_shear[(row, col)];
-                }
-            }
-            ke_local += b.transpose() * &d5 * &b * (area_factor * wz);
-        }
+        integrate_thickness(&d5, thickness, gp, |_z, wz, d, b| {
+            ke_local += b.transpose() * d * b * (area_factor * wz);
+        });
     }
     let ke_global = frame.transform_stiffness_to_global(&ke_local)?;
     Ok(AssembledShell {
@@ -547,7 +569,6 @@ fn assemble(
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShellGaussPointData {
     pub local_coords: [f64; 2],
-    pub weight: f64,
     pub det_j: f64,
     pub membrane_strain: [f64; 3],
     pub bending_curvature: [f64; 3],
@@ -563,7 +584,6 @@ impl ShellGaussPointData {
     fn zeroed(gp: &InPlaneGauss) -> Self {
         Self {
             local_coords: gp.local_coords,
-            weight: gp.weight,
             det_j: gp.det_j,
             membrane_strain: [0.0; 3],
             bending_curvature: [0.0; 3],
@@ -645,11 +665,8 @@ impl ShellQuad4 {
         let u_local = assembled.frame.global_to_local_dofs(u_e)?;
         let u_vec = DVector::from_column_slice(&u_local);
 
-        let d_plane_stress = material.tangent();
-        let shear =
-            SHELL_SHEAR_CORRECTION * shear_modulus(material.youngs_modulus, material.poisson_ratio);
+        let d5 = five_dof_constitutive(material);
         let d_drilling = drilling_modulus(material, thickness);
-        let thickness_points = thickness_quadrature(thickness);
 
         let mut gauss = Vec::with_capacity(assembled.geometry.len());
         let mut strain_energy = 0.0;
@@ -662,39 +679,33 @@ impl ShellQuad4 {
             let membrane_strain = [eps_m[0], eps_m[1], eps_m[2]];
             let bending_curvature = [kappa[0], kappa[1], kappa[2]];
             let transverse_shear = [gamma[0], gamma[1]];
-            let tau = [shear * transverse_shear[0], shear * transverse_shear[1]];
-            let gamma_tau = transverse_shear[0] * tau[0] + transverse_shear[1] * tau[1];
 
             let mut membrane_resultant = [0.0; 3];
             let mut bending_resultant = [0.0; 3];
             let mut shear_resultant = [0.0; 2];
             let mut energy_density = 0.0;
 
-            for (z, wz) in thickness_points {
-                let eps_z = DVector::from_column_slice(&[
-                    membrane_strain[0] + z * bending_curvature[0],
-                    membrane_strain[1] + z * bending_curvature[1],
-                    membrane_strain[2] + z * bending_curvature[2],
-                ]);
-                let sigma = &d_plane_stress * &eps_z;
-
-                let mut eps_sigma = 0.0;
+            integrate_thickness(&d5, thickness, gp, |z, wz, d, b| {
+                let strain = b * &u_vec;
+                let stress = d * &strain;
                 for i in 0..3 {
-                    membrane_resultant[i] += wz * sigma[i];
-                    bending_resultant[i] += wz * z * sigma[i];
-                    eps_sigma += eps_z[i] * sigma[i];
+                    membrane_resultant[i] += wz * stress[i];
+                    bending_resultant[i] += wz * z * stress[i];
                 }
                 for i in 0..2 {
-                    shear_resultant[i] += wz * tau[i];
+                    shear_resultant[i] += wz * stress[3 + i];
                 }
-                energy_density += 0.5 * wz * (eps_sigma + gamma_tau);
-            }
+                let mut eps_sigma = 0.0;
+                for i in 0..5 {
+                    eps_sigma += strain[i] * stress[i];
+                }
+                energy_density += 0.5 * wz * eps_sigma;
+            });
             energy_density += 0.5 * d_drilling * drilling_residual * drilling_residual;
-            strain_energy += gp.weight * gp.det_j * energy_density;
+            strain_energy += gp.det_j * energy_density;
 
             gauss.push(ShellGaussPointData {
                 local_coords: gp.local_coords,
-                weight: gp.weight,
                 det_j: gp.det_j,
                 membrane_strain,
                 bending_curvature,
@@ -736,8 +747,7 @@ impl ShellQuad4 {
         let mut local_load = vec![0.0; SHELL_ELEMENT_DOFS];
         for gp in &geometry {
             for a in 0..4 {
-                local_load[SHELL_DOF_PER_NODE * a + 2] +=
-                    gp.shape[a] * pressure * gp.det_j * gp.weight;
+                local_load[SHELL_DOF_PER_NODE * a + 2] += gp.shape[a] * pressure * gp.det_j;
             }
         }
         frame.local_to_global_dofs(&local_load)

@@ -8,7 +8,7 @@ use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
 use crate::mesh::{Mesh, MeshTopology};
 use crate::parallel::{Parallelism, process_ordered};
-use crate::solver::{SpdSolver, symmetric_frobenius_norm};
+use crate::solver::{ResidualCheck, SpdSolver, symmetric_frobenius_norm};
 use crate::sparse::{LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace};
 use crate::workspace::FemWorkspace;
 
@@ -354,7 +354,7 @@ pub(crate) fn assemble_and_solve_with_topology(
 pub(crate) fn solve_assembled_system(
     assembled: AssembledLinearSystem,
 ) -> Result<SystemResult, FemError> {
-    solve_assembled_system_with(assembled, false).map(|(result, _)| result)
+    solve_assembled_system_with(assembled, ResidualCheck::RelativeToRhs).map(|(result, _)| result)
 }
 
 /// Solve the assembled shell free-DOF system with the normwise backward-error
@@ -370,7 +370,7 @@ pub(crate) fn solve_assembled_system(
 pub(crate) fn solve_assembled_system_shell(
     assembled: AssembledLinearSystem,
 ) -> Result<(SystemResult, f64), FemError> {
-    solve_assembled_system_with(assembled, true)
+    solve_assembled_system_with(assembled, ResidualCheck::BackwardError)
 }
 
 /// Compensated double-double dot product of one element stiffness row with
@@ -398,7 +398,7 @@ fn accurate_row_dot(ke: &DMatrix<f64>, u_full: &[f64], global_idx: &[usize], row
 
 fn solve_assembled_system_with(
     assembled: AssembledLinearSystem,
-    shell_backward_error: bool,
+    residual_check: ResidualCheck,
 ) -> Result<(SystemResult, f64), FemError> {
     let AssembledLinearSystem {
         dof_map,
@@ -410,11 +410,7 @@ fn solve_assembled_system_with(
 
     let n_total = dof_map.n_total;
     let mut solver = SpdSolver::new();
-    let solved = if shell_backward_error {
-        solver.solve_backward_error(&matrix, &b_free)
-    } else {
-        solver.solve(&matrix, &b_free)
-    };
+    let solved = solver.solve_with_check(&matrix, &b_free, residual_check);
     let u_free = solved.map_err(|err| match err {
         FemError::SolverFailed(msg)
             if msg.contains("Cholesky") || msg.contains("non-SPD") || msg.contains("singular") =>
@@ -447,14 +443,15 @@ fn solve_assembled_system_with(
             let n_edof = global_idx.len();
             let mut local = vec![0.0_f64; n_edof];
             for i in 0..n_edof {
-                local[i] = if shell_backward_error {
-                    accurate_row_dot(ke, &u_full, global_idx, i)
-                } else {
-                    let mut sum = 0.0;
-                    for j in 0..n_edof {
-                        sum += ke[(i, j)] * u_full[global_idx[j]];
+                local[i] = match residual_check {
+                    ResidualCheck::BackwardError => accurate_row_dot(ke, &u_full, global_idx, i),
+                    ResidualCheck::RelativeToRhs => {
+                        let mut sum = 0.0;
+                        for j in 0..n_edof {
+                            sum += ke[(i, j)] * u_full[global_idx[j]];
+                        }
+                        sum
                     }
-                    sum
                 };
             }
             Ok(local)
@@ -486,24 +483,28 @@ fn solve_assembled_system_with(
             ku_free_norm_sq += ku_global[dof] * ku_global[dof];
         }
     }
-    let internal_force_scale = if shell_backward_error {
-        let x_norm = u_free.iter().map(|v| v * v).sum::<f64>().sqrt();
-        symmetric_frobenius_norm(&matrix) * x_norm + b_norm_sq.sqrt()
-    } else {
-        0.0
-    };
-    let relative_residual = if shell_backward_error {
-        if r_norm_sq == 0.0 {
-            0.0
-        } else {
-            r_norm_sq.sqrt() / internal_force_scale.max(1e-30)
+    let internal_force_scale = match residual_check {
+        ResidualCheck::BackwardError => {
+            let x_norm = u_free.iter().map(|v| v * v).sum::<f64>().sqrt();
+            symmetric_frobenius_norm(&matrix) * x_norm + b_norm_sq.sqrt()
         }
-    } else {
-        let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
-        if r_norm_sq == 0.0 {
-            0.0
-        } else {
-            r_norm_sq.sqrt() / scale
+        ResidualCheck::RelativeToRhs => 0.0,
+    };
+    let relative_residual = match residual_check {
+        ResidualCheck::BackwardError => {
+            if r_norm_sq == 0.0 {
+                0.0
+            } else {
+                r_norm_sq.sqrt() / internal_force_scale.max(1e-30)
+            }
+        }
+        ResidualCheck::RelativeToRhs => {
+            let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
+            if r_norm_sq == 0.0 {
+                0.0
+            } else {
+                r_norm_sq.sqrt() / scale
+            }
         }
     };
 

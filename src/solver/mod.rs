@@ -9,9 +9,15 @@ use faer::{Mat, Side};
 use crate::error::{FemError, FemResult};
 use crate::sparse::{LowerCsrMatrix, LowerCsrPattern};
 
+/// Residual acceptance policy shared by the sparse solver and assembly
+/// post-processing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResidualCheck {
+pub(crate) enum ResidualCheck {
+    /// Scale the free-DOF residual by the RHS/internal-force norms
+    /// (continuum default).
     RelativeToRhs,
+    /// Normwise backward error `||r|| / (||K||_F ||u|| + ||b||)` for
+    /// ill-conditioned thin-shell systems.
     BackwardError,
 }
 
@@ -92,9 +98,7 @@ impl SpdSolver {
     /// values, non-SPD factorizations, non-finite solutions, and relative
     /// residuals above `1e-10` return [`FemError::SolverFailed`].
     pub fn solve(&mut self, matrix: &LowerCsrMatrix, rhs: &[f64]) -> FemResult<Vec<f64>> {
-        let (solution, _) =
-            self.solve_inner(matrix, rhs, &mut None, ResidualCheck::RelativeToRhs)?;
-        Ok(solution)
+        self.solve_with_check(matrix, rhs, ResidualCheck::RelativeToRhs)
     }
 
     /// Same solve as [`Self::solve`] while recording per-phase timings for the
@@ -111,19 +115,21 @@ impl SpdSolver {
         Ok((solution, timings.unwrap_or_default()))
     }
 
-    /// Solve for an ill-conditioned shell system using the normwise backward
-    /// error `||b - A x||_2 / (||A||_F ||x||_2 + ||b||_2)` instead of the
-    /// RHS-relative residual. Thin Reissner–Mindlin shells have a physical
-    /// transverse-shear penalty ratio of order `(L/t)^2`, so a rounded f64
-    /// solution can have an RHS-relative residual above `1e-10` while remaining
-    /// backward stable to machine precision.
-    pub(crate) fn solve_backward_error(
+    /// Solve using an explicit residual acceptance policy.
+    ///
+    /// [`ResidualCheck::BackwardError`] uses the normwise backward error
+    /// `||b - A x||_2 / (||A||_F ||x||_2 + ||b||_2)` instead of the RHS-relative
+    /// residual. Thin Reissner–Mindlin shells have a physical transverse-shear
+    /// penalty ratio of order `(L/t)^2`, so a rounded f64 solution can have an
+    /// RHS-relative residual above `1e-10` while remaining backward stable to
+    /// machine precision.
+    pub(crate) fn solve_with_check(
         &mut self,
         matrix: &LowerCsrMatrix,
         rhs: &[f64],
+        check: ResidualCheck,
     ) -> FemResult<Vec<f64>> {
-        let (solution, _) =
-            self.solve_inner(matrix, rhs, &mut None, ResidualCheck::BackwardError)?;
+        let (solution, _) = self.solve_inner(matrix, rhs, &mut None, check)?;
         Ok(solution)
     }
 

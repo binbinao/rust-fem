@@ -219,13 +219,21 @@ impl ShellStaticAnalysis {
         .sqrt();
         let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2)).sqrt();
         let reaction_l1_norm: f64 = reaction_sum.iter().map(|r| r.abs()).sum();
-        // Include the full constraint-reaction magnitude so opposing reactions
-        // that cancel in `reaction_sum` (e.g. pure prescribed-rotation cases
-        // with no external load) still scale the equilibrium error properly.
-        let reaction_force_scale: f64 = res.reaction_forces.iter().map(|r| r.abs()).sum();
+        // Include the full constraint-reaction magnitude over translational
+        // DOFs only (rotational reactions carry moment units and must not
+        // enter the force equilibrium floor) so opposing reactions that cancel
+        // in `reaction_sum` (e.g. pure prescribed-rotation cases with no
+        // external load) still scale the equilibrium error properly.
+        let mut reaction_translation_scale = 0.0_f64;
+        for node in 0..n_nodes {
+            let base = node * SHELL_DOF_PER_NODE;
+            for reaction in &res.reaction_forces[base..base + 3] {
+                reaction_translation_scale += reaction.abs();
+            }
+        }
         let denom = f_norm
             .max(0.5 * reaction_l1_norm)
-            .max(0.5 * reaction_force_scale)
+            .max(0.5 * reaction_translation_scale)
             .max(1e-30);
         let force_relative_error = diff_norm / denom;
         // In the thin-shell limit the shear/bending penalty ratio makes internal

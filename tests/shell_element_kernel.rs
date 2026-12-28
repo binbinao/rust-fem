@@ -545,15 +545,15 @@ fn stiffness_is_symmetric_and_spd_after_removing_rigid_modes() {
             "{label}: local stiffness asymmetry {local_asym:.3e}"
         );
 
-        // Geometry-only Gauss points carry zeroed fields and valid weights.
+        // Geometry-only Gauss points carry zeroed fields and unit 2x2 weights
+        // folded into det_j.
         let mut integrated_area = 0.0;
         for gp in &resp.gauss {
             assert!(gp.det_j > 0.0);
-            assert_eq!(gp.weight, 1.0);
             assert_eq!(gp.membrane_strain, [0.0; 3]);
             assert_eq!(gp.membrane_resultant, [0.0; 3]);
             assert_eq!(gp.drilling_residual, 0.0);
-            integrated_area += gp.weight * gp.det_j;
+            integrated_area += gp.det_j;
         }
         assert!(
             integrated_area > 0.0,
