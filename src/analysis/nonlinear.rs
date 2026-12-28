@@ -15,15 +15,13 @@
 //! regularization only; Dirichlet boundary conditions remain free-DOF
 //! elimination without penalty springs.
 
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{
     NodalForce, SurfaceTraction, integrate_surface_tractions, validate_vector_3d,
 };
 use crate::contact::{
-    ContactContribution, ContactDiagnostics, ContactMaterial, PenaltyContactModel,
+    ContactDiagnostics, ContactMaterial, ContactTangentEntry, PenaltyContactModel,
 };
 use crate::dof::DofMap;
 use crate::error::FemError;
@@ -435,6 +433,40 @@ fn l2_norm(values: &[f64]) -> f64 {
     values.iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 
+/// Global force-equilibrium relative error reported by nonlinear solves.
+///
+/// With no net external load (e.g. prescribed-displacement patch cases), both
+/// `f_total` and `reaction_sum` cancel to roundoff; fall back to the internal
+/// force magnitude instead of dividing roundoff by roundoff. Only contact
+/// analyses relax a fully stress-free state (for example opening frictionless
+/// contact, which has only elastic-scale roundoff in both terms) to exactly
+/// equilibrated; Phase 2/3 non-contact analyses keep their existing formula.
+fn equilibrium_relative_error(
+    diff_norm: f64,
+    f_norm: f64,
+    reaction_l1_norm: f64,
+    internal_force_norm: f64,
+    elastic_force_scale: f64,
+    contact_configured: bool,
+) -> f64 {
+    let net_load_scale = f_norm.max(0.5 * reaction_l1_norm);
+    let force_scale = f_norm
+        .max(reaction_l1_norm)
+        .max(internal_force_norm)
+        .max(1e-30);
+    if contact_configured && force_scale <= 1e-12 * elastic_force_scale.max(1e-30) {
+        0.0
+    } else {
+        let denominator = if net_load_scale > 1e-8 * internal_force_norm {
+            net_load_scale
+        } else {
+            net_load_scale.max(0.5 * internal_force_norm)
+        }
+        .max(1e-30);
+        diff_norm / denominator
+    }
+}
+
 /// Deterministic active-set flags from a contact evaluation.
 fn contact_active_flags(diagnostics: &Option<ContactDiagnostics>) -> Option<Vec<bool>> {
     diagnostics
@@ -812,78 +844,50 @@ impl<'a> Workspace<'a> {
             // Contact is an active-set normal penalty regularization evaluated
             // fresh from the current displacement at every Newton/contact
             // iteration. It is separate from Dirichlet free-DOF elimination and
-            // stores no contact history.
-            let contribution = model.evaluate(u)?;
+            // stores no contact history. Residual-only evaluations skip
+            // tangent construction entirely; tangent evaluations scatter
+            // sparse lower-triangle entries directly into CSR slots.
+            let need_contact_tangent = evaluation.tangent.is_some();
+            let contribution = model.evaluate_sparse(u, need_contact_tangent)?;
             for (destination, value) in evaluation.f_int.iter_mut().zip(&contribution.residual) {
                 *destination += *value;
             }
             if let Some(tangent) = evaluation.tangent.as_mut() {
-                self.accumulate_contact_tangent(tangent, &contribution)?;
+                self.accumulate_contact_tangent(tangent, &contribution.tangent_entries)?;
             }
             evaluation.contact = Some(contribution.diagnostics);
         }
         Ok(evaluation)
     }
 
-    /// Add active contact tangent entries (slave/master node pairs) into the
+    /// Scatter active contact sparse lower-triangle tangent entries into the
     /// free-DOF lower-triangle CSR matrix using the structural slots created
     /// for the contact constraints.
     fn accumulate_contact_tangent(
         &self,
         tangent: &mut LowerCsrMatrix,
-        contribution: &ContactContribution,
+        entries: &[ContactTangentEntry],
     ) -> Result<(), FemError> {
-        let dim = self.mesh.dim;
-        // Multiple constraints can share master-facet nodes, while
-        // `contribution.tangent` already holds their summed dense tangent.
-        // Collect each unordered global DOF pair touched by any active contact
-        // block once (deterministic sorted order) so shared entries are added
-        // exactly once.
-        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for contact in &contribution.diagnostics.contacts {
-            if !contact.active {
+        for entry in entries {
+            if entry.value == 0.0 {
                 continue;
             }
-            let mut nodes = Vec::with_capacity(1 + contact.master_nodes.len());
-            nodes.push(contact.slave_node);
-            for &node in &contact.master_nodes {
-                if !nodes.contains(&node) {
-                    nodes.push(node);
-                }
-            }
-            let mut dofs = Vec::with_capacity(nodes.len() * dim);
-            for node in nodes {
-                for component in 0..dim {
-                    dofs.push(node * dim + component);
-                }
-            }
-            for (index_a, &global_a) in dofs.iter().enumerate() {
-                for &global_b in &dofs[index_a..] {
-                    pairs.insert((global_a.min(global_b), global_a.max(global_b)));
-                }
-            }
-        }
-        for (global_a, global_b) in pairs {
-            let free_a = self.dof_map.free_index.get(global_a).copied().flatten();
-            let free_b = self.dof_map.free_index.get(global_b).copied().flatten();
-            let (Some(free_a), Some(free_b)) = (free_a, free_b) else {
+            let free_row = self.dof_map.free_index.get(entry.row).copied().flatten();
+            let free_col = self.dof_map.free_index.get(entry.col).copied().flatten();
+            let (Some(free_row), Some(free_col)) = (free_row, free_col) else {
                 continue;
             };
-            let (row, col) = if free_a >= free_b {
-                (free_a, free_b)
+            let (row, col) = if free_row >= free_col {
+                (free_row, free_col)
             } else {
-                (free_b, free_a)
+                (free_col, free_row)
             };
-            let value = contribution.tangent[(global_a, global_b)];
-            if value == 0.0 {
-                continue;
-            }
             let position = tangent.lookup(row, col).ok_or_else(|| {
                 FemError::SolverFailed(format!(
                     "missing contact tangent pattern entry ({row}, {col})"
                 ))
             })?;
-            tangent.values_mut()[position] += value;
+            tangent.values_mut()[position] += entry.value;
         }
         Ok(())
     }
@@ -1319,31 +1323,17 @@ impl<'a> Workspace<'a> {
         let f_norm = (f_total[0].powi(2) + f_total[1].powi(2) + f_total[2].powi(2)).sqrt();
         let reaction_l1_norm: f64 = reaction_sum.iter().map(|r| r.abs()).sum();
         let internal_force_norm = l2_norm(&final_eval.f_int);
-        let net_load_scale = f_norm.max(0.5 * reaction_l1_norm);
-        // With no net external load (e.g. prescribed-displacement patch cases),
-        // both f_total and reaction_sum cancel to roundoff; fall back to the
-        // internal force magnitude instead of dividing roundoff by roundoff.
-        // A fully stress-free state (for example opening frictionless contact)
-        // has only elastic-scale roundoff in both terms, so treat it as exactly
-        // equilibrated instead of dividing one roundoff by another.
         let max_disp_norm = max_displacement_norm(&u_full, dim);
         let elastic_force_scale =
             self.material.youngs_modulus() * max_disp_norm * self.workspace.domain_volume().sqrt();
-        let force_scale = f_norm
-            .max(reaction_l1_norm)
-            .max(internal_force_norm)
-            .max(1e-30);
-        let equilibrium_rel_error = if force_scale <= 1e-12 * elastic_force_scale.max(1e-30) {
-            0.0
-        } else {
-            let denominator = if net_load_scale > 1e-8 * internal_force_norm {
-                net_load_scale
-            } else {
-                net_load_scale.max(0.5 * internal_force_norm)
-            }
-            .max(1e-30);
-            diff_norm / denominator
-        };
+        let equilibrium_rel_error = equilibrium_relative_error(
+            diff_norm,
+            f_norm,
+            reaction_l1_norm,
+            internal_force_norm,
+            elastic_force_scale,
+            self.contact_model.is_some(),
+        );
         if !equilibrium_rel_error.is_finite() || equilibrium_rel_error > nl.residual_tolerance {
             return Err(FemError::NonlinearSolveFailed {
                 load_factor: 1.0,
@@ -1698,6 +1688,28 @@ mod tests {
         assert!(accepted.converged);
         assert_abs_diff_eq!(accepted.increment_norm, 0.5, epsilon = 1e-15);
         assert_abs_diff_eq!(accepted.relative_residual, 0.0, epsilon = 0.0);
+    }
+
+    #[test]
+    fn equilibrium_relaxation_is_gated_to_contact_analyses() {
+        let elastic_scale = 1.0_f64;
+        let roundoff = 1.0e-18_f64;
+
+        let contact = equilibrium_relative_error(roundoff, 0.0, 0.0, 0.0, elastic_scale, true);
+        assert_abs_diff_eq!(contact, 0.0, epsilon = 0.0);
+
+        let non_contact = equilibrium_relative_error(roundoff, 0.0, 0.0, 0.0, elastic_scale, false);
+        assert!(
+            non_contact.is_finite() && non_contact > 0.0,
+            "non-contact analyses must keep the existing equilibrium error formula"
+        );
+        assert_abs_diff_eq!(non_contact, roundoff / 1.0e-30, epsilon = 1e-6);
+
+        let contact_real = equilibrium_relative_error(1.0, 10.0, 0.0, 10.0, elastic_scale, true);
+        let non_contact_real =
+            equilibrium_relative_error(1.0, 10.0, 0.0, 10.0, elastic_scale, false);
+        assert_abs_diff_eq!(contact_real, non_contact_real, epsilon = 1e-15);
+        assert_abs_diff_eq!(contact_real, 0.1, epsilon = 1e-15);
     }
 
     #[test]

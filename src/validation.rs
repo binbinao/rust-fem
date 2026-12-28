@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::contact::{
-    automatic_penalty_stiffness, min_master_characteristic_size, validate_penalty_stiffness,
+    ContactGroupResolutionErrorKind, ContactGroupRole, automatic_penalty_stiffness,
+    min_master_characteristic_size, resolve_contact_boundary_group, validate_penalty_stiffness,
 };
 use crate::element::element_for_cell;
 use crate::error::FemError;
@@ -1235,101 +1236,26 @@ pub fn validate_bc_loads(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> 
     issues
 }
 
-fn resolve_contact_group_tag(
-    mesh: &Mesh,
-    pair_index: usize,
-    role: &str,
-    tag: i32,
-    issues: &mut Vec<ValidationIssue>,
-) -> Option<i32> {
-    let target = ValidationTarget::ConfigField(format!("contact.pairs[{pair_index}].{role}"));
-    match mesh.boundary_cells(tag) {
-        Ok(_) => Some(tag),
-        Err(error) => {
-            issues.push(issue(
-                ValidationCode::ContactGroupInvalid,
-                format!(
-                    "contact.pairs[{pair_index}].{role} group tag {tag} cannot be resolved as a non-empty boundary group: {error}"
-                ),
-                target,
-                None,
-            ));
-            None
-        }
-    }
-}
-
 fn resolve_contact_group(
     mesh: &Mesh,
     pair_index: usize,
-    role: &str,
+    role: ContactGroupRole,
     name: &str,
     issues: &mut Vec<ValidationIssue>,
 ) -> Option<i32> {
-    let target = ValidationTarget::ConfigField(format!("contact.pairs[{pair_index}].{role}"));
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        issues.push(issue(
-            ValidationCode::ContactPairInvalid,
-            format!("contact.pairs[{pair_index}].{role} must not be empty"),
-            target,
-            None,
-        ));
-        return None;
-    }
-    let boundary_dim = mesh.dim - 1;
-    if let Some(group) = mesh
-        .physical_groups
-        .iter()
-        .find(|group| group.dimension == boundary_dim && group.name.as_deref() == Some(trimmed))
-    {
-        return resolve_contact_group_tag(mesh, pair_index, role, group.tag, issues);
-    }
-    if let Some(group) = mesh
-        .physical_groups
-        .iter()
-        .find(|group| group.name.as_deref() == Some(trimmed))
-    {
-        issues.push(issue(
-            ValidationCode::ContactGroupInvalid,
-            format!(
-                "contact.pairs[{pair_index}].{role} group '{trimmed}' has dimension {} (must be boundary dimension {boundary_dim})",
-                group.dimension
-            ),
-            target,
-            None,
-        ));
-        return None;
-    }
-    if let Ok(tag) = trimmed.parse::<i32>() {
-        if let Some(group) = mesh
-            .physical_groups
-            .iter()
-            .find(|group| group.tag == tag && group.dimension == boundary_dim)
-        {
-            return resolve_contact_group_tag(mesh, pair_index, role, group.tag, issues);
+    let target =
+        ValidationTarget::ConfigField(format!("contact.pairs[{pair_index}].{}", role.as_str()));
+    match resolve_contact_boundary_group(mesh, pair_index, role, name) {
+        Ok(tag) => Some(tag),
+        Err(error) => {
+            let code = match error.kind {
+                ContactGroupResolutionErrorKind::Empty => ValidationCode::ContactPairInvalid,
+                _ => ValidationCode::ContactGroupInvalid,
+            };
+            issues.push(issue(code, error.to_string(), target, None));
+            None
         }
-        if let Some(group) = mesh.physical_groups.iter().find(|group| group.tag == tag) {
-            issues.push(issue(
-                ValidationCode::ContactGroupInvalid,
-                format!(
-                    "contact.pairs[{pair_index}].{role} numeric group tag {tag} has dimension {} (must be boundary dimension {boundary_dim})",
-                    group.dimension
-                ),
-                target,
-                None,
-            ));
-            return None;
-        }
-        return resolve_contact_group_tag(mesh, pair_index, role, tag, issues);
     }
-    issues.push(issue(
-        ValidationCode::ContactGroupInvalid,
-        format!("contact.pairs[{pair_index}].{role} group '{trimmed}' was not found"),
-        target,
-        None,
-    ));
-    None
 }
 
 fn validate_contact_config(
@@ -1423,12 +1349,12 @@ fn validate_contact_config(
         let master_tag = if master_empty || !dim_valid {
             None
         } else {
-            resolve_contact_group(mesh, index, "master", &pair.master, issues)
+            resolve_contact_group(mesh, index, ContactGroupRole::Master, &pair.master, issues)
         };
         let slave_tag = if slave_empty || !dim_valid {
             None
         } else {
-            resolve_contact_group(mesh, index, "slave", &pair.slave, issues)
+            resolve_contact_group(mesh, index, ContactGroupRole::Slave, &pair.slave, issues)
         };
 
         let (Some(master), Some(slave)) = (master_tag, slave_tag) else {

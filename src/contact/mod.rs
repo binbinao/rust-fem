@@ -22,6 +22,7 @@ use crate::mesh::{Mesh, MeshTopology};
 
 mod broad_phase;
 mod geometry;
+mod groups;
 mod nts;
 mod penalty;
 
@@ -30,15 +31,20 @@ pub use broad_phase::{
     broad_phase_candidates_with_margin_factor,
 };
 pub use geometry::{ContactPairGeometry, MasterFacet, extract_contact_pair_geometry};
+pub use groups::{
+    ContactGroupResolutionError, ContactGroupResolutionErrorKind, ContactGroupRole,
+    resolve_contact_boundary_group,
+};
 pub use nts::{
     NtsProjection, PROJECTION_BOUNDARY_TOLERANCE, ProjectionLocation, narrow_phase_projections,
     project_candidate,
 };
 pub use penalty::{
     CONTACT_CLOSURE_TOLERANCE, ContactContribution, ContactDiagnostics, ContactMaterial,
-    PenaltyContactConstraint, PenaltyContactModel, PenaltyContactPair, PenaltyContactState,
-    SmallStrainPointResponse, SmallStrainWithContactEvaluation, assemble_penalty_contact,
-    evaluate_small_strain_with_contact, resolve_penalty_contact_pairs,
+    ContactTangentEntry, PenaltyContactConstraint, PenaltyContactModel, PenaltyContactPair,
+    PenaltyContactState, SmallStrainPointResponse, SmallStrainWithContactEvaluation,
+    SparseContactContribution, assemble_penalty_contact, evaluate_small_strain_with_contact,
+    resolve_penalty_contact_pairs,
 };
 
 /// Factor applied to $E_{\text{ref}} / h_{\text{ref}}$ for the automatic
