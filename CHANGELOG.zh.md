@@ -2,6 +2,25 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.4.0 - 2026-12-28
+
+### 新功能
+- 新增小应变、准静态 **Phase-Field 断裂**分析：AT2 模型、体积-偏量拉压拆分、带可配置残余刚度的二次退化、不可逆历史场与连续节点 P1 伤害场。
+- 支持通过网格 Physical Group 指定初始裂纹（节点固定 `d = 1`）；覆盖 Tri3/Quad4 `PlaneStrain` 与 Tet4/Hex8 `ThreeDimensional`；交错交替最小化结合损伤/力学收敛检查，以及复用 Phase 2 的自适应载荷步与位移/伤害/历史场 cutback 回滚。
+- `case.json` 新增附着于 `LinearElastic` 的可选顶层 `fracture` 块（`PhaseFieldAT2`、临界能量释放率、断裂长度尺度、残余刚度、初始裂纹组、伤害容差），并加入稳定校验错误码，拒绝非线性材料、`PlaneStress` 与非法断裂参数。
+- CLI 自动分发相场案例并按载荷步/交错/cutback/最大伤害汇总报告；最终步 VTU 包含 `Damage`，JSON 包含 `nodal_damage`，`NodalVonMises` 采用退化后应力；求解失败非零退出且不写部分输出；Phase 1/2 输出保持不变。
+- 桌面 GUI 安全拒绝打开含 `fracture` 的 `case.json`，给出清晰诊断与 CLI 指引且不修改当前工程；既有线性与非线性拒绝流程保持正常。
+- 新增相场解析/patch/MMS 收敛、矩阵对称正定、负 Jacobian、cutback 回滚、2D 单边缺口拉伸、3D 缺口块、CLI/输出与 GUI 回归测试，并扩展独立 Python 交叉验证，覆盖相场材料、缺口 CLI 与均匀压缩案例。
+- 新增可运行示例 `examples/sent_phase_field_2d/` 与 `examples/notched_block_phase_field_3d/`，包含网格、`case.json`、README 与中文操作说明。
+
+### 文档
+- 更新 README、GLOSSARY、项目规则/路线图与示例索引，补充 Phase 3 相场能力、配置、验证/oracle 命令与使用说明。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo` 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.4.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新构建**：`CFBundleVersion = 20261228.111902`；`rust-fem-prepost_0.4.0_aarch64.dmg` SHA-256 为 `237b9a2898c061d5f5aaa3b0f4b6a77ccfa03c7a551adfe59ede1cd47b69bf6e`。
+
 ## 0.3.0 - 2026-12-28
 
 ### 新功能

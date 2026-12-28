@@ -2,6 +2,25 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.4.0 - 2026-12-28
+
+### Features
+- Added small-strain, quasi-static **phase-field fracture** analysis using the AT2 model, volumetric-deviatoric tensile/compressive split, quadratic degradation with configurable residual stiffness, irreversible history field, and a continuous nodal P1 damage field.
+- Added initial-crack seeding through mesh Physical Groups (nodes fixed at `d = 1`), `PlaneStrain` and `ThreeDimensional` support across Tri3, Quad4, Tet4, and Hex8 elements, staggered alternate minimization with damage/mechanical convergence checks, and adaptive Phase 2 load stepping with cutback rollback of displacement, damage, and history field.
+- Extended `case.json` with an optional top-level `fracture` block attached to `LinearElastic` materials, including `PhaseFieldAT2`, critical energy release rate, fracture length scale, residual stiffness, initial crack group, and damage tolerance; added stable validation codes and rejection of nonlinear materials, `PlaneStress`, and invalid fracture parameters.
+- CLI automatically dispatches phase-field cases and prints load-step/stagger/cutback/max-damage summaries; final-step VTU includes `Damage`, JSON includes `nodal_damage`, and `NodalVonMises` uses degraded stress. Failed solves exit non-zero without writing partial outputs; Phase 1/2 outputs remain unchanged.
+- Desktop GUI safely rejects opening phase-field `case.json` files with a clear diagnostic and CLI guidance without modifying the current project; existing linear and nonlinear rejection workflows remain intact.
+- Added phase-field analytical/patch/MMS convergence, matrix symmetry/SPD, negative-Jacobian, cutback rollback, 2D single-edge notched tension, 3D notched block, CLI/output, and GUI regression tests, plus independent Python cross-oracle coverage for phase-field material, notched CLI, and uniform compression cases.
+- Added runnable `examples/sent_phase_field_2d/` and `examples/notched_block_phase_field_3d/` cases with meshes, `case.json`, README files, and Chinese operation guides.
+
+### Documentation
+- Updated README, GLOSSARY, project rules/roadmap, and examples index with Phase 3 phase-field capabilities, configuration, verification/oracle commands, and usage notes.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo` generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.4.0 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261228.111902`; `rust-fem-prepost_0.4.0_aarch64.dmg` SHA-256 `237b9a2898c061d5f5aaa3b0f4b6a77ccfa03c7a551adfe59ede1cd47b69bf6e`.
+
 ## 0.3.0 - 2026-12-28
 
 ### Features
