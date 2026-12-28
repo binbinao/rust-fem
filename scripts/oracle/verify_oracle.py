@@ -34,6 +34,15 @@ Coverage:
   max damage are compared with explicit tolerances; compression no-spurious-
   damage and unloading/no-healing invariants are also checked at the material
   point and solver level.
+- Phase 4B shell: independent NumPy/SciPy flat-facet Quad4 MITC4 shell
+  reference (local frames, 2x2 in-plane Gauss, MITC4 covariant shear, 3-point
+  through-thickness Gauss, shear correction 5/6, drilling stabilization) for a
+  tilted membrane patch, tilted pure-bending patch, simply supported square
+  plate under uniform pressure, and cantilever tip nodal force. Rust CLI JSON
+  `u_full`, `reaction_sum`, `n_free_dof`, shell metadata and VTU
+  `Displacement`/`Rotation` are compared with explicit tolerances, and the
+  plate center deflection is also checked against the Reissner-Mindlin Navier
+  Fourier series.
 
 Every comparison uses explicit tolerances below and raises on mismatch, so the
 script exits non-zero when Rust and the independent Python reference disagree.
@@ -2825,6 +2834,920 @@ def run_phase_field_cli_compression_oracle(binary: Path, workdir: Path) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# Phase 4B linear Quad4 MITC4 shell cross-oracle
+# ---------------------------------------------------------------------------
+
+# Explicit comparison tolerances for the shell cross-oracle checks.
+SHELL_PATCH_DISPLACEMENT_RTOL = 1e-8
+SHELL_PATCH_DISPLACEMENT_ATOL = 1e-11
+SHELL_PATCH_ROTATION_RTOL = 1e-8
+SHELL_PATCH_ROTATION_ATOL = 1e-11
+SHELL_PATCH_ANALYTIC_RTOL = 1e-8
+SHELL_PATCH_ANALYTIC_ATOL = 1e-11
+SHELL_PATCH_REACTION_ATOL = 1e-6
+SHELL_PLATE_DISPLACEMENT_RTOL = 1e-8
+SHELL_PLATE_DISPLACEMENT_ATOL = 1e-11
+SHELL_PLATE_ROTATION_RTOL = 1e-8
+SHELL_PLATE_ROTATION_ATOL = 1e-11
+SHELL_PLATE_REACTION_RTOL = 1e-8
+SHELL_PLATE_REACTION_ATOL = 1e-5
+SHELL_PLATE_ANALYTIC_RTOL = 1e-3
+SHELL_CANTILEVER_DISPLACEMENT_RTOL = 1e-8
+SHELL_CANTILEVER_DISPLACEMENT_ATOL = 1e-11
+SHELL_CANTILEVER_ROTATION_RTOL = 1e-8
+SHELL_CANTILEVER_ROTATION_ATOL = 1e-11
+SHELL_CANTILEVER_REACTION_RTOL = 1e-8
+SHELL_CANTILEVER_REACTION_ATOL = 1e-5
+
+SHELL_DOF_PER_NODE = 6
+SHELL_SHEAR_CORRECTION = 5.0 / 6.0
+SHELL_DRILLING_STABILIZATION = 1.0e-4
+
+_SHELL_SIGNS = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+
+
+def shell_shape(xi: float, eta: float) -> tuple[np.ndarray, np.ndarray]:
+    n = np.zeros(4, dtype=float)
+    dn = np.zeros((4, 2), dtype=float)
+    for a, (sx, sy) in enumerate(_SHELL_SIGNS):
+        n[a] = 0.25 * (1.0 + sx * xi) * (1.0 + sy * eta)
+        dn[a, 0] = 0.25 * sx * (1.0 + sy * eta)
+        dn[a, 1] = 0.25 * sy * (1.0 + sx * xi)
+    return n, dn
+
+
+def shell_frame(coords: np.ndarray):
+    """Build the element flat-facet frame and local in-plane coordinates."""
+    p = np.asarray(coords, dtype=float)
+    assert p.shape == (4, 3)
+    normal_raw = np.cross(p[2] - p[0], p[3] - p[1])
+    normal_norm = float(np.linalg.norm(normal_raw))
+    if normal_norm <= 1e-14:
+        raise ValueError("degenerate shell element normal")
+    ez = normal_raw / normal_norm
+    origin = p.mean(axis=0)
+    edge = p[1] - p[0]
+    edge_in_plane = edge - ez * float(np.dot(edge, ez))
+    edge_norm = float(np.linalg.norm(edge_in_plane))
+    if edge_norm <= 1e-14:
+        raise ValueError("degenerate shell element first edge")
+    ex = edge_in_plane / edge_norm
+    ey = np.cross(ez, ex)
+    local = np.zeros((4, 2), dtype=float)
+    deviation = 0.0
+    for a in range(4):
+        r = p[a] - origin
+        local[a, 0] = float(np.dot(r, ex))
+        local[a, 1] = float(np.dot(r, ey))
+        deviation = max(deviation, abs(float(np.dot(r, ez))))
+    if deviation > 1e-6 * max(
+        float(np.linalg.norm(p[(a + 1) % 4] - p[a])) for a in range(4)
+    ):
+        raise ValueError(f"non-planar shell element deviation {deviation:.3e}")
+    return origin, ex, ey, ez, local
+
+
+def _shell_jacobian(local: np.ndarray, dn: np.ndarray) -> tuple[np.ndarray, float]:
+    j = np.zeros((2, 2), dtype=float)
+    for a in range(4):
+        for i in range(2):
+            for k in range(2):
+                j[i, k] += dn[a, k] * local[a, i]
+    det_j = float(j[0, 0] * j[1, 1] - j[0, 1] * j[1, 0])
+    if not np.isfinite(det_j) or det_j <= 1e-14:
+        raise ValueError(f"non-positive shell Jacobian det(J)={det_j}")
+    return j, det_j
+
+
+def _shell_covariant_shear_row(
+    xi: float, eta: float, axis: int, local: np.ndarray
+) -> np.ndarray:
+    n, dn = shell_shape(xi, eta)
+    x_deriv = float(np.dot(dn[:, axis], local[:, 0]))
+    y_deriv = float(np.dot(dn[:, axis], local[:, 1]))
+    row = np.zeros(4 * SHELL_DOF_PER_NODE, dtype=float)
+    for a in range(4):
+        base = SHELL_DOF_PER_NODE * a
+        # gamma_{xi,z} = dw/dxi + x_xi * theta_y - y_xi * theta_x
+        row[base + 2] = dn[a, axis]
+        row[base + 3] = -y_deriv * n[a]
+        row[base + 4] = x_deriv * n[a]
+    return row
+
+
+def _shell_thickness_quadrature(thickness: float) -> list[tuple[float, float]]:
+    half = 0.5 * thickness
+    g = np.sqrt(3.0 / 5.0)
+    return [
+        (-half * g, half * 5.0 / 9.0),
+        (0.0, half * 8.0 / 9.0),
+        (half * g, half * 5.0 / 9.0),
+    ]
+
+
+def shell_mitc4_stiffness(
+    coords: np.ndarray, E: float, nu: float, thickness: float
+) -> np.ndarray:
+    """Independent 24x24 global Quad4 MITC4 shell stiffness."""
+    _, ex, ey, ez, local = shell_frame(coords)
+    d_plane = plane_stress_D(E, nu)
+    shear_modulus = E / (2.0 * (1.0 + nu))
+    d5 = np.zeros((5, 5), dtype=float)
+    d5[:3, :3] = d_plane
+    d5[3, 3] = SHELL_SHEAR_CORRECTION * shear_modulus
+    d5[4, 4] = d5[3, 3]
+    d_drilling = SHELL_DRILLING_STABILIZATION * shear_modulus * thickness
+
+    g = 1.0 / np.sqrt(3.0)
+    ke_local = np.zeros((24, 24), dtype=float)
+    row_a = _shell_covariant_shear_row(0.0, -1.0, 0, local)
+    row_c = _shell_covariant_shear_row(0.0, 1.0, 0, local)
+    row_d = _shell_covariant_shear_row(-1.0, 0.0, 1, local)
+    row_b = _shell_covariant_shear_row(1.0, 0.0, 1, local)
+    thickness_points = _shell_thickness_quadrature(thickness)
+
+    for xi in (-g, g):
+        for eta in (-g, g):
+            n, dn = shell_shape(xi, eta)
+            j, det_j = _shell_jacobian(local, dn)
+            inv_j = np.linalg.inv(j)
+            inv_j_t = inv_j.T
+            grads = dn @ inv_j_t.T
+
+            b_membrane = np.zeros((3, 24), dtype=float)
+            b_bending = np.zeros((3, 24), dtype=float)
+            b_drilling = np.zeros((1, 24), dtype=float)
+            for a in range(4):
+                base = SHELL_DOF_PER_NODE * a
+                nx, ny = grads[a]
+                b_membrane[0, base] = nx
+                b_membrane[1, base + 1] = ny
+                b_membrane[2, base] = ny
+                b_membrane[2, base + 1] = nx
+                b_bending[0, base + 4] = nx
+                b_bending[1, base + 3] = -ny
+                b_bending[2, base + 4] = ny
+                b_bending[2, base + 3] = -nx
+                b_drilling[0, base] = 0.5 * ny
+                b_drilling[0, base + 1] = -0.5 * nx
+                b_drilling[0, base + 5] = n[a]
+
+            w_a = 0.5 * (1.0 - eta)
+            w_c = 0.5 * (1.0 + eta)
+            w_d = 0.5 * (1.0 - xi)
+            w_b = 0.5 * (1.0 + xi)
+            covariant = np.zeros((2, 24), dtype=float)
+            covariant[0] = w_a * row_a + w_c * row_c
+            covariant[1] = w_d * row_d + w_b * row_b
+            b_shear = inv_j_t @ covariant
+
+            area_factor = det_j
+            ke_local += b_drilling.T @ b_drilling * (d_drilling * area_factor)
+            for z, wz in thickness_points:
+                b = np.zeros((5, 24), dtype=float)
+                b[:3] = b_membrane + z * b_bending
+                b[3:] = b_shear
+                ke_local += b.T @ d5 @ b * (area_factor * wz)
+
+    basis = [ex, ey, ez]
+    t = np.zeros((24, 24), dtype=float)
+    for node in range(4):
+        for block in range(2):
+            base = SHELL_DOF_PER_NODE * node + 3 * block
+            for i in range(3):
+                for k in range(3):
+                    t[base + i, base + k] = basis[i][k]
+    return t.T @ ke_local @ t
+
+
+def shell_mitc4_pressure_load(coords: np.ndarray, pressure: float) -> np.ndarray:
+    """Consistent 24-DOF global load for pressure along the element +e_z."""
+    _, ex, ey, ez, local = shell_frame(coords)
+    g = 1.0 / np.sqrt(3.0)
+    local_load = np.zeros(24, dtype=float)
+    for xi in (-g, g):
+        for eta in (-g, g):
+            n, dn = shell_shape(xi, eta)
+            _, det_j = _shell_jacobian(local, dn)
+            for a in range(4):
+                local_load[SHELL_DOF_PER_NODE * a + 2] += (
+                    n[a] * pressure * det_j
+                )
+    basis = [ex, ey, ez]
+    load = np.zeros(24, dtype=float)
+    for node in range(4):
+        for block in range(2):
+            base = SHELL_DOF_PER_NODE * node + 3 * block
+            vec = local_load[base : base + 3]
+            for j in range(3):
+                load[base + j] = (
+                    basis[0][j] * vec[0]
+                    + basis[1][j] * vec[1]
+                    + basis[2][j] * vec[2]
+                )
+    return load
+
+
+def shell_rotation_matrix(rx: float, ry: float, rz: float) -> np.ndarray:
+    cx, sx = np.cos(rx), np.sin(rx)
+    cy, sy = np.cos(ry), np.sin(ry)
+    cz, sz = np.cos(rz), np.sin(rz)
+    rxm = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]])
+    rym = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]])
+    rzm = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]])
+    return rzm @ rym @ rxm
+
+
+def shell_plate_nodes(
+    Lx: float,
+    Ly: float,
+    nx: int,
+    ny: int,
+    rotation: np.ndarray | None = None,
+    offset: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Structured plate nodes (j outer, i inner) and local in-plane coords."""
+    if rotation is None:
+        rotation = np.eye(3)
+    if offset is None:
+        offset = np.zeros(3)
+    local = np.zeros(((nx + 1) * (ny + 1), 3), dtype=float)
+    xyz = np.zeros_like(local)
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            idx = j * (nx + 1) + i
+            local[idx] = [Lx * i / nx, Ly * j / ny, 0.0]
+            xyz[idx] = rotation @ local[idx] + offset
+    return xyz, local
+
+
+def write_shell_plate_msh(path: Path, xyz: np.ndarray, nx: int, ny: int) -> None:
+    def nid(i: int, j: int) -> int:
+        return j * (nx + 1) + i + 1
+
+    out = [
+        "$MeshFormat",
+        "2.2 0 8",
+        "$EndMeshFormat",
+        "$PhysicalNames",
+        "1",
+        '2 1 "surface"',
+        "$EndPhysicalNames",
+        "$Nodes",
+        str(xyz.shape[0]),
+    ]
+    for idx, (x, y, z) in enumerate(xyz, start=1):
+        out.append(f"{idx} {x:.17g} {y:.17g} {z:.17g}")
+    out.append("$EndNodes")
+    elems: list[str] = []
+    eid = 1
+    for j in range(ny):
+        for i in range(nx):
+            elems.append(
+                f"{eid} 3 2 1 1 {nid(i, j)} {nid(i + 1, j)} "
+                f"{nid(i + 1, j + 1)} {nid(i, j + 1)}"
+            )
+            eid += 1
+    out.append("$Elements")
+    out.append(str(len(elems)))
+    out.extend(elems)
+    out.append("$EndElements")
+    path.write_text("\n".join(out) + "\n")
+
+
+def solve_shell_python(
+    msh_path: Path,
+    E: float,
+    nu: float,
+    thickness: float,
+    pressure: float,
+    dirichlet: list[dict],
+    nodal_forces: list[dict],
+) -> dict[str, object]:
+    """Independent Python shell assembly/solve matching the Rust CLI contract."""
+    phys_names, xyz, lines2, quads, tris = parse_msh22(msh_path)
+    if tris:
+        raise AssertionError("shell oracle mesh must contain only Quad4 domain cells")
+    n_nodes = xyz.shape[0]
+    n_dof = SHELL_DOF_PER_NODE * n_nodes
+    rows: list[int] = []
+    cols: list[int] = []
+    vals: list[float] = []
+    f_ext = np.zeros(n_dof, dtype=float)
+
+    for conn in quads:
+        coords = xyz[conn]
+        ke = shell_mitc4_stiffness(coords, E, nu, thickness)
+        local_dofs = [
+            SHELL_DOF_PER_NODE * conn[a] + c
+            for a in range(4)
+            for c in range(SHELL_DOF_PER_NODE)
+        ]
+        for i in range(24):
+            for j in range(24):
+                rows.append(local_dofs[i])
+                cols.append(local_dofs[j])
+                vals.append(float(ke[i, j]))
+        if pressure != 0.0:
+            load = shell_mitc4_pressure_load(coords, pressure)
+            for i, dof in enumerate(local_dofs):
+                f_ext[dof] += load[i]
+
+    for spec in nodal_forces:
+        node = int(spec["node"])
+        force = np.asarray(spec["force"], dtype=float)
+        assert force.shape == (3,)
+        for comp in range(3):
+            f_ext[SHELL_DOF_PER_NODE * node + comp] += force[comp]
+
+    fixed: dict[int, float] = {}
+    for spec in dirichlet:
+        value = float(spec.get("value", 0.0))
+        if spec.get("node") is not None:
+            nodes = [int(spec["node"])]
+        else:
+            group_name = str(spec["group"])
+            tags = [
+                tag
+                for (dim, tag), name in phys_names.items()
+                if dim == 1 and name == group_name
+            ]
+            assert len(tags) == 1, f"shell group {group_name!r} not found"
+            tag = tags[0]
+            nodes = sorted(
+                {node for etag, conn in lines2 if etag == tag for node in conn}
+            )
+        for node in nodes:
+            for comp in spec["components"]:
+                fixed[SHELL_DOF_PER_NODE * node + int(comp)] = value
+
+    k = coo_matrix((vals, (rows, cols)), shape=(n_dof, n_dof)).tocsr()
+    fixed_mask = np.zeros(n_dof, dtype=bool)
+    u = np.zeros(n_dof, dtype=float)
+    for dof, value in fixed.items():
+        fixed_mask[dof] = True
+        u[dof] = value
+    free = ~fixed_mask
+    if not np.any(free):
+        raise AssertionError("shell oracle case has no free DOFs")
+    rhs = f_ext[free] - k[free][:, fixed_mask] @ u[fixed_mask]
+    u[free] = spsolve(k[free][:, free], rhs)
+    reaction_forces = k @ u - f_ext
+    reaction_sum = np.array(
+        [
+            float(reaction_forces[0::SHELL_DOF_PER_NODE].sum()),
+            float(reaction_forces[1::SHELL_DOF_PER_NODE].sum()),
+            float(reaction_forces[2::SHELL_DOF_PER_NODE].sum()),
+        ]
+    )
+    return {
+        "u_full": u,
+        "reaction_forces": reaction_forces,
+        "reaction_sum": reaction_sum,
+        "n_free_dof": int(np.count_nonzero(free)),
+        "n_nodes": n_nodes,
+        "n_elements": len(quads),
+        "xyz": xyz,
+    }
+
+
+def _shell_assert_close(
+    label: str,
+    rust: np.ndarray,
+    reference: np.ndarray,
+    rtol: float,
+    atol: float,
+) -> float:
+    rust = np.asarray(rust, dtype=float)
+    reference = np.asarray(reference, dtype=float)
+    if rust.shape != reference.shape:
+        raise AssertionError(f"{label} shape mismatch: {rust.shape} vs {reference.shape}")
+    diff = np.abs(rust - reference)
+    allowed = atol + rtol * np.abs(reference)
+    if not np.all(diff <= allowed):
+        worst = int(np.argmax(diff - allowed))
+        raise AssertionError(
+            f"{label} mismatch at index {worst}: rust={rust[worst]:.12e} "
+            f"reference={reference[worst]:.12e} abs_diff={diff[worst]:.3e} "
+            f"tol={allowed[worst]:.3e}"
+        )
+    return float(np.max(diff))
+
+
+def _shell_compare_modes(
+    label: str,
+    u_rust: np.ndarray,
+    u_ref: np.ndarray,
+    displacement_rtol: float,
+    displacement_atol: float,
+    rotation_rtol: float,
+    rotation_atol: float,
+) -> tuple[float, float]:
+    rust = np.asarray(u_rust, dtype=float).reshape(-1, SHELL_DOF_PER_NODE)
+    ref = np.asarray(u_ref, dtype=float).reshape(-1, SHELL_DOF_PER_NODE)
+    d_diff = _shell_assert_close(
+        f"{label} translations",
+        rust[:, :3].reshape(-1),
+        ref[:, :3].reshape(-1),
+        displacement_rtol,
+        displacement_atol,
+    )
+    r_diff = _shell_assert_close(
+        f"{label} rotations",
+        rust[:, 3:].reshape(-1),
+        ref[:, 3:].reshape(-1),
+        rotation_rtol,
+        rotation_atol,
+    )
+    return d_diff, r_diff
+
+
+def run_shell_cli_case(
+    binary: Path,
+    workdir: Path,
+    name: str,
+    case: dict,
+) -> tuple[dict[str, object], dict[str, object]]:
+    out_json = workdir / f"{name}_out.json"
+    case = dict(case)
+    case["output_json"] = out_json.name
+    case_path = workdir / f"{name}.json"
+    case_path.write_text(json.dumps(case, indent=2))
+    report = run_cli_case(binary, case_path)
+    payload = json.loads(out_json.read_text())
+    return report, payload
+
+
+def _shell_patch_setup(
+    workdir: Path, name: str
+) -> tuple[Path, np.ndarray, np.ndarray, int, int, np.ndarray, np.ndarray]:
+    Lx, Ly, nx, ny = 3.0, 2.0, 2, 2
+    rotation = shell_rotation_matrix(0.35, -0.6, 0.25)
+    offset = np.array([0.3, -0.7, 1.1])
+    xyz, local = shell_plate_nodes(Lx, Ly, nx, ny, rotation, offset)
+    msh_path = workdir / f"{name}.msh"
+    write_shell_plate_msh(msh_path, xyz, nx, ny)
+    return msh_path, xyz, local, nx, ny, rotation, offset
+
+
+def _shell_patch_dirichlet_specs(
+    local: np.ndarray,
+    nx: int,
+    ny: int,
+    rotation: np.ndarray,
+    node_field,
+) -> list[dict]:
+    specs: list[dict] = []
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            if i not in (0, nx) and j not in (0, ny):
+                continue
+            node = j * (nx + 1) + i
+            values = node_field(local[node, 0], local[node, 1])
+            global_vec = np.zeros(SHELL_DOF_PER_NODE, dtype=float)
+            global_vec[:3] = rotation @ np.asarray(values[:3], dtype=float)
+            global_vec[3:] = rotation @ np.asarray(values[3:], dtype=float)
+            for comp in range(SHELL_DOF_PER_NODE):
+                specs.append(
+                    {
+                        "node": node,
+                        "components": [comp],
+                        "value": float(global_vec[comp]),
+                    }
+                )
+    return specs
+
+
+def _shell_analytic_patch_vector(
+    local: np.ndarray, rotation: np.ndarray, node_field
+) -> np.ndarray:
+    n_nodes = local.shape[0]
+    u = np.zeros((n_nodes, SHELL_DOF_PER_NODE), dtype=float)
+    for node in range(n_nodes):
+        values = node_field(local[node, 0], local[node, 1])
+        u[node, :3] = rotation @ np.asarray(values[:3], dtype=float)
+        u[node, 3:] = rotation @ np.asarray(values[3:], dtype=float)
+    return u.reshape(-1)
+
+
+def run_shell_membrane_patch_oracle(binary: Path, workdir: Path) -> None:
+    E, nu, thickness = 210000.0, 0.3, 0.05
+    eps = (0.0015, -0.0006, 0.0022)
+    msh_path, _, local, nx, ny, rotation, _ = _shell_patch_setup(
+        workdir, "shell_membrane_patch"
+    )
+
+    def field(x: float, y: float) -> list[float]:
+        u = eps[0] * x + 0.5 * eps[2] * y
+        v = eps[1] * y + 0.5 * eps[2] * x
+        return [u, v, 0.0, 0.0, 0.0, 0.0]
+
+    dirichlet = _shell_patch_dirichlet_specs(local, nx, ny, rotation, field)
+    case = {
+        "mesh_path": msh_path.name,
+        "material": {
+            "youngs_modulus": E,
+            "poisson_ratio": nu,
+            "kind": "Shell",
+        },
+        "dirichlet": dirichlet,
+        "shell": {"thickness": thickness, "pressure": 0.0},
+    }
+    report, payload = run_shell_cli_case(
+        binary, workdir, "shell_membrane_patch", case
+    )
+    py = solve_shell_python(
+        msh_path,
+        E,
+        nu,
+        thickness,
+        0.0,
+        dirichlet,
+        [],
+    )
+    u_exact = _shell_analytic_patch_vector(local, rotation, field)
+
+    _shell_assert_close(
+        "SHELL-MEMBRANE-PATCH n_free_dof",
+        np.array([float(report["n_free_dof"])]),
+        np.array([float(py["n_free_dof"])]),
+        0.0,
+        0.0,
+    )
+    u_rust = np.asarray(payload["u_full"], dtype=float)
+    # Interior nodes are free; boundary nodes are prescribed with the exact field.
+    d_diff, _ = _shell_compare_modes(
+        "SHELL-MEMBRANE-PATCH",
+        u_rust,
+        np.asarray(py["u_full"], dtype=float),
+        SHELL_PATCH_DISPLACEMENT_RTOL,
+        SHELL_PATCH_DISPLACEMENT_ATOL,
+        SHELL_PATCH_ROTATION_RTOL,
+        SHELL_PATCH_ROTATION_ATOL,
+    )
+    analytic_diff = _shell_assert_close(
+        "SHELL-MEMBRANE-PATCH analytic",
+        u_rust,
+        u_exact,
+        SHELL_PATCH_ANALYTIC_RTOL,
+        SHELL_PATCH_ANALYTIC_ATOL,
+    )
+    reaction_rust = np.asarray(report["reaction_sum"], dtype=float)
+    reaction_py = np.asarray(py["reaction_sum"], dtype=float)
+    reaction_diff = _shell_assert_close(
+        "SHELL-MEMBRANE-PATCH reaction_sum",
+        reaction_rust,
+        reaction_py,
+        0.0,
+        SHELL_PATCH_REACTION_ATOL,
+    )
+    print(
+        f"[SHELL-MEMBRANE-PATCH] n_free_dof={report['n_free_dof']} "
+        f"u_abs_diff={d_diff:.3e} analytic_abs_diff={analytic_diff:.3e} "
+        f"reaction_abs_diff={reaction_diff:.3e}"
+    )
+
+
+def run_shell_bending_patch_oracle(binary: Path, workdir: Path) -> None:
+    E, nu, thickness = 210000.0, 0.3, 0.05
+    kappa = (0.004, -0.002, 0.003)
+    msh_path, _, local, nx, ny, rotation, _ = _shell_patch_setup(
+        workdir, "shell_bending_patch"
+    )
+
+    def field(x: float, y: float) -> list[float]:
+        theta_x = -kappa[1] * y - 0.5 * kappa[2] * x
+        theta_y = kappa[0] * x + 0.5 * kappa[2] * y
+        w = (
+            -0.5 * kappa[0] * x * x
+            - 0.5 * kappa[1] * y * y
+            - 0.5 * kappa[2] * x * y
+        )
+        return [0.0, 0.0, w, theta_x, theta_y, 0.0]
+
+    dirichlet = _shell_patch_dirichlet_specs(local, nx, ny, rotation, field)
+    case = {
+        "mesh_path": msh_path.name,
+        "material": {
+            "youngs_modulus": E,
+            "poisson_ratio": nu,
+            "kind": "Shell",
+        },
+        "dirichlet": dirichlet,
+        "shell": {"thickness": thickness, "pressure": 0.0},
+    }
+    report, payload = run_shell_cli_case(
+        binary, workdir, "shell_bending_patch", case
+    )
+    py = solve_shell_python(
+        msh_path,
+        E,
+        nu,
+        thickness,
+        0.0,
+        dirichlet,
+        [],
+    )
+    u_exact = _shell_analytic_patch_vector(local, rotation, field)
+
+    _shell_assert_close(
+        "SHELL-BENDING-PATCH n_free_dof",
+        np.array([float(report["n_free_dof"])]),
+        np.array([float(py["n_free_dof"])]),
+        0.0,
+        0.0,
+    )
+    u_rust = np.asarray(payload["u_full"], dtype=float)
+    d_diff, _ = _shell_compare_modes(
+        "SHELL-BENDING-PATCH",
+        u_rust,
+        np.asarray(py["u_full"], dtype=float),
+        SHELL_PATCH_DISPLACEMENT_RTOL,
+        SHELL_PATCH_DISPLACEMENT_ATOL,
+        SHELL_PATCH_ROTATION_RTOL,
+        SHELL_PATCH_ROTATION_ATOL,
+    )
+    analytic_diff = _shell_assert_close(
+        "SHELL-BENDING-PATCH analytic",
+        u_rust,
+        u_exact,
+        SHELL_PATCH_ANALYTIC_RTOL,
+        SHELL_PATCH_ANALYTIC_ATOL,
+    )
+    reaction_rust = np.asarray(report["reaction_sum"], dtype=float)
+    reaction_py = np.asarray(py["reaction_sum"], dtype=float)
+    reaction_diff = _shell_assert_close(
+        "SHELL-BENDING-PATCH reaction_sum",
+        reaction_rust,
+        reaction_py,
+        0.0,
+        SHELL_PATCH_REACTION_ATOL,
+    )
+    print(
+        f"[SHELL-BENDING-PATCH] n_free_dof={report['n_free_dof']} "
+        f"u_abs_diff={d_diff:.3e} analytic_abs_diff={analytic_diff:.3e} "
+        f"reaction_abs_diff={reaction_diff:.3e}"
+    )
+
+
+def navier_mindlin_center_deflection(
+    Lx: float,
+    Ly: float,
+    E: float,
+    nu: float,
+    thickness: float,
+    pressure: float,
+    max_mode: int = 31,
+) -> float:
+    """Simply supported Reissner-Mindlin plate center w from Navier series."""
+    D = E * thickness**3 / (12.0 * (1.0 - nu**2))
+    shear_modulus = E / (2.0 * (1.0 + nu))
+    shear_stiffness = SHELL_SHEAR_CORRECTION * shear_modulus * thickness
+    total = 0.0
+    for m in range(1, max_mode + 1, 2):
+        kx = m * np.pi / Lx
+        sin_x = np.sin(m * np.pi * 0.5)
+        for n in range(1, max_mode + 1, 2):
+            ky = n * np.pi / Ly
+            sin_y = np.sin(n * np.pi * 0.5)
+            k = np.zeros((3, 3), dtype=float)
+            # Bending quadratic form for [W, A, B] with
+            # kappa = [-kx A, -ky B, ky A + kx B] * phase.
+            k[1, 1] += D * (kx * kx + 0.5 * (1.0 - nu) * ky * ky)
+            k[2, 2] += D * (ky * ky + 0.5 * (1.0 - nu) * kx * kx)
+            k[1, 2] += 0.5 * D * (1.0 + nu) * kx * ky
+            k[2, 1] = k[1, 2]
+            # Transverse shear for gamma = [kx W + A, ky W + B].
+            k[0, 0] += shear_stiffness * (kx * kx + ky * ky)
+            k[0, 1] += shear_stiffness * kx
+            k[1, 0] = k[0, 1]
+            k[0, 2] += shear_stiffness * ky
+            k[2, 0] = k[0, 2]
+            k[1, 1] += shear_stiffness
+            k[2, 2] += shear_stiffness
+            rhs = np.array([16.0 * pressure / (m * n * np.pi**2), 0.0, 0.0])
+            W = float(np.linalg.solve(k, rhs)[0])
+            total += W * sin_x * sin_y
+    return total
+
+
+def run_shell_plate_pressure_oracle(binary: Path, workdir: Path) -> None:
+    Lx, Ly, nx, ny = 1.0, 1.0, 16, 16
+    E, nu, thickness, pressure = 200.0e9, 0.3, 0.01, 1.0e4
+    xyz, _ = shell_plate_nodes(Lx, Ly, nx, ny)
+    msh_path = workdir / "shell_plate.msh"
+    write_shell_plate_msh(msh_path, xyz, nx, ny)
+
+    dirichlet: list[dict] = []
+    boundary_nodes: set[int] = set()
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            node = j * (nx + 1) + i
+            if i in (0, nx) or j in (0, ny):
+                boundary_nodes.add(node)
+                dirichlet.append(
+                    {"node": node, "components": [2], "value": 0.0}
+                )
+    # Remove in-plane rigid-body modes at two corners (mid-plane u=v=0 is
+    # compatible with the pure bending solution).
+    dirichlet.append({"node": 0, "components": [0, 1], "value": 0.0})
+    dirichlet.append({"node": nx, "components": [1], "value": 0.0})
+
+    case = {
+        "mesh_path": msh_path.name,
+        "material": {
+            "youngs_modulus": E,
+            "poisson_ratio": nu,
+            "kind": "Shell",
+        },
+        "dirichlet": dirichlet,
+        "shell": {"thickness": thickness, "pressure": pressure},
+        "output_vtu": "shell_plate_out.vtu",
+    }
+    report, payload = run_shell_cli_case(binary, workdir, "shell_plate", case)
+    py = solve_shell_python(
+        msh_path, E, nu, thickness, pressure, dirichlet, []
+    )
+
+    expected_free = (
+        SHELL_DOF_PER_NODE * xyz.shape[0] - len(boundary_nodes) - 3
+    )
+    if int(report["n_free_dof"]) != expected_free:
+        raise AssertionError(
+            f"SHELL-PLATE n_free_dof {report['n_free_dof']} != expected {expected_free}"
+        )
+    if int(py["n_free_dof"]) != expected_free:
+        raise AssertionError(
+            f"SHELL-PLATE Python n_free_dof {py['n_free_dof']} != expected {expected_free}"
+        )
+
+    u_rust = np.asarray(payload["u_full"], dtype=float)
+    u_py = np.asarray(py["u_full"], dtype=float)
+    d_diff, r_diff = _shell_compare_modes(
+        "SHELL-PLATE",
+        u_rust,
+        u_py,
+        SHELL_PLATE_DISPLACEMENT_RTOL,
+        SHELL_PLATE_DISPLACEMENT_ATOL,
+        SHELL_PLATE_ROTATION_RTOL,
+        SHELL_PLATE_ROTATION_ATOL,
+    )
+    reaction_rust = np.asarray(report["reaction_sum"], dtype=float)
+    reaction_py = np.asarray(py["reaction_sum"], dtype=float)
+    reaction_diff = _shell_assert_close(
+        "SHELL-PLATE reaction_sum",
+        reaction_rust,
+        reaction_py,
+        SHELL_PLATE_REACTION_RTOL,
+        SHELL_PLATE_REACTION_ATOL,
+    )
+    expected_reaction = np.array([0.0, 0.0, -pressure * Lx * Ly])
+    analytic_reaction_diff = _shell_assert_close(
+        "SHELL-PLATE reaction equilibrium",
+        reaction_rust,
+        expected_reaction,
+        SHELL_PLATE_REACTION_RTOL,
+        SHELL_PLATE_REACTION_ATOL,
+    )
+
+    center_node = (ny // 2) * (nx + 1) + nx // 2
+    w_rust_center = float(u_rust[SHELL_DOF_PER_NODE * center_node + 2])
+    w_py_center = float(u_py[SHELL_DOF_PER_NODE * center_node + 2])
+    w_analytic = navier_mindlin_center_deflection(
+        Lx, Ly, E, nu, thickness, pressure
+    )
+    analytic_rel = abs(w_rust_center - w_analytic) / abs(w_analytic)
+    if not (analytic_rel <= SHELL_PLATE_ANALYTIC_RTOL):
+        raise AssertionError(
+            f"SHELL-PLATE center w={w_rust_center:.12e} vs analytic "
+            f"{w_analytic:.12e} (rel={analytic_rel:.3e} > "
+            f"{SHELL_PLATE_ANALYTIC_RTOL:.3e})"
+        )
+
+    # VTU displacement/rotation arrays must agree with JSON u_full.
+    vtu_path = workdir / "shell_plate_out.vtu"
+    displacement = parse_vtu_data_array(vtu_path, "Displacement")
+    rotation = parse_vtu_data_array(vtu_path, "Rotation")
+    u_rust_nodes = u_rust.reshape(-1, SHELL_DOF_PER_NODE)
+    vtu_diff = _shell_assert_close(
+        "SHELL-PLATE VTU Displacement",
+        displacement,
+        u_rust_nodes[:, :3].reshape(-1),
+        1e-12,
+        1e-14,
+    )
+    vtu_diff = max(
+        vtu_diff,
+        _shell_assert_close(
+            "SHELL-PLATE VTU Rotation",
+            rotation,
+            u_rust_nodes[:, 3:].reshape(-1),
+            1e-12,
+            1e-14,
+        ),
+    )
+
+    shell_meta = payload["shell"]
+    if int(shell_meta["dof_per_node"]) != SHELL_DOF_PER_NODE:
+        raise AssertionError(f"SHELL-PLATE metadata {shell_meta}")
+    if int(shell_meta["n_total_dof"]) != SHELL_DOF_PER_NODE * xyz.shape[0]:
+        raise AssertionError(f"SHELL-PLATE metadata {shell_meta}")
+    if int(shell_meta["n_elements"]) != nx * ny:
+        raise AssertionError(f"SHELL-PLATE metadata {shell_meta}")
+
+    print(
+        f"[SHELL-PLATE] n_free_dof={report['n_free_dof']} "
+        f"u_abs_diff={d_diff:.3e} rot_abs_diff={r_diff:.3e} "
+        f"reaction_abs_diff={reaction_diff:.3e} "
+        f"w_center={w_rust_center:.6e} navier={w_analytic:.6e} "
+        f"analytic_rel={analytic_rel:.3e} vtu_abs_diff={vtu_diff:.3e}"
+    )
+
+
+def run_shell_cantilever_nodal_force_oracle(
+    binary: Path, workdir: Path
+) -> None:
+    Lx, Ly, nx, ny = 4.0, 1.0, 4, 2
+    E, nu, thickness = 200.0e9, 0.3, 0.05
+    xyz, _ = shell_plate_nodes(Lx, Ly, nx, ny)
+    msh_path = workdir / "shell_cantilever.msh"
+    write_shell_plate_msh(msh_path, xyz, nx, ny)
+
+    dirichlet: list[dict] = []
+    for j in range(ny + 1):
+        node = j * (nx + 1)
+        dirichlet.append(
+            {
+                "node": node,
+                "components": [0, 1, 2, 3, 4, 5],
+                "value": 0.0,
+            }
+        )
+    tip_node = (ny // 2) * (nx + 1) + nx
+    applied_force = [0.0, 0.0, -25.0]
+    nodal_forces = [{"node": tip_node, "force": applied_force}]
+    case = {
+        "mesh_path": msh_path.name,
+        "material": {
+            "youngs_modulus": E,
+            "poisson_ratio": nu,
+            "kind": "Shell",
+        },
+        "dirichlet": dirichlet,
+        "nodal_forces": nodal_forces,
+        "shell": {"thickness": thickness, "pressure": 0.0},
+    }
+    report, payload = run_shell_cli_case(
+        binary, workdir, "shell_cantilever", case
+    )
+    py = solve_shell_python(
+        msh_path, E, nu, thickness, 0.0, dirichlet, nodal_forces
+    )
+
+    expected_free = SHELL_DOF_PER_NODE * (
+        xyz.shape[0] - (ny + 1)
+    )
+    if int(report["n_free_dof"]) != expected_free:
+        raise AssertionError(
+            f"SHELL-CANTILEVER n_free_dof {report['n_free_dof']} != {expected_free}"
+        )
+
+    u_rust = np.asarray(payload["u_full"], dtype=float)
+    u_py = np.asarray(py["u_full"], dtype=float)
+    d_diff, r_diff = _shell_compare_modes(
+        "SHELL-CANTILEVER",
+        u_rust,
+        u_py,
+        SHELL_CANTILEVER_DISPLACEMENT_RTOL,
+        SHELL_CANTILEVER_DISPLACEMENT_ATOL,
+        SHELL_CANTILEVER_ROTATION_RTOL,
+        SHELL_CANTILEVER_ROTATION_ATOL,
+    )
+    reaction_rust = np.asarray(report["reaction_sum"], dtype=float)
+    reaction_py = np.asarray(py["reaction_sum"], dtype=float)
+    reaction_diff = _shell_assert_close(
+        "SHELL-CANTILEVER reaction_sum",
+        reaction_rust,
+        reaction_py,
+        SHELL_CANTILEVER_REACTION_RTOL,
+        SHELL_CANTILEVER_REACTION_ATOL,
+    )
+    expected_reaction = -np.asarray(applied_force, dtype=float)
+    _shell_assert_close(
+        "SHELL-CANTILEVER equilibrium",
+        reaction_rust,
+        expected_reaction,
+        SHELL_CANTILEVER_REACTION_RTOL,
+        SHELL_CANTILEVER_REACTION_ATOL,
+    )
+    print(
+        f"[SHELL-CANTILEVER] n_free_dof={report['n_free_dof']} "
+        f"u_abs_diff={d_diff:.3e} rot_abs_diff={r_diff:.3e} "
+        f"reaction_abs_diff={reaction_diff:.3e}"
+    )
+
+
 def main() -> int:
     self_check_unit_square()
     subprocess.run(["cargo", "build", "--release"], cwd=ROOT, check=True)
@@ -2841,10 +3764,14 @@ def main() -> int:
         run_phase_field_material_oracle(probe)
         run_phase_field_cli_notch_oracle(binary, workdir)
         run_phase_field_cli_compression_oracle(binary, workdir)
+        run_shell_membrane_patch_oracle(binary, workdir)
+        run_shell_bending_patch_oracle(binary, workdir)
+        run_shell_plate_pressure_oracle(binary, workdir)
+        run_shell_cantilever_nodal_force_oracle(binary, workdir)
     print(
         "PASS: Python cross-oracle matches rust-fem within explicit tolerances "
         "(linear Q4/Tri3, J2 cyclic/uniform, Neo-Hookean uniaxial, "
-        "phase-field material/notch/compression)."
+        "phase-field material/notch/compression, shell patch/plate/cantilever)."
     )
     return 0
 
