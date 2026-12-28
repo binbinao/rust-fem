@@ -9,18 +9,22 @@ A verified 2D/3D linear-elastic and nonlinear static finite element solver writt
   - **Linear elasticity (Phase 1):** Isotropic linear elasticity in `PlaneStress`, `PlaneStrain`, and `ThreeDimensional` formulations (`youngs_modulus > 0`; Poisson ratio `-1 < nu < 0.5` for `PlaneStrain` and `ThreeDimensional`, and `-1 < nu < 1` for `PlaneStress`).
   - **J2 Plasticity (Phase 2):** Small-strain, rate-independent von Mises plasticity with linear isotropic hardening, radial return mapping, and consistent algorithmic tangent (gives Newton quadratic convergence). Supports `PlaneStrain` (Tri3/Quad4) and `ThreeDimensional` (Tet4/Hex8); `hardening_modulus = 0` gives ideal plasticity. Nonlinear `PlaneStress` is rejected.
   - **Neo-Hookean Hyperelasticity (Phase 2):** Compressible Total Lagrangian finite-strain hyperelasticity with standard energy $W = \frac{\mu}{2}(\operatorname{tr} C - 3) - \mu \ln J + \frac{\lambda}{2}(\ln J)^2$, Cauchy stress, and consistent tangent including material and geometric contributions. Supports `PlaneStrain` and `ThreeDimensional`; rejects non-finite states or $\det F \le 10^{-14}$ without masking inverted elements.
+  - **Phase-Field Fracture (Phase 3):** Small-strain, quasi-static, linear-elastic brittle fracture using the AT2 phase-field model only. Uses a volumetric-deviatoric energy split (compressive volumetric energy is not degraded), quadratic degradation $g(d) = (1-d)^2 + k_{\text{res}}$ with residual stiffness, and an irreversible history field $H = \max(H_{\text{old}}, \psi^+)$. The continuous P1 nodal **Damage Variable** $d \in [0, 1]$ uses the natural boundary condition $\nabla d \cdot n = 0$; an optional `fracture.initial_crack_group` binds a **Physical Group** whose nodes are fixed to $d = 1$. Supports `PlaneStrain` (Tri3/Quad4) and `ThreeDimensional` (Tet4/Hex8); `PlaneStress` is rejected.
 - **Nonlinear static analysis (Phase 2):** Load-controlled proportional loading scales all external loads (surface tractions, nodal forces, body forces) and non-zero prescribed Dirichlet values by a load factor $\lambda: 0 \to 1$ using Dead Loads on the reference configuration; homogeneous zero constraints remain zero. The solver uses adaptive load stepping, Newton–Raphson with backtracking line search, cutback to the last converged displacement/material state on failure, and structured errors containing load factor, iteration/cutback counts, residual, and cause. Material history is committed only after a load step converges. Failure returns an error and writes no VTU/JSON; the CLI exits non-zero.
+- **Phase-Field static analysis (Phase 3):** Enabled by a top-level `fracture` block on a `LinearElastic` material (`material.model` omitted or `"LinearElastic"`). Within each load step, **Staggered Alternate Minimization** alternates a linear mechanical solve at fixed damage, an irreversible history-field update, and a linear phase-field solve until the mechanical relative residual, displacement increment norm, and maximum damage change satisfy configured tolerances. Reuses Phase 2 load-factor scaling of all loads and non-zero prescribed Dirichlet values (Dead Loads), adaptive load stepping, cutback with displacement/damage/history rollback, and structured failure diagnostics. Initial crack nodes stay fixed at $d = 1$ independent of the load factor. Failures return structured errors, write no VTU/JSON, and exit the CLI non-zero.
 - **Mesh input:** Self-contained Gmsh 2.2 ASCII parser (`.msh`) with named physical groups (`$PhysicalNames`) for boundary conditions and domain cells, including 0-dimensional physical point groups.
 - **Assembly & solver:** Sparse symmetric assembly with `faer` sparse Cholesky factorization on Free-DOF eliminated systems, non-zero prescribed Dirichlet values, body forces, boundary `Line2`/`Tri3`/`Quad4` surface tractions, and point nodal forces. Nonlinear solves use the same Free-DOF elimination and direct linear solve on the consistent tangent; reactions are recovered as $F_{\mathrm{int}} - F_{\mathrm{ext}}$ on constrained DOFs.
 - **Verification & diagnostics:**
   - Phase 1 regressions: rigid-body translation/rotation tests, patch tests, uniaxial tension and Lamé thick-cylinder analytical benchmarks, and Method of Manufactured Solutions (MMS) $L_2$/$H_1$ convergence bands.
   - Phase 2 nonlinear checks: J2 uniaxial loading/unloading/reloading and ideal plasticity, linear-hardening material-point benchmarks, Neo-Hookean uniaxial tension/compression analytical response and rigid-rotation objectivity, consistent-tangent finite-difference checks, Newton convergence, line search/cutback state rollback, all supported element/dimension combinations, nonlinear patch/MMS convergence, and CLI/VTU/JSON contracts.
+  - Phase 3 Phase-Field Fracture checks: volumetric-deviatoric split (zero driving force under compression), degradation/residual stiffness, history-field irreversibility, damage bounds and SPD matrices, initial crack $d = 1$ fixing, rigid-body and patch tests, AT2 uniform-tension analytical relation, coupled phase-field/elasticity MMS convergence bands, deterministic 2D SENT crack-localization/softening and 3D notched-block benchmarks, staggered-convergence and cutback rollback/failure paths (no partial output), all supported element/dimension combinations, and GUI rejection contract.
   - Global force equilibrium verification and support reaction recovery (`reaction_sum`).
   - Independent Python reference FEM cross-oracle (`scripts/oracle/verify_oracle.py`).
 - **Outputs:**
   - Linear: JSON `AnalysisReport` on stdout, optional `.vtu` visualization output with reference-configuration nodes, `Displacement` and `NodalVonMises` (ParaView-ready), and optional full nodal displacement JSON export.
   - Nonlinear: stdout JSON extends the `AnalysisReport` fields with `n_load_steps`, `n_newton_iterations`, `n_cutbacks`, `final_load_factor`, and `load_steps` (per converged step: `load_factor`, `iterations`, `relative_residual`, `displacement_increment_norm`, `max_displacement_norm`). The final converged state is written to VTU with reference-configuration nodes, total `Displacement`, `NodalVonMises` (Cauchy stress for finite strain), and—for J2—`EquivalentPlasticStrain`. Optional `output_json` preserves `u_full`, `reaction_sum`, and `n_free_dof`, and adds `nodal_equivalent_plastic_strain` for J2.
-- **Desktop GUI (`rust-fem Pre-Post`):** Phase 1 linear workflow is preserved (open, edit, save, Check Model, Solve, Results, node probe). In Phase 2 the GUI remains linear-only: opening a nonlinear `case.json` (`material.model` = `J2Plasticity` or `NeoHookean`) displays a diagnostic telling the user to run it with the CLI and leaves the current project unchanged. Nonlinear material editing, solving, and visualization are not provided in the GUI.
+  - Phase-Field Fracture: stdout JSON extends the `AnalysisReport` fields with `n_load_steps`, `n_staggers`, `n_cutbacks`, `final_load_factor`, `max_damage`, and `load_steps` (per converged step: `load_factor`, `staggers`, `max_damage`, `relative_residual`, `displacement_increment_norm`, `max_displacement_norm`). The final converged state is written to VTU with reference-configuration nodes, `Displacement`, `NodalVonMises` (from degraded stress), and `Damage`; optional `output_json` preserves `u_full`, `reaction_sum`, and `n_free_dof`, and adds `nodal_damage`. The History Field is never written. Phase 1/2 output shapes remain unchanged.
+- **Desktop GUI (`rust-fem Pre-Post`):** Phase 1 linear workflow is preserved (open, edit, save, Check Model, Solve, Results, node probe). In Phase 2 the GUI remains linear-only: opening a nonlinear `case.json` (`material.model` = `J2Plasticity` or `NeoHookean`) displays a diagnostic telling the user to run it with the CLI and leaves the current project unchanged. In Phase 3 the GUI remains linear-only and CLI-only for phase-field: opening a `case.json` with a top-level `fracture` block is safely rejected before modifying the current project or writing files, with a diagnostic stating that Phase-Field Fracture only supports the `rust-fem` CLI. Phase-Field editing, solving, and visualization are not provided in the GUI.
 
 ## Quickstart (CLI)
 
@@ -37,6 +41,13 @@ cargo run --release --locked -- examples/cantilever_plastic_2d/case.json
 cargo run --release --locked -- examples/block_hyperelastic_3d/case.json
 ```
 
+Run the Phase 3 phase-field fracture examples (CLI only):
+
+```bash
+cargo run --release --locked -- examples/sent_phase_field_2d/case.json
+cargo run --release --locked -- examples/notched_block_phase_field_3d/case.json
+```
+
 Or use the compiled binary directly:
 
 ```bash
@@ -44,7 +55,7 @@ cargo build --release --locked
 ./target/release/rust-fem examples/cantilever_q4/case.json
 ```
 
-Relative paths in `case.json` (`mesh_path`, `output_vtu`, `output_json`) are resolved relative to the directory containing `case.json`. The CLI dispatches automatically by `material.model`: `LinearElastic` (or omitted `model`) uses the linear path; `J2Plasticity` and `NeoHookean` use the nonlinear path.
+Relative paths in `case.json` (`mesh_path`, `output_vtu`, `output_json`) are resolved relative to the directory containing `case.json`. The CLI dispatches automatically: a top-level `fracture` block uses the Phase 3 phase-field path; without `fracture`, `LinearElastic` (or omitted `material.model`) uses the Phase 1 linear path and `J2Plasticity` / `NeoHookean` use the Phase 2 nonlinear path. Validation and solve failures exit non-zero and write no partial output files.
 
 ## JSON Case Schema
 
@@ -109,6 +120,46 @@ A Phase 2 nonlinear case selects `material.model` and optionally overrides the `
 }
 ```
 
+A Phase 3 Phase-Field Fracture case adds a top-level `fracture` block to a `LinearElastic` material (`material.model` omitted or `"LinearElastic"`) and may include the `nonlinear` load-stepping block:
+
+```json
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "youngs_modulus": 210000.0,
+    "poisson_ratio": 0.3,
+    "kind": "PlaneStrain"
+  },
+  "fracture": {
+    "model": "PhaseFieldAT2",
+    "critical_energy_release_rate": 0.5,
+    "length_scale": 0.05,
+    "residual_stiffness": 1e-8,
+    "initial_crack_group": "crack",
+    "damage_tolerance": 1e-6
+  },
+  "nonlinear": {
+    "initial_increment": 0.25,
+    "min_increment": 0.0001,
+    "max_increment": 0.25,
+    "max_iterations": 100,
+    "residual_tolerance": 1e-8,
+    "displacement_tolerance": 1e-8,
+    "max_steps": 1000
+  },
+  "dirichlet": [
+    { "group": "bottom", "components": [1], "value": 0.0 },
+    { "group": "top", "components": [1], "value": 0.002 },
+    { "group": "origin", "components": [0], "value": 0.0 }
+  ],
+  "surface_tractions": [],
+  "nodal_forces": [],
+  "body_force": [0.0, 0.0, 0.0],
+  "output_vtu": "sent_phase_field_out.vtu",
+  "output_json": "sent_phase_field_out.json"
+}
+```
+
 Material and nonlinear notes:
 - `material.model` is `"LinearElastic"` (default when omitted; omitted when serializing linear materials), `"J2Plasticity"`, or `"NeoHookean"`.
 - `J2Plasticity` requires `yield_stress` (finite, `> 0`) and `hardening_modulus` (finite, `>= 0`; `0` = ideal plasticity) in addition to `youngs_modulus`, `poisson_ratio`, and `kind`. Missing or invalid J2 parameters are reported during `validate` with stable codes `MATERIAL_YIELD_STRESS_INVALID` / `MATERIAL_HARDENING_MODULUS_INVALID`.
@@ -120,9 +171,16 @@ Material and nonlinear notes:
 - `"kind"` must be one of `"PlaneStress"`, `"PlaneStrain"`, or `"ThreeDimensional"`, with Poisson ratio in `(-1, 0.5)` for `PlaneStrain`/`ThreeDimensional` and `(-1, 1)` for `PlaneStress`.
 - Each `dirichlet` entry specifies either `"group"` (physical group name or numeric tag string) or `"node"` (0-based node index), plus constrained `components` (`0` = x, `1` = y, `2` = z) and optional `"value"` (defaults to `0.0`). Group names resolve to a single `(dimension, tag)` entry (preferring `mesh.dim - 1` boundaries if a name is shared across dimensions, and never unioning across dimensions). A named non-domain group must have `group_dim < mesh.dim` (domain volume groups are rejected to prevent accidental whole-volume pinning); dimension-0 `Physical Point` groups resolve to their `Point` cells' nodes. Numeric tag strings search `dim - 1` boundary cells first and fall back to dimension-0 `Point` cells only if no `dim - 1` cells carry that tag.
 - The solver expects SI/metre-scale geometry consistent with the `det_j > 1e-14` Jacobian guard: micro- or nano-scale meshes expressed in metres (where element Jacobian determinants fall below `1e-14`) should be scaled to micrometres or similar length units.
-- `output_json` (optional) for linear cases writes `{ "u_full": [...], "reaction_sum": [...], "n_free_dof": ... }` with node-interleaved full displacement vector `u_full` of length `n_nodes * dim`. For J2 nonlinear cases it also writes `nodal_equivalent_plastic_strain`; Neo-Hookean omits that key.
+- `output_json` (optional) for linear cases writes `{ "u_full": [...], "reaction_sum": [...], "n_free_dof": ... }` with node-interleaved full displacement vector `u_full` of length `n_nodes * dim`. For J2 nonlinear cases it also writes `nodal_equivalent_plastic_strain`; Neo-Hookean omits that key. Phase-Field Fracture writes `u_full`, `reaction_sum`, `n_free_dof`, and `nodal_damage` (never a history field).
 
-See [`examples/README.md`](examples/README.md) for the example index and per-case operation guides: `examples/cantilever_q4/` (2D Quad4 linear cantilever), `examples/cantilever_3d/` (3D Hex8 linear cantilever), `examples/cantilever_plastic_2d/` (2D PlaneStrain Quad4 J2 plasticity), and `examples/block_hyperelastic_3d/` (3D Hex8 Neo-Hookean large deformation); all include a committed `mesh.msh`, `mesh.geo`, `case.json`, `README.md`, and `操作说明.md`.
+Phase-Field Fracture notes:
+- `fracture` is optional at the top level. When absent, the field is omitted on serialization and Phase 1/2 behavior and output shapes are unchanged. When present, the material must be `LinearElastic` (or omit `material.model`), and the geometry must be `PlaneStrain` or `ThreeDimensional` with Tri3/Quad4/Tet4/Hex8 cells; `PlaneStress` is rejected with `FRACTURE_PLANE_STRESS_UNSUPPORTED` and nonlinear materials are rejected with `FRACTURE_NOT_APPLICABLE`.
+- `fracture.model` is required and only `"PhaseFieldAT2"` is supported. `critical_energy_release_rate` ($G_c$) and `length_scale` ($\ell$) are required finite positive numbers. `residual_stiffness` defaults to `1e-8` and must satisfy `0 < k < 1`; `damage_tolerance` defaults to `1e-6` and must be finite positive. Invalid fields report `FRACTURE_CONFIG_INVALID`.
+- `initial_crack_group` is an optional named or numeric **Physical Group** (dimension `< mesh.dim`: curve/surface boundary group or 0-D point group; named groups prefer the `mesh.dim - 1` boundary dimension and never union across dimensions). Every node in the resolved group is fixed to the Damage Variable $d = 1$ and excluded from phase-field free DOFs; a missing or empty group reports `FRACTURE_INITIAL_CRACK_GROUP_INVALID`. Omitting it allows uncracked phase-field cases.
+- When `fracture` is present, the optional `nonlinear` block controls load stepping and staggered convergence: `max_iterations` is the maximum number of **Staggered Alternate Minimization** iterations per load step, `max_steps` includes cutback retries, and `initial_increment` / `min_increment` / `max_increment` control adaptive load-factor increments from 0 to 1. Defaults are unchanged from Phase 2 (`0.1`, `1e-4`, `0.25`, `25`, `1e-8`, `1e-8`, `1000`). Without `fracture`, supplying `nonlinear` with `LinearElastic` still reports `NONLINEAR_CONFIG_NOT_APPLICABLE`.
+- Phase-Field loads and non-zero prescribed Dirichlet values are Dead Loads scaled by the load factor from 0 to 1; homogeneous zero constraints stay zero; initial crack nodes remain fixed at $d = 1$ unscaled. Staggered convergence checks the mechanical relative residual, displacement increment norm, and maximum damage change (`damage_tolerance`). Validation collects all issues instead of failing fast.
+
+See [`examples/README.md`](examples/README.md) for the example index and per-case operation guides: `examples/cantilever_q4/` (2D Quad4 linear cantilever), `examples/cantilever_3d/` (3D Hex8 linear cantilever), `examples/cantilever_plastic_2d/` (2D PlaneStrain Quad4 J2 plasticity), `examples/block_hyperelastic_3d/` (3D Hex8 Neo-Hookean large deformation), `examples/sent_phase_field_2d/` (2D PlaneStrain Quad4 single-edge notched tension phase-field fracture), and `examples/notched_block_phase_field_3d/` (3D ThreeDimensional Hex8 notched block phase-field fracture); all include a committed `mesh.msh`, `mesh.geo`, `case.json`, `README.md`, and `操作说明.md`.
 
 ## Testing & Cross-Oracle Verification
 
@@ -142,11 +200,13 @@ Run the independent Python cross-oracle (uses only `numpy` and `scipy.sparse.lin
 uv run --no-project --with numpy --with scipy python scripts/oracle/verify_oracle.py
 ```
 
-The oracle covers the Phase 1 linear Q4/Tri3 reference cases (nodal displacements and reaction sums to `< 1e-8` relative error, keeping the existing linear assertions) and the Phase 2 nonlinear reference checks: an independent Python J2 linear-isotropic-hardening return-mapping reference for uniaxial loading/unloading/reloading cycles and an independent Neo-Hookean uniaxial analytical reference, cross-compared with Rust results at explicit tolerances; any mismatch makes the script exit non-zero.
+The oracle covers the Phase 1 linear Q4/Tri3 reference cases (nodal displacements and reaction sums to `< 1e-8` relative error, keeping the existing linear assertions), the Phase 2 nonlinear reference checks (an independent Python J2 linear-isotropic-hardening return-mapping reference for uniaxial loading/unloading/reloading cycles and an independent Neo-Hookean uniaxial analytical reference, cross-compared with Rust results at explicit tolerances), and the Phase 3 phase-field checks: an independent NumPy/SciPy 2D PlaneStrain Quad4 AT2 staggered reference (volumetric-deviatoric split, history field, residual stiffness, initial crack group, adaptive load stepping and cutback) cross-checked against the Rust public phase-field material API and CLI on a notched plate and a uniform compression case. The phase-field comparison covers final `u_full`, `nodal_damage`, VTU `Damage`, `reaction_sum`, load-step counts/factors, and max damage with explicit tolerances (`1e-7` relative displacement, `1e-5` relative damage, `1e-6` relative reaction), plus compression zero-driving-force and unloading/no-healing invariants. Any mismatch makes the script exit non-zero.
+
+The Rust test suite also includes the GUI Phase-Field rejection contract (`crates/rust-fem-gui/tests/phase_field_rejection_contract.rs`): opening a `case.json` containing `fracture` shows the CLI-only diagnostic and leaves the current project and files unchanged, while linear GUI workflows regression-pass. Default tests and the committed example meshes do not require Gmsh or a GPU; only regenerating a `mesh.geo` requires an external Gmsh CLI (>= 4.0).
 
 ## Roadmap
 
 1. **Phase 1 (complete):** Linear elasticity (Tri3, Quad4, Tet4, Hex8), analytic benchmarks, MMS convergence, and Python cross-oracle verification.
-2. **Phase 2 (current):** Material and geometric nonlinearity — J2 plasticity and Neo-Hookean hyperelasticity on Tri3/Quad4/Tet4/Hex8 in `PlaneStrain` and `ThreeDimensional`, adaptive load stepping, Newton–Raphson with consistent tangents, line search, cutback and structured failure diagnostics, nonlinear CLI/VTU/JSON output, GUI safe rejection of nonlinear cases, independent Python nonlinear oracle, and runnable examples.
-3. **Phase 3:** Damage mechanics and phase-field fracture.
-4. **Phase 4:** Contact mechanics, shell elements, and performance / HPC scaling.
+2. **Phase 2 (complete):** Material and geometric nonlinearity — J2 plasticity and Neo-Hookean hyperelasticity on Tri3/Quad4/Tet4/Hex8 in `PlaneStrain` and `ThreeDimensional`, adaptive load stepping, Newton–Raphson with consistent tangents, line search, cutback and structured failure diagnostics, nonlinear CLI/VTU/JSON output, GUI safe rejection of nonlinear cases, independent Python nonlinear oracle, and runnable examples.
+3. **Phase 3 (complete):** Phase-Field Fracture — AT2 small-strain brittle fracture with volumetric-deviatoric split, irreversible history field, initial crack Physical Groups, staggered alternate minimization with adaptive load stepping/cutback, Tri3/Quad4/Tet4/Hex8 in `PlaneStrain`/`ThreeDimensional`, CLI/VTU/JSON contracts, GUI safe rejection (CLI-only), verification benchmarks (analytic, MMS, 2D SENT, 3D notched block), independent Python cross-oracle, and runnable 2D/3D examples.
+4. **Phase 4 (planned):** Contact mechanics, shell elements, and performance / HPC scaling.

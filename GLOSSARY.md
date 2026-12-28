@@ -1,6 +1,6 @@
 # rust-fem
 
-Rust 实现的 2D/3D 有限元求解器及其桌面前后处理器，Phase 1 为线性弹性，Phase 2 扩展材料与几何非线性。
+Rust 实现的 2D/3D 有限元求解器及其桌面前后处理器，Phase 1 为线性弹性，Phase 2 扩展材料与几何非线性，Phase 3 增加相场断裂。
 
 ## Language
 
@@ -13,7 +13,7 @@ _Avoid_: 前端界面（未限定含义）、Web 前端、Nastran 前端
 _Avoid_: Gmsh 插件、Gmsh 外部工具
 
 **Analysis Case（工况）**：
-一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性或 Phase 2 非线性），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；一个项目目录对应一个 Analysis Case。
+一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性、Phase 2 非线性或 Phase 3 相场断裂），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；Phase 3 另含可选顶层 `fracture` 配置块；一个项目目录对应一个 Analysis Case。
 _Avoid_: Project（作为独立领域对象）、Load Case、Subcase
 
 **Mesh（网格）**：
@@ -33,11 +33,11 @@ Gmsh 中按 `(dimension, tag)` 唯一的拓扑实体分组（可为命名或未�
 _Avoid_: Entity Group、Boundary Name
 
 **Material（材料）**：
-每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**。
+每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**；Phase 3 中 `LinearElastic` 材料可与顶层 `fracture` 配置块组合启用 **Phase-Field Fracture**。
 _Avoid_: 材料集、区域材料
 
 **Nonlinear Static Analysis（非线性静力分析）**：
-按 **Load Step** 从零加载到总载荷、以 Newton–Raphson 求解静力平衡的分析流程；Phase 2 的 J2 塑性与 Neo-Hookean 超弹性共享该框架。
+按 **Load Step** 从零加载到总载荷、以 Newton–Raphson 求解静力平衡的分析流程；Phase 2 的 J2 塑性与 Neo-Hookean 超弹性共享该框架。**Phase-Field Fracture** 复用其 **Load Step**、**Load Factor**、**Dead Load** 与 cutback 约定，但以 **Staggered Alternate Minimization** 求解。
 _Avoid_: 非线性瞬态、显式动力学
 
 **Load Step（载荷步）**：
@@ -101,7 +101,7 @@ _Avoid_: Penalty Stiffness、Artificial Stiffness
 _Avoid_: Monolithic Newton、One-Way Coupling
 
 **Initial Crack（初始裂纹）**：
-通过 **Mesh** 的 **Physical Group** 标识、其节点在分析中固定为 **Damage Variable** $d=1$ 的预制裂纹或缺口区域。
+通过 **Mesh** 的 **Physical Group**（可为物理曲线、物理曲面或 0 维物理点组）标识、其节点在分析中固定为 **Damage Variable** $d=1$ 的预制裂纹或缺口区域。
 _Avoid_: Pre-Crack Nodes、Geometric Notch Selector
 
 **Boundary Conditions（边界条件）**：
@@ -125,7 +125,7 @@ _Avoid_: Point Load
 _Avoid_: Gravity（仅当其专指重力时）
 
 **Analysis Result（分析结果）**：
-一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力。
+一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力；Phase 3 **Phase-Field Fracture** 结果另含节点 **Damage Variable** 场 `nodal_damage`、各 **Load Step** 摘要以及总交错次数与 cutback 次数。
 _Avoid_: Output Set、Result File
 
 **Analysis Report（分析报告）**：
