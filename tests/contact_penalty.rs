@@ -627,6 +627,97 @@ fn combined_evaluation_rejects_inverted_element_without_masking_jacobian() {
     );
 }
 
+fn assert_sparse_contact_matches_dense(
+    model: &PenaltyContactModel,
+    u_active: &[f64],
+    u_open: &[f64],
+) {
+    let dense = model.evaluate(u_active).unwrap();
+    let sparse = model.evaluate_sparse(u_active, true).unwrap();
+    let residual_only = model.evaluate_sparse(u_active, false).unwrap();
+
+    assert_eq!(sparse.residual, dense.residual);
+    assert_eq!(sparse.diagnostics, dense.diagnostics);
+    assert_eq!(residual_only.residual, dense.residual);
+    assert_eq!(residual_only.diagnostics, dense.diagnostics);
+    assert!(
+        residual_only.tangent_entries.is_empty(),
+        "residual-only evaluation must not construct any tangent entries"
+    );
+    assert!(
+        !sparse.tangent_entries.is_empty(),
+        "active compression must produce tangent entries"
+    );
+
+    let n_total = dense.residual.len();
+    let mut reconstructed: DMatrix<f64> = DMatrix::zeros(n_total, n_total);
+    for entry in &sparse.tangent_entries {
+        assert!(entry.row >= entry.col, "entries must be lower-triangle");
+        assert!(entry.row < n_total && entry.col < n_total);
+        assert!(entry.value.is_finite());
+        reconstructed[(entry.row, entry.col)] += entry.value;
+        if entry.row != entry.col {
+            reconstructed[(entry.col, entry.row)] += entry.value;
+        }
+    }
+    for row in 0..n_total {
+        for col in 0..n_total {
+            assert_abs_diff_eq!(
+                reconstructed[(row, col)],
+                dense.tangent[(row, col)],
+                epsilon = 1e-12
+            );
+        }
+    }
+
+    let opened_dense = model.evaluate(u_open).unwrap();
+    let opened_sparse = model.evaluate_sparse(u_open, true).unwrap();
+    let opened_residual_only = model.evaluate_sparse(u_open, false).unwrap();
+    assert_eq!(opened_dense.diagnostics.n_active_contacts, 0);
+    assert_eq!(opened_sparse.residual, opened_dense.residual);
+    assert_eq!(opened_sparse.diagnostics, opened_dense.diagnostics);
+    assert_eq!(opened_residual_only.residual, opened_dense.residual);
+    assert!(opened_sparse.tangent_entries.is_empty());
+    assert!(opened_residual_only.tangent_entries.is_empty());
+    assert!(opened_dense.tangent.iter().all(|&value| value == 0.0));
+}
+
+#[test]
+fn sparse_contact_evaluation_matches_dense_and_skips_tangent_on_residual_only() {
+    let mesh_2d = stacked_quad_2d();
+    let material_2d = linear_material(ElasticityKind::PlaneStrain, 1000.0);
+    let model_2d =
+        PenaltyContactModel::from_config(&mesh_2d, &contact_config(Some(800.0)), &material_2d)
+            .unwrap();
+    let mut u_active_2d = vec![0.0_f64; mesh_2d.nodes.len() * 2];
+    for node in 0..mesh_2d.nodes.len() {
+        u_active_2d[node * 2] = 0.006 * node as f64;
+        u_active_2d[node * 2 + 1] = if node >= 4 { -0.035 } else { 0.004 };
+    }
+    let mut u_open_2d = vec![0.0_f64; mesh_2d.nodes.len() * 2];
+    for node in 4..8 {
+        u_open_2d[node * 2 + 1] = 0.02;
+    }
+    assert_sparse_contact_matches_dense(&model_2d, &u_active_2d, &u_open_2d);
+
+    let mesh_3d = stacked_hex_3d();
+    let material_3d = j2_material(ElasticityKind::ThreeDimensional, 1200.0);
+    let model_3d =
+        PenaltyContactModel::from_config(&mesh_3d, &contact_config(Some(600.0)), &material_3d)
+            .unwrap();
+    let mut u_active_3d = vec![0.0_f64; mesh_3d.nodes.len() * 3];
+    for node in 0..mesh_3d.nodes.len() {
+        u_active_3d[node * 3] = 0.004 * node as f64;
+        u_active_3d[node * 3 + 1] = 0.003 * (node % 4) as f64;
+        u_active_3d[node * 3 + 2] = if node >= 8 { -0.03 } else { 0.003 };
+    }
+    let mut u_open_3d = vec![0.0_f64; mesh_3d.nodes.len() * 3];
+    for node in 8..16 {
+        u_open_3d[node * 3 + 2] = 0.02;
+    }
+    assert_sparse_contact_matches_dense(&model_3d, &u_active_3d, &u_open_3d);
+}
+
 #[test]
 fn standalone_assembled_contact_matches_model_evaluate() {
     let mesh = stacked_quad_2d();

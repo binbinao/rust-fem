@@ -9,14 +9,16 @@ use rust_fem::analysis::{
     AnalysisReport, ContactLoadStepSummary, ContactSummary, NonlinearAnalysisResult,
 };
 use rust_fem::contact::{
-    AUTO_PENALTY_FACTOR, automatic_penalty_stiffness, harmonic_mean_youngs_modulus,
-    min_master_characteristic_size, resolve_penalty_stiffness, validate_penalty_stiffness,
+    AUTO_PENALTY_FACTOR, ContactMaterial, automatic_penalty_stiffness,
+    harmonic_mean_youngs_modulus, min_master_characteristic_size, resolve_penalty_contact_pairs,
+    resolve_penalty_stiffness, validate_penalty_stiffness,
 };
+use rust_fem::error::FemError;
 use rust_fem::io::{
     CaseConfig, ContactConfig, ContactPairConfig, FractureConfig, FractureModel, MaterialSpec,
     ShellConfig, write_nonlinear_json_result,
 };
-use rust_fem::material::{ElasticityKind, MaterialModel};
+use rust_fem::material::{ElasticityKind, LinearElastic, MaterialModel};
 use rust_fem::mesh::{PhysicalGroup, structured_hex, structured_quad};
 use rust_fem::validation::{ValidationCode, ValidationIssue, ValidationTarget, validate};
 
@@ -525,6 +527,101 @@ fn contact_validation_rejects_invalid_pairs_groups_and_penalties() {
     let issues = validate(&ghost_mesh, &cfg);
     assert_code_only(&issues, ValidationCode::ContactGroupInvalid);
     assert_target_field(&issues, "contact.pairs[0].master");
+}
+
+#[test]
+fn validation_and_solver_share_contact_group_resolution_errors() {
+    let mesh = structured_quad(2, 2, 2.0, 1.0, false);
+    let mut ghost_mesh = mesh.clone();
+    ghost_mesh.physical_groups.push(PhysicalGroup {
+        dimension: 1,
+        tag: 99,
+        name: Some("ghost".into()),
+    });
+    let material = ContactMaterial::LinearElastic(
+        LinearElastic::new(200.0e9, 0.3, ElasticityKind::PlaneStrain).unwrap(),
+    );
+    let cases: [(&rust_fem::mesh::Mesh, &str, &str, ValidationCode, &str); 7] = [
+        (
+            &mesh,
+            "",
+            "bottom",
+            ValidationCode::ContactPairInvalid,
+            "contact.pairs[0].master",
+        ),
+        (
+            &mesh,
+            "top",
+            "   ",
+            ValidationCode::ContactPairInvalid,
+            "contact.pairs[0].slave",
+        ),
+        (
+            &mesh,
+            "nope",
+            "bottom",
+            ValidationCode::ContactGroupInvalid,
+            "contact.pairs[0].master",
+        ),
+        (
+            &mesh,
+            "top",
+            "nope",
+            ValidationCode::ContactGroupInvalid,
+            "contact.pairs[0].slave",
+        ),
+        (
+            &mesh,
+            "domain",
+            "bottom",
+            ValidationCode::ContactGroupInvalid,
+            "contact.pairs[0].master",
+        ),
+        (
+            &mesh,
+            "10",
+            "bottom",
+            ValidationCode::ContactGroupInvalid,
+            "contact.pairs[0].master",
+        ),
+        (
+            &ghost_mesh,
+            "ghost",
+            "bottom",
+            ValidationCode::ContactGroupInvalid,
+            "contact.pairs[0].master",
+        ),
+    ];
+
+    for (case_mesh, master, slave, expected_code, expected_field) in cases {
+        let cfg = case(
+            MaterialModel::LinearElastic,
+            ElasticityKind::PlaneStrain,
+            contact(vec![pair(master, slave, None)]),
+        );
+        let issues = validate(case_mesh, &cfg);
+        let issue = issues
+            .iter()
+            .find(|issue| {
+                matches!(
+                    &issue.target,
+                    ValidationTarget::ConfigField(path) if path == expected_field
+                )
+            })
+            .unwrap_or_else(|| panic!("missing {expected_field} issue: {issues:#?}"));
+        assert_eq!(issue.code, expected_code);
+
+        let error =
+            resolve_penalty_contact_pairs(case_mesh, cfg.contact.as_ref().unwrap(), &material)
+                .expect_err("invalid contact group must fail solver resolution");
+        match error {
+            FemError::Config(message) => assert_eq!(
+                message, issue.message,
+                "validation and solver resolution messages drifted for {master:?}/{slave:?}"
+            ),
+            other => panic!("expected FemError::Config, got {other:?}"),
+        }
+    }
 }
 
 #[test]

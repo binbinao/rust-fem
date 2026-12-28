@@ -39,11 +39,13 @@
 //! - slave/master and master/slave: `-k_n N_a n⊗n`,
 //! - master/master: `+k_n N_a N_b n⊗n`.
 //!
-//! The contribution is assembled into full node-interleaved DOF vectors and a
-//! dense symmetric tangent for contract testing and the shared material
-//! evaluation seam; active-set Newton/load stepping is built on top of this
-//! contract in later tickets. Jacobian positivity is owned by
-//! [`crate::workspace::FemWorkspace`] and `det(J)` is never masked with `abs`.
+//! The contribution is assembled into full node-interleaved DOF vectors and
+//! symmetric tangent entries: [`PenaltyContactModel::evaluate_sparse`] returns
+//! lower-triangle scatter entries used directly by the production active-set
+//! Newton/load-stepping path, while [`PenaltyContactModel::evaluate`] keeps a
+//! dense tangent for contract testing and the shared material evaluation seam.
+//! Jacobian positivity is owned by [`crate::workspace::FemWorkspace`] and
+//! `det(J)` is never masked with `abs`.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -61,6 +63,7 @@ use crate::workspace::FemWorkspace;
 
 use super::broad_phase::broad_phase_candidates;
 use super::geometry::{ContactPairGeometry, extract_contact_pair_geometry};
+use super::groups::{ContactGroupRole, resolve_contact_boundary_group};
 use super::nts::{NtsProjection, narrow_phase_projections};
 use super::{
     min_master_characteristic_size, resolve_penalty_stiffness, validate_penalty_stiffness,
@@ -282,8 +285,14 @@ pub fn resolve_penalty_contact_pairs(
     let e_ref = material.youngs_modulus();
     let mut resolved = Vec::with_capacity(contact.pairs.len());
     for (pair_index, pair) in contact.pairs.iter().enumerate() {
-        let master_tag = resolve_contact_boundary_tag(mesh, pair_index, "master", &pair.master)?;
-        let slave_tag = resolve_contact_boundary_tag(mesh, pair_index, "slave", &pair.slave)?;
+        let master_tag = resolve_contact_boundary_group(
+            mesh,
+            pair_index,
+            ContactGroupRole::Master,
+            &pair.master,
+        )?;
+        let slave_tag =
+            resolve_contact_boundary_group(mesh, pair_index, ContactGroupRole::Slave, &pair.slave)?;
         if master_tag == slave_tag {
             return Err(FemError::Config(format!(
                 "contact.pairs[{pair_index}] master and slave must be distinct boundary groups, both resolve to group tag {master_tag}"
@@ -299,72 +308,6 @@ pub fn resolve_penalty_contact_pairs(
         });
     }
     Ok(resolved)
-}
-
-fn resolve_contact_boundary_tag(
-    mesh: &Mesh,
-    pair_index: usize,
-    role: &str,
-    value: &str,
-) -> Result<i32, FemError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(FemError::Config(format!(
-            "contact.pairs[{pair_index}].{role} must not be empty"
-        )));
-    }
-    let boundary_dim = mesh.dim - 1;
-    if let Some(group) = mesh
-        .physical_groups
-        .iter()
-        .find(|group| group.dimension == boundary_dim && group.name.as_deref() == Some(trimmed))
-    {
-        mesh.boundary_cells(group.tag).map_err(|error| {
-            FemError::Config(format!(
-                "contact.pairs[{pair_index}].{role} group '{trimmed}' cannot be resolved as a non-empty boundary group: {error}"
-            ))
-        })?;
-        return Ok(group.tag);
-    }
-    if let Some(group) = mesh
-        .physical_groups
-        .iter()
-        .find(|group| group.name.as_deref() == Some(trimmed))
-    {
-        return Err(FemError::Config(format!(
-            "contact.pairs[{pair_index}].{role} group '{trimmed}' has dimension {} (must be boundary dimension {boundary_dim})",
-            group.dimension
-        )));
-    }
-    if let Ok(tag) = trimmed.parse::<i32>() {
-        if let Some(group) = mesh
-            .physical_groups
-            .iter()
-            .find(|group| group.dimension == boundary_dim && group.tag == tag)
-        {
-            mesh.boundary_cells(group.tag).map_err(|error| {
-                FemError::Config(format!(
-                    "contact.pairs[{pair_index}].{role} group tag {tag} cannot be resolved as a non-empty boundary group: {error}"
-                ))
-            })?;
-            return Ok(group.tag);
-        }
-        if let Some(group) = mesh.physical_groups.iter().find(|group| group.tag == tag) {
-            return Err(FemError::Config(format!(
-                "contact.pairs[{pair_index}].{role} numeric group tag {tag} has dimension {} (must be boundary dimension {boundary_dim})",
-                group.dimension
-            )));
-        }
-        mesh.boundary_cells(tag).map_err(|error| {
-            FemError::Config(format!(
-                "contact.pairs[{pair_index}].{role} group tag {tag} cannot be resolved as a non-empty boundary group: {error}"
-            ))
-        })?;
-        return Ok(tag);
-    }
-    Err(FemError::Config(format!(
-        "contact.pairs[{pair_index}].{role} group '{trimmed}' was not found"
-    )))
 }
 
 /// One fixed reference-geometry NTS contact constraint: a slave node paired
@@ -539,10 +482,51 @@ impl PenaltyContactModel {
     /// contribution `∂Π_c/∂u` (`R = f_int - f_ext` convention) and the tangent
     /// is its symmetric positive semidefinite derivative.
     ///
+    /// This dense contract seam is kept for standalone evaluation and tests;
+    /// production Newton/line-search evaluation uses
+    /// [`Self::evaluate_sparse`] so no `n_total x n_total` tangent is ever
+    /// allocated for large contact meshes.
+    ///
     /// # Errors
     /// - [`FemError::Config`] for wrong-length or non-finite displacement.
     /// - [`FemError::Mesh`] if an evaluated gap is non-finite.
     pub fn evaluate(&self, u_full: &[f64]) -> Result<ContactContribution, FemError> {
+        let sparse = self.evaluate_sparse(u_full, true)?;
+        let n_total = self.n_nodes * self.dim;
+        let mut tangent = DMatrix::zeros(n_total, n_total);
+        for entry in &sparse.tangent_entries {
+            tangent[(entry.row, entry.col)] += entry.value;
+            if entry.row != entry.col {
+                tangent[(entry.col, entry.row)] += entry.value;
+            }
+        }
+        Ok(ContactContribution {
+            residual: sparse.residual,
+            tangent,
+            diagnostics: sparse.diagnostics,
+        })
+    }
+
+    /// Evaluate the active normal penalty contact contribution at `u_full`
+    /// with sparse tangent scatter entries.
+    ///
+    /// `u_full` is the full node-interleaved displacement vector of length
+    /// `n_nodes * dim`. The residual is always assembled; when `need_tangent`
+    /// is `false` no tangent work or storage is performed, so residual-only
+    /// Newton/line-search evaluations stay `O(n_constraints * dim^2)` without
+    /// any `n_total x n_total` allocation. When `need_tangent` is `true`,
+    /// [`SparseContactContribution::tangent_entries`] lists lower-triangle
+    /// (`row >= col`) symmetric tangent entries that scatter directly into the
+    /// free-DOF CSR slots.
+    ///
+    /// # Errors
+    /// - [`FemError::Config`] for wrong-length or non-finite displacement.
+    /// - [`FemError::Mesh`] if an evaluated gap is non-finite.
+    pub fn evaluate_sparse(
+        &self,
+        u_full: &[f64],
+        need_tangent: bool,
+    ) -> Result<SparseContactContribution, FemError> {
         let n_total = self.n_nodes * self.dim;
         if u_full.len() != n_total {
             return Err(FemError::Config(format!(
@@ -559,7 +543,7 @@ impl PenaltyContactModel {
         }
 
         let mut residual = vec![0.0_f64; n_total];
-        let mut tangent = DMatrix::zeros(n_total, n_total);
+        let mut tangent_entries = Vec::new();
         let mut nodal_contact_pressure = vec![0.0_f64; self.n_nodes];
         let mut contacts = Vec::with_capacity(self.constraints.len());
         let mut n_active_contacts = 0usize;
@@ -616,45 +600,48 @@ impl PenaltyContactModel {
                     }
                 }
 
-                // Symmetric PSD tangent k_n (n⊗n) ⊗ (v⊗v), v = e_s - Σ N_a e_m_a.
-                let slave_base = constraint.slave_node * dim;
-                for a in 0..dim {
-                    for b in 0..dim {
-                        let value = k_n * normal[a] * normal[b];
-                        tangent[(slave_base + a, slave_base + b)] += value;
+                if need_tangent {
+                    // Symmetric PSD rank-one tangent k_n (v⊗v) with
+                    // v = e_s - Σ N_a e_m_a in node-interleaved DOF order.
+                    // Only the lower triangle is emitted once; shared DOFs
+                    // between constraints accumulate as duplicate entries.
+                    let mut coefficients: Vec<(usize, f64)> =
+                        Vec::with_capacity((1 + constraint.master_nodes.len()) * dim);
+                    for (component, &normal_component) in normal.iter().enumerate().take(dim) {
+                        coefficients
+                            .push((constraint.slave_node * dim + component, normal_component));
                     }
-                }
-                for (&node, &weight) in constraint
-                    .master_nodes
-                    .iter()
-                    .zip(&constraint.master_weights)
-                {
-                    let master_base = node * dim;
-                    for a in 0..dim {
-                        for b in 0..dim {
-                            let value = -k_n * weight * normal[a] * normal[b];
-                            tangent[(slave_base + a, master_base + b)] += value;
-                            tangent[(master_base + a, slave_base + b)] += value;
-                        }
-                    }
-                }
-                for (&node_a, &weight_a) in constraint
-                    .master_nodes
-                    .iter()
-                    .zip(&constraint.master_weights)
-                {
-                    let base_a = node_a * dim;
-                    for (&node_b, &weight_b) in constraint
+                    for (&node, &weight) in constraint
                         .master_nodes
                         .iter()
                         .zip(&constraint.master_weights)
                     {
-                        let base_b = node_b * dim;
-                        let factor = k_n * weight_a * weight_b;
-                        for a in 0..dim {
-                            for b in 0..dim {
-                                tangent[(base_a + a, base_b + b)] += factor * normal[a] * normal[b];
+                        for (component, &normal_component) in normal.iter().enumerate().take(dim) {
+                            let dof = node * dim + component;
+                            let coefficient = -weight * normal_component;
+                            if let Some((_, existing)) = coefficients
+                                .iter_mut()
+                                .find(|(existing_dof, _)| *existing_dof == dof)
+                            {
+                                *existing += coefficient;
+                            } else {
+                                coefficients.push((dof, coefficient));
                             }
+                        }
+                    }
+                    for i in 0..coefficients.len() {
+                        let (dof_i, coeff_i) = coefficients[i];
+                        for &(dof_j, coeff_j) in &coefficients[..=i] {
+                            let value = k_n * coeff_i * coeff_j;
+                            if value == 0.0 {
+                                continue;
+                            }
+                            let (row, col) = if dof_i >= dof_j {
+                                (dof_i, dof_j)
+                            } else {
+                                (dof_j, dof_i)
+                            };
+                            tangent_entries.push(ContactTangentEntry { row, col, value });
                         }
                     }
                 }
@@ -684,9 +671,9 @@ impl PenaltyContactModel {
             nodal_contact_pressure,
             contacts,
         };
-        Ok(ContactContribution {
+        Ok(SparseContactContribution {
             residual,
-            tangent,
+            tangent_entries,
             diagnostics,
         })
     }
@@ -742,6 +729,30 @@ pub struct ContactDiagnostics {
     pub nodal_contact_pressure: Vec<f64>,
     /// Deterministic per-contact current states.
     pub contacts: Vec<PenaltyContactState>,
+}
+
+/// One lower-triangle (`row >= col`) sparse contact tangent entry in global
+/// node-interleaved DOF order.
+///
+/// Dense consumers symmetrize an entry into `(row, col)` and `(col, row)` when
+/// `row != col`. Multiple active constraints may emit duplicate entries for
+/// shared master-facet DOFs; consumers sum all entries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContactTangentEntry {
+    pub row: usize,
+    pub col: usize,
+    pub value: f64,
+}
+
+/// Contact internal-force residual, sparse symmetric tangent entries and
+/// diagnostics for one evaluated displacement state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SparseContactContribution {
+    /// Contact internal force `∂Π_c/∂u` (length `n_nodes * dim`).
+    pub residual: Vec<f64>,
+    /// Lower-triangle tangent entries; empty when evaluated residual-only.
+    pub tangent_entries: Vec<ContactTangentEntry>,
+    pub diagnostics: ContactDiagnostics,
 }
 
 /// Contact internal-force residual and symmetric tangent contribution in full
