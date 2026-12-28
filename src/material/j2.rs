@@ -58,9 +58,9 @@ impl J2Plasticity {
         yield_stress: f64,
         hardening_modulus: f64,
     ) -> FemResult<Self> {
-        if matches!(kind, ElasticityKind::PlaneStress) {
+        if matches!(kind, ElasticityKind::PlaneStress | ElasticityKind::Shell) {
             return Err(FemError::InvalidMaterial(
-                "J2Plasticity does not support PlaneStress; use PlaneStrain or ThreeDimensional"
+                "J2Plasticity does not support PlaneStress or Shell; use PlaneStrain or ThreeDimensional"
                     .into(),
             ));
         }
@@ -88,7 +88,7 @@ impl J2Plasticity {
         match self.kind {
             ElasticityKind::PlaneStrain => 3,
             ElasticityKind::ThreeDimensional => 6,
-            ElasticityKind::PlaneStress => 0,
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => 0,
         }
     }
 
@@ -131,9 +131,9 @@ impl J2Plasticity {
                 total[3] = strain[2];
             }
             ElasticityKind::ThreeDimensional => total.copy_from_slice(strain),
-            ElasticityKind::PlaneStress => {
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => {
                 return Err(FemError::InvalidMaterial(
-                    "J2Plasticity does not support PlaneStress".into(),
+                    "J2Plasticity does not support PlaneStress or Shell".into(),
                 ));
             }
         }
@@ -287,9 +287,9 @@ impl J2Plasticity {
         let active: Vec<usize> = match self.kind {
             ElasticityKind::PlaneStrain => ACTIVE_PLANE_STRAIN.to_vec(),
             ElasticityKind::ThreeDimensional => (0..6).collect(),
-            ElasticityKind::PlaneStress => {
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => {
                 return Err(FemError::InvalidMaterial(
-                    "J2Plasticity does not support PlaneStress".into(),
+                    "J2Plasticity does not support PlaneStress or Shell".into(),
                 ));
             }
         };

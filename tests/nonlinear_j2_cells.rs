@@ -38,6 +38,8 @@ fn base_case(material: MaterialSpec, nonlinear: Option<NonlinearConfig>) -> Case
         output_json: None,
         nonlinear,
         fracture: None,
+        shell: None,
+        contact: None,
     }
 }
 
@@ -730,7 +732,7 @@ fn assert_cutback_rolls_back_state(
         ElasticityKind::ThreeDimensional => {
             assert_uniaxial_field_3d(mesh, face_measure, traction, &factors, &result);
         }
-        ElasticityKind::PlaneStress => unreachable!(),
+        ElasticityKind::PlaneStress | ElasticityKind::Shell => unreachable!(),
     }
 }
 

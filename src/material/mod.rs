@@ -70,6 +70,9 @@ pub enum ElasticityKind {
     PlaneStress,
     PlaneStrain,
     ThreeDimensional,
+    /// Linear shell material: plane-stress constitutive behavior on a
+    /// topological 2D Quad4 surface mesh with 6 DOF/node.
+    Shell,
 }
 
 pub(crate) fn is_valid_youngs_modulus(youngs_modulus: f64) -> bool {
@@ -78,7 +81,7 @@ pub(crate) fn is_valid_youngs_modulus(youngs_modulus: f64) -> bool {
 
 pub(crate) fn poisson_upper_bound(kind: ElasticityKind) -> f64 {
     match kind {
-        ElasticityKind::PlaneStress => 1.0,
+        ElasticityKind::PlaneStress | ElasticityKind::Shell => 1.0,
         ElasticityKind::PlaneStrain | ElasticityKind::ThreeDimensional => 0.5,
     }
 }
@@ -178,7 +181,7 @@ impl LinearElastic {
         let nu = self.poisson_ratio;
         let g = self.shear_modulus();
         match self.kind {
-            ElasticityKind::PlaneStress => {
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => {
                 let c = e / (1.0 - nu * nu);
                 DMatrix::from_row_slice(3, 3, &[c, c * nu, 0.0, c * nu, c, 0.0, 0.0, 0.0, g])
             }
@@ -234,7 +237,7 @@ impl ConstitutiveModel for LinearElastic {
 
     fn strain_dim(&self) -> usize {
         match self.kind {
-            ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain => 3,
+            ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain | ElasticityKind::Shell => 3,
             ElasticityKind::ThreeDimensional => 6,
         }
     }
@@ -303,7 +306,9 @@ mod tests {
         ] {
             let mat = LinearElastic::new(e, nu, kind).unwrap();
             let shear_positions: &[usize] = match kind {
-                ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain => &[2],
+                ElasticityKind::PlaneStress
+                | ElasticityKind::PlaneStrain
+                | ElasticityKind::Shell => &[2],
                 ElasticityKind::ThreeDimensional => &[3, 4, 5],
             };
             for &tau_idx in shear_positions {

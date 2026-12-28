@@ -60,6 +60,8 @@ fn phase_field_cfg(
         output_json: None,
         nonlinear: Some(nonlinear),
         fracture: Some(fracture),
+        shell: None,
+        contact: None,
     }
 }
 
