@@ -1,0 +1,47 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "youngs_modulus": 210000.0,
+    "poisson_ratio": 0.3,
+    "kind": "PlaneStrain"
+  },
+  "fracture": {
+    "model": "PhaseFieldAT2",
+    "critical_energy_release_rate": 0.5,
+    "length_scale": 0.05,
+    "residual_stiffness": 1e-8,
+    "initial_crack_group": "crack",
+    "damage_tolerance": 1e-6
+  },
+  "nonlinear": {
+    "initial_increment": 0.25,
+    "min_increment": 0.0001,
+    "max_increment": 0.25,
+    "max_iterations": 100,
+    "residual_tolerance": 1e-8,
+    "displacement_tolerance": 1e-8,
+    "max_steps": 1000
+  },
+  "dirichlet": [
+    {
+      "group": "bottom",
+      "components": [1],
+      "value": 0.0
+    },
+    {
+      "group": "top",
+      "components": [1],
+      "value": 0.002
+    },
+    {
+      "group": "origin",
+      "components": [0],
+      "value": 0.0
+    }
+  ],
+  "surface_tractions": [],
+  "nodal_forces": [],
+  "body_force": [0.0, 0.0, 0.0],
+  "output_vtu": "sent_phase_field_out.vtu",
+  "output_json": "sent_phase_field_out.json"
+}
