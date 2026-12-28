@@ -1,8 +1,23 @@
+use std::time::{Duration, Instant};
+
 use crate::error::{FemError, FemResult};
 use faer::linalg::solvers::Solve;
 use faer::sparse::linalg::solvers::{Llt, SymbolicLlt};
 use faer::sparse::{SparseColMat, Triplet};
 use faer::{Mat, Side};
+
+/// Phase timings for the crate-private opt-in benchmark solver path.
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct SolveTimings {
+    pub(crate) sparse_build: Duration,
+    pub(crate) symbolic: Duration,
+    pub(crate) numeric: Duration,
+    pub(crate) solve: Duration,
+    pub(crate) residual_check: Duration,
+    pub(crate) total: Duration,
+    pub(crate) relative_residual: f64,
+}
 
 /// Solves a symmetric positive-definite linear system `A x = b` given by
 /// lower-triangle triplets (`row >= col`) and a right-hand side `rhs`.
@@ -15,6 +30,29 @@ pub fn solve_spd_triplets(
     lower_triplets: &[(usize, usize, f64)],
     rhs: &[f64],
 ) -> FemResult<Vec<f64>> {
+    solve_spd_triplets_inner(n, lower_triplets, rhs, &mut None)
+}
+
+/// Same solve as [`solve_spd_triplets`] while recording per-phase timings for
+/// the opt-in core benchmark. Production callers use [`solve_spd_triplets`].
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn solve_spd_triplets_timed(
+    n: usize,
+    lower_triplets: &[(usize, usize, f64)],
+    rhs: &[f64],
+) -> FemResult<(Vec<f64>, SolveTimings)> {
+    let mut timings = Some(SolveTimings::default());
+    let solution = solve_spd_triplets_inner(n, lower_triplets, rhs, &mut timings)?;
+    Ok((solution, timings.unwrap_or_default()))
+}
+
+fn solve_spd_triplets_inner(
+    n: usize,
+    lower_triplets: &[(usize, usize, f64)],
+    rhs: &[f64],
+    timings: &mut Option<SolveTimings>,
+) -> FemResult<Vec<f64>> {
+    let total_start = timings.is_some().then(Instant::now);
     if rhs.len() != n {
         return Err(FemError::SolverFailed(format!(
             "rhs length {} does not match system size {n}",
@@ -47,22 +85,38 @@ pub fn solve_spd_triplets(
         triplets.push(Triplet::new(row, col, val));
     }
 
+    let build_start = timings.is_some().then(Instant::now);
     if n == 0 {
+        if let Some(t) = timings {
+            t.total = total_start.map(|s| s.elapsed()).unwrap_or_default();
+        }
         return Ok(Vec::new());
     }
 
     let mat = SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &triplets)
         .map_err(|e| FemError::SolverFailed(format!("failed to build sparse matrix: {e}")))?;
+    if let Some(t) = timings {
+        t.sparse_build = build_start.map(|s| s.elapsed()).unwrap_or_default();
+    }
 
+    let symbolic_start = timings.is_some().then(Instant::now);
     let symbolic = SymbolicLlt::try_new(mat.symbolic(), Side::Lower)
         .map_err(|e| FemError::SolverFailed(format!("symbolic Cholesky failed: {e}")))?;
+    if let Some(t) = timings {
+        t.symbolic = symbolic_start.map(|s| s.elapsed()).unwrap_or_default();
+    }
 
+    let numeric_start = timings.is_some().then(Instant::now);
     let llt = Llt::try_new_with_symbolic(symbolic, mat.as_ref(), Side::Lower).map_err(|e| {
         FemError::SolverFailed(format!(
             "numeric Cholesky failed (non-SPD or singular): {e}"
         ))
     })?;
+    if let Some(t) = timings {
+        t.numeric = numeric_start.map(|s| s.elapsed()).unwrap_or_default();
+    }
 
+    let solve_start = timings.is_some().then(Instant::now);
     let mut x_mat = Mat::<f64>::from_fn(n, 1, |i, _| rhs[i]);
     llt.solve_in_place(x_mat.as_mut());
 
@@ -72,7 +126,11 @@ pub fn solve_spd_triplets(
             "solution contains non-finite values".to_string(),
         ));
     }
+    if let Some(t) = timings {
+        t.solve = solve_start.map(|s| s.elapsed()).unwrap_or_default();
+    }
 
+    let residual_start = timings.is_some().then(Instant::now);
     // Compute residual r = b - A*x with symmetric expansion of lower triangle.
     let mut ax = vec![0.0_f64; n];
     for &(row, col, val) in lower_triplets {
@@ -93,6 +151,11 @@ pub fn solve_spd_triplets(
         return Err(FemError::SolverFailed(format!(
             "relative residual {rel_residual:.3e} exceeds tolerance 1e-10"
         )));
+    }
+    if let Some(t) = timings {
+        t.residual_check = residual_start.map(|s| s.elapsed()).unwrap_or_default();
+        t.total = total_start.map(|s| s.elapsed()).unwrap_or_default();
+        t.relative_residual = rel_residual;
     }
 
     Ok(x)

@@ -15,3 +15,6 @@ pub mod solver;
 pub mod validation;
 
 pub use error::{FemError, FemResult};
+
+#[cfg(test)]
+mod benchmark;
