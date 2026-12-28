@@ -164,80 +164,18 @@ pub fn build_dirichlet_dofs(
 
 /// Compute integrated surface traction resultant `[Fx, Fy, Fz]` on boundary faces/edges.
 fn traction_resultant(mesh: &Mesh, tractions: &[SurfaceTraction]) -> Result<[f64; 3], FemError> {
+    if tractions.is_empty() {
+        return Ok([0.0_f64; 3]);
+    }
+    let topology = mesh.topology()?;
     let mut f_tot = [0.0_f64; 3];
 
     for st in tractions {
         let tag = mesh.find_physical_tag(mesh.dim - 1, &st.physical_name_or_tag)?;
-        let bcells = mesh.boundary_cells(tag)?;
-        for cell in bcells {
-            match (mesh.dim, cell.cell_type) {
-                (2, CellType::Line2) => {
-                    let x0 = mesh.nodes[cell.nodes[0]];
-                    let x1 = mesh.nodes[cell.nodes[1]];
-                    let l = ((x1[0] - x0[0]).powi(2) + (x1[1] - x0[1]).powi(2)).sqrt();
-                    for (f, &t) in f_tot.iter_mut().zip(st.traction.iter()) {
-                        *f += t * l;
-                    }
-                }
-                (3, CellType::Tri3) | (3, CellType::Quad4) => {
-                    let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&n| mesh.nodes[n]).collect();
-                    let area = match cell.cell_type {
-                        CellType::Tri3 => {
-                            let u = [
-                                coords[1][0] - coords[0][0],
-                                coords[1][1] - coords[0][1],
-                                coords[1][2] - coords[0][2],
-                            ];
-                            let v = [
-                                coords[2][0] - coords[0][0],
-                                coords[2][1] - coords[0][1],
-                                coords[2][2] - coords[0][2],
-                            ];
-                            let cx = u[1] * v[2] - u[2] * v[1];
-                            let cy = u[2] * v[0] - u[0] * v[2];
-                            let cz = u[0] * v[1] - u[1] * v[0];
-                            0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
-                        }
-                        CellType::Quad4 => {
-                            let mut area = 0.0;
-                            let xi_g = 1.0 / 3.0_f64.sqrt();
-                            for (xi, eta) in
-                                [(-xi_g, -xi_g), (xi_g, -xi_g), (xi_g, xi_g), (-xi_g, xi_g)]
-                            {
-                                let dn = [
-                                    [-0.25 * (1.0 - eta), -0.25 * (1.0 - xi)],
-                                    [0.25 * (1.0 - eta), -0.25 * (1.0 + xi)],
-                                    [0.25 * (1.0 + eta), 0.25 * (1.0 + xi)],
-                                    [-0.25 * (1.0 + eta), 0.25 * (1.0 - xi)],
-                                ];
-                                let mut j_s = [[0.0_f64; 2]; 3];
-                                for a in 0..4 {
-                                    for i in 0..3 {
-                                        for j in 0..2 {
-                                            j_s[i][j] += dn[a][j] * coords[a][i];
-                                        }
-                                    }
-                                }
-                                let g00 = j_s[0][0] * j_s[0][0]
-                                    + j_s[1][0] * j_s[1][0]
-                                    + j_s[2][0] * j_s[2][0];
-                                let g01 = j_s[0][0] * j_s[0][1]
-                                    + j_s[1][0] * j_s[1][1]
-                                    + j_s[2][0] * j_s[2][1];
-                                let g11 = j_s[0][1] * j_s[0][1]
-                                    + j_s[1][1] * j_s[1][1]
-                                    + j_s[2][1] * j_s[2][1];
-                                area += (g00 * g11 - g01 * g01).max(0.0).sqrt();
-                            }
-                            area
-                        }
-                        _ => unreachable!(),
-                    };
-                    for (f, &t) in f_tot.iter_mut().zip(st.traction.iter()) {
-                        *f += t * area;
-                    }
-                }
-                _ => {}
+        for cell_index in topology.boundary_cell_indices(tag)? {
+            let size = topology.boundary_cell_size(cell_index)?;
+            for (f, &t) in f_tot.iter_mut().zip(st.traction.iter()) {
+                *f += t * size;
             }
         }
     }
