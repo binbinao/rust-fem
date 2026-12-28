@@ -10,9 +10,12 @@ fn case_2d(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> Cas
     CaseConfig {
         mesh_path: "unused.msh".into(),
         material: MaterialSpec {
+            model: rust_fem::material::MaterialModel::LinearElastic,
             youngs_modulus,
             poisson_ratio,
             kind,
+            yield_stress: None,
+            hardening_modulus: None,
         },
         dirichlet: Vec::new(),
         surface_tractions: Vec::new(),
@@ -20,6 +23,7 @@ fn case_2d(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> Cas
         body_force: [0.0; 3],
         output_vtu: None,
         output_json: None,
+        nonlinear: None,
     }
 }
 
@@ -759,4 +763,278 @@ fn hex8_jacobian_path_is_validated() {
             ..
         }
     ));
+}
+
+#[test]
+fn nonlinear_materials_and_nonlinear_block_validate_cleanly() {
+    use rust_fem::io::NonlinearConfig;
+    use rust_fem::material::MaterialModel;
+
+    let mesh_2d = structured_quad(2, 2, 1.0, 1.0, false);
+    for model in [MaterialModel::J2Plasticity, MaterialModel::NeoHookean] {
+        let mut cfg = valid_2d_case();
+        cfg.material.model = model;
+        cfg.material.kind = ElasticityKind::PlaneStrain;
+        cfg.material.yield_stress = Some(250.0e6);
+        cfg.material.hardening_modulus = Some(1.0e9);
+        cfg.nonlinear = Some(NonlinearConfig::default());
+        assert_eq!(validate(&mesh_2d, &cfg), Vec::new(), "model {model:?}");
+    }
+
+    let mesh_3d = structured_hex(1, 1, 1, 1.0, 1.0, 1.0, true);
+    for model in [MaterialModel::J2Plasticity, MaterialModel::NeoHookean] {
+        let mut cfg = valid_3d_case();
+        cfg.material.model = model;
+        cfg.material.yield_stress = Some(250.0e6);
+        cfg.material.hardening_modulus = Some(0.0);
+        assert_eq!(validate(&mesh_3d, &cfg), Vec::new(), "model {model:?}");
+    }
+}
+
+#[test]
+fn j2_parameters_missing_or_invalid_report_stable_codes() {
+    use rust_fem::material::MaterialModel;
+
+    let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+    let mut cfg = valid_2d_case();
+    cfg.material.model = MaterialModel::J2Plasticity;
+    cfg.material.kind = ElasticityKind::PlaneStrain;
+    cfg.material.yield_stress = None;
+    cfg.material.hardening_modulus = None;
+    let issues = validate(&mesh, &cfg);
+    assert!(
+        has_code(&issues, ValidationCode::MaterialYieldStressInvalid),
+        "{issues:#?}"
+    );
+    assert!(
+        has_code(&issues, ValidationCode::MaterialHardeningModulusInvalid),
+        "{issues:#?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .all(|issue| issue.severity == ValidationSeverity::Error)
+    );
+    assert!(issues.iter().any(|issue| matches!(
+        &issue.target,
+        ValidationTarget::ConfigField(field) if field == "material.yield_stress"
+    )));
+    assert!(issues.iter().any(|issue| matches!(
+        &issue.target,
+        ValidationTarget::ConfigField(field) if field == "material.hardening_modulus"
+    )));
+
+    for (yield_stress, hardening_modulus) in [
+        (Some(0.0), Some(-1.0)),
+        (Some(-1.0), Some(-0.5)),
+        (Some(f64::NAN), Some(f64::NAN)),
+        (Some(f64::INFINITY), Some(f64::INFINITY)),
+    ] {
+        cfg.material.yield_stress = yield_stress;
+        cfg.material.hardening_modulus = hardening_modulus;
+        let issues = validate(&mesh, &cfg);
+        assert!(
+            has_code(&issues, ValidationCode::MaterialYieldStressInvalid),
+            "yield {yield_stress:?}: {issues:#?}"
+        );
+        assert!(
+            has_code(&issues, ValidationCode::MaterialHardeningModulusInvalid),
+            "hardening {hardening_modulus:?}: {issues:#?}"
+        );
+    }
+
+    // hardening_modulus = 0 is valid ideal plasticity.
+    cfg.material.yield_stress = Some(250.0e6);
+    cfg.material.hardening_modulus = Some(0.0);
+    assert_eq!(validate(&mesh, &cfg), Vec::new());
+}
+
+#[test]
+fn nonlinear_plane_stress_and_unsupported_model_are_rejected() {
+    use rust_fem::material::MaterialModel;
+
+    let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+    for model in [MaterialModel::J2Plasticity, MaterialModel::NeoHookean] {
+        let mut cfg = valid_2d_case();
+        cfg.material.model = model;
+        cfg.material.kind = ElasticityKind::PlaneStress;
+        cfg.material.yield_stress = Some(250.0e6);
+        cfg.material.hardening_modulus = Some(1.0e9);
+        let issues = validate(&mesh, &cfg);
+        assert!(
+            has_code(&issues, ValidationCode::MaterialModelKindUnsupported),
+            "model {model:?}: {issues:#?}"
+        );
+        assert!(issues.iter().any(|issue| matches!(
+            &issue.target,
+            ValidationTarget::ConfigField(field) if field == "material.kind"
+        )));
+    }
+
+    let mut cfg = valid_2d_case();
+    cfg.material.model = MaterialModel::Unsupported;
+    let issues = validate(&mesh, &cfg);
+    assert!(
+        has_code(&issues, ValidationCode::MaterialModelKindUnsupported),
+        "{issues:#?}"
+    );
+    assert!(issues.iter().any(|issue| matches!(
+        &issue.target,
+        ValidationTarget::ConfigField(field) if field == "material.model"
+    )));
+}
+
+#[test]
+fn nonlinear_config_invalid_values_are_all_collected() {
+    use rust_fem::io::NonlinearConfig;
+    use rust_fem::material::MaterialModel;
+
+    let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+    let mut cfg = valid_2d_case();
+    cfg.material.model = MaterialModel::J2Plasticity;
+    cfg.material.kind = ElasticityKind::PlaneStrain;
+    cfg.material.yield_stress = Some(250.0e6);
+    cfg.material.hardening_modulus = Some(1.0e9);
+    let nonlinear = NonlinearConfig {
+        initial_increment: 2.0,
+        min_increment: 0.0,
+        max_increment: 1.5,
+        max_iterations: 0,
+        residual_tolerance: 0.0,
+        displacement_tolerance: f64::NAN,
+        max_steps: 0,
+    };
+    cfg.nonlinear = Some(nonlinear);
+    let issues = validate(&mesh, &cfg);
+    let invalid: Vec<_> = issues
+        .iter()
+        .filter(|issue| issue.code == ValidationCode::NonlinearConfigInvalid)
+        .collect();
+    assert!(
+        invalid.len() >= 7,
+        "expected one issue per invalid field: {issues:#?}"
+    );
+    for field in [
+        "nonlinear.initial_increment",
+        "nonlinear.min_increment",
+        "nonlinear.max_increment",
+        "nonlinear.max_iterations",
+        "nonlinear.residual_tolerance",
+        "nonlinear.displacement_tolerance",
+        "nonlinear.max_steps",
+    ] {
+        assert!(
+            invalid.iter().any(|issue| matches!(
+                &issue.target,
+                ValidationTarget::ConfigField(path) if path == field
+            )),
+            "missing issue for {field}: {issues:#?}"
+        );
+    }
+
+    // Ordering violation and negative limits.
+    let mut cfg = valid_2d_case();
+    cfg.material.model = MaterialModel::J2Plasticity;
+    cfg.material.kind = ElasticityKind::PlaneStrain;
+    cfg.material.yield_stress = Some(250.0e6);
+    cfg.material.hardening_modulus = Some(1.0e9);
+    cfg.nonlinear = Some(NonlinearConfig {
+        initial_increment: 0.1,
+        min_increment: 0.2,
+        max_increment: 0.5,
+        max_iterations: -1,
+        residual_tolerance: 1e-8,
+        displacement_tolerance: 1e-8,
+        max_steps: -3,
+    });
+    let issues = validate(&mesh, &cfg);
+    let invalid: Vec<_> = issues
+        .iter()
+        .filter(|issue| issue.code == ValidationCode::NonlinearConfigInvalid)
+        .collect();
+    assert!(
+        invalid.iter().any(|issue| matches!(
+            &issue.target,
+            ValidationTarget::ConfigField(path) if path == "nonlinear.initial_increment"
+        )),
+        "{issues:#?}"
+    );
+    assert!(
+        invalid.iter().any(|issue| matches!(
+            &issue.target,
+            ValidationTarget::ConfigField(path) if path == "nonlinear.max_iterations"
+        )),
+        "{issues:#?}"
+    );
+    assert!(
+        invalid.iter().any(|issue| matches!(
+            &issue.target,
+            ValidationTarget::ConfigField(path) if path == "nonlinear.max_steps"
+        )),
+        "{issues:#?}"
+    );
+}
+
+#[test]
+fn linear_material_with_nonlinear_block_is_not_applicable() {
+    use rust_fem::io::NonlinearConfig;
+
+    let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+    let mut cfg = valid_2d_case();
+    cfg.nonlinear = Some(NonlinearConfig::default());
+    let issues = validate(&mesh, &cfg);
+    assert_eq!(issues.len(), 1, "unexpected issues: {issues:#?}");
+    assert_eq!(issues[0].code, ValidationCode::NonlinearConfigNotApplicable);
+    assert_eq!(issues[0].severity, ValidationSeverity::Error);
+    assert!(matches!(
+        &issues[0].target,
+        ValidationTarget::ConfigField(field) if field == "nonlinear"
+    ));
+
+    // Invalid nonlinear values on a linear material report both problems.
+    cfg.nonlinear = Some(NonlinearConfig {
+        max_iterations: 0,
+        ..NonlinearConfig::default()
+    });
+    let issues = validate(&mesh, &cfg);
+    assert!(
+        has_code(&issues, ValidationCode::NonlinearConfigNotApplicable),
+        "{issues:#?}"
+    );
+    assert!(
+        has_code(&issues, ValidationCode::NonlinearConfigInvalid),
+        "{issues:#?}"
+    );
+}
+
+#[test]
+fn material_and_nonlinear_issues_are_collected_without_fail_fast() {
+    use rust_fem::io::NonlinearConfig;
+    use rust_fem::material::MaterialModel;
+
+    let mesh = structured_quad(1, 1, 1.0, 1.0, false);
+    let mut cfg = valid_2d_case();
+    cfg.material.model = MaterialModel::J2Plasticity;
+    cfg.material.kind = ElasticityKind::PlaneStress;
+    cfg.material.youngs_modulus = 0.0;
+    cfg.material.poisson_ratio = 2.0;
+    cfg.material.yield_stress = Some(-10.0);
+    cfg.material.hardening_modulus = Some(-5.0);
+    cfg.nonlinear = Some(NonlinearConfig {
+        min_increment: 0.0,
+        max_iterations: 0,
+        ..NonlinearConfig::default()
+    });
+    let issues = validate(&mesh, &cfg);
+    for code in [
+        ValidationCode::MaterialYoungsModulusInvalid,
+        ValidationCode::MaterialPoissonRatioInvalid,
+        ValidationCode::MaterialModelKindUnsupported,
+        ValidationCode::MaterialYieldStressInvalid,
+        ValidationCode::MaterialHardeningModulusInvalid,
+        ValidationCode::NonlinearConfigInvalid,
+    ] {
+        assert!(has_code(&issues, code), "missing {code}: {issues:#?}");
+    }
+    assert!(issues.len() >= 6, "expected collected issues: {issues:#?}");
 }

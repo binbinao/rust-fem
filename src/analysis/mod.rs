@@ -760,9 +760,12 @@ $EndElements
         let cfg = CaseConfig {
             mesh_path: "unused.msh".into(),
             material: MaterialSpec {
+                model: crate::material::MaterialModel::LinearElastic,
                 youngs_modulus: 200e9,
                 poisson_ratio: 0.3,
                 kind: ElasticityKind::ThreeDimensional,
+                yield_stress: None,
+                hardening_modulus: None,
             },
             dirichlet,
             surface_tractions: vec![SurfaceTractionSpec {
@@ -773,6 +776,7 @@ $EndElements
             body_force: [0.0, 0.0, 0.0],
             output_vtu: None,
             output_json: None,
+            nonlinear: None,
         };
         let (res, report) = LinearStaticAnalysis::run(&mesh, &cfg).unwrap();
         assert!(

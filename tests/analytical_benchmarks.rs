@@ -182,9 +182,12 @@ fn lame_thick_cylinder_matches_analytical_stress() {
     let cfg = CaseConfig {
         mesh_path: "tests/fixtures/lame_cylinder.msh".into(),
         material: MaterialSpec {
+            model: rust_fem::material::MaterialModel::LinearElastic,
             youngs_modulus: 200e9,
             poisson_ratio: 0.25,
             kind: ElasticityKind::PlaneStrain,
+            yield_stress: None,
+            hardening_modulus: None,
         },
         dirichlet: dirichlet.clone(),
         surface_tractions: seg_tractions.clone(),
@@ -192,6 +195,7 @@ fn lame_thick_cylinder_matches_analytical_stress() {
         body_force: [0.0, 0.0, 0.0],
         output_vtu: None,
         output_json: None,
+        nonlinear: None,
     };
 
     // Run via LinearStaticAnalysis to exercise the built-in global equilibrium check.

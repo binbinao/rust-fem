@@ -1393,9 +1393,12 @@ mod tests {
         let config = CaseConfig {
             mesh_path: std::path::PathBuf::from("mesh.msh"),
             material: MaterialSpec {
+                model: rust_fem::material::MaterialModel::LinearElastic,
                 youngs_modulus: 2.0e11,
                 poisson_ratio: 0.3,
                 kind: ElasticityKind::PlaneStress,
+                yield_stress: None,
+                hardening_modulus: None,
             },
             dirichlet: Vec::new(),
             surface_tractions: Vec::new(),
@@ -1403,6 +1406,7 @@ mod tests {
             body_force: [f64::NAN, 0.0, 0.0],
             output_vtu: None,
             output_json: None,
+            nonlinear: None,
         };
         let case_path = std::env::temp_dir().join(format!(
             "rust-fem-nonfinite-save-{}.json",
@@ -1433,9 +1437,12 @@ mod tests {
         let config = CaseConfig {
             mesh_path: std::path::PathBuf::from("mesh.msh"),
             material: MaterialSpec {
+                model: rust_fem::material::MaterialModel::LinearElastic,
                 youngs_modulus: 2.0e11,
                 poisson_ratio: 0.3,
                 kind: ElasticityKind::PlaneStress,
+                yield_stress: None,
+                hardening_modulus: None,
             },
             dirichlet: Vec::new(),
             surface_tractions: Vec::new(),
@@ -1443,6 +1450,7 @@ mod tests {
             body_force: [0.0; 3],
             output_vtu: None,
             output_json: None,
+            nonlinear: None,
         };
         state.material_editor = MaterialEditor::from_spec(&config.material);
         state.project = Some(ProjectState {
@@ -1475,9 +1483,12 @@ mod tests {
         let config = CaseConfig {
             mesh_path: std::path::PathBuf::from("mesh.msh"),
             material: MaterialSpec {
+                model: rust_fem::material::MaterialModel::LinearElastic,
                 youngs_modulus: 2.0e11,
                 poisson_ratio: 0.3,
                 kind: ElasticityKind::PlaneStress,
+                yield_stress: None,
+                hardening_modulus: None,
             },
             dirichlet: Vec::new(),
             surface_tractions: Vec::new(),
@@ -1485,6 +1496,7 @@ mod tests {
             body_force: [0.0; 3],
             output_vtu: None,
             output_json: None,
+            nonlinear: None,
         };
         state.project = Some(ProjectState {
             case_path: std::path::PathBuf::from("case.json"),
