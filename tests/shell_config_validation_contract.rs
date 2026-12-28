@@ -6,8 +6,8 @@ use rust_fem::analysis::{
 };
 use rust_fem::error::FemError;
 use rust_fem::io::{
-    CaseConfig, DirichletSpec, FractureConfig, FractureModel, MaterialSpec, NodalForceSpec,
-    NonlinearConfig, ShellConfig, SurfaceTractionSpec,
+    CaseConfig, ContactConfig, ContactPairConfig, DirichletSpec, FractureConfig, FractureModel,
+    MaterialSpec, NodalForceSpec, NonlinearConfig, ShellConfig, SurfaceTractionSpec,
 };
 use rust_fem::material::{ElasticityKind, MaterialModel};
 use rust_fem::mesh::{Cell, CellType, Mesh, PhysicalGroup, structured_hex};
@@ -416,9 +416,13 @@ fn shell_rejects_fracture_contact_and_nonlinear_blocks() {
     ));
 
     let mut contact = valid_shell_config();
-    contact.contact = Some(serde_json::json!({
-        "pairs": [{ "master": "top", "slave": "bottom" }]
-    }));
+    contact.contact = Some(ContactConfig {
+        pairs: vec![ContactPairConfig {
+            master: "top".into(),
+            slave: "bottom".into(),
+            penalty_stiffness: None,
+        }],
+    });
     let journal = contact.clone();
     let issues = validate(&mesh, &contact);
     assert_code_only(&issues, ValidationCode::ShellNotApplicable);

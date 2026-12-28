@@ -236,6 +236,36 @@ impl Default for ShellConfig {
     }
 }
 
+/// One explicit master/slave boundary physical-group contact pair in
+/// `contact.pairs`.
+///
+/// `master` and `slave` name boundary (`dim - 1`) physical groups by name or
+/// numeric tag. Missing fields deserialize as empty strings so validation can
+/// report `CONTACT_PAIR_INVALID` instead of failing JSON parsing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContactPairConfig {
+    #[serde(default)]
+    pub master: String,
+    #[serde(default)]
+    pub slave: String,
+    /// Optional explicit normal penalty stiffness. When omitted, the
+    /// deterministic automatic penalty formula is used; present values must be
+    /// finite and positive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penalty_stiffness: Option<f64>,
+}
+
+/// Optional `contact` configuration block in `case.json` enabling small-strain
+/// frictionless node-to-segment penalty contact.
+///
+/// `pairs` must be non-empty; omitted fields deserialize as an empty list so
+/// validation reports `CONTACT_CONFIG_INVALID` instead of failing JSON parsing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContactConfig {
+    #[serde(default)]
+    pub pairs: Vec<ContactPairConfig>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSpec {
     #[serde(default, skip_serializing_if = "MaterialModel::is_linear_elastic")]
@@ -294,11 +324,10 @@ pub struct CaseConfig {
     pub fracture: Option<FractureConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<ShellConfig>,
-    /// Optional `contact` configuration block. Phase 4B rejects any present
-    /// contact block on shell cases; the full contact schema is defined by the
-    /// Phase 4C contact capability.
+    /// Optional `contact` configuration block with explicit master/slave
+    /// boundary physical-group pairs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact: Option<serde_json::Value>,
+    pub contact: Option<ContactConfig>,
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {

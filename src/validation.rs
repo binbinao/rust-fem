@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+use crate::contact::{
+    ContactGroupResolutionErrorKind, ContactGroupRole, automatic_penalty_stiffness,
+    min_master_characteristic_size, resolve_contact_boundary_group, validate_penalty_stiffness,
+};
 use crate::element::element_for_cell;
 use crate::error::FemError;
 use crate::io::config::CaseConfig;
@@ -37,6 +41,10 @@ pub enum ValidationCode {
     ShellNotApplicable,
     ShellMeshUnsupported,
     ShellLoadUnsupported,
+    ContactConfigInvalid,
+    ContactNotApplicable,
+    ContactPairInvalid,
+    ContactGroupInvalid,
     MeshInvalidDimension,
     MeshNoDomainCells,
     MeshInvalidConnectivity,
@@ -81,6 +89,10 @@ impl ValidationCode {
             Self::ShellNotApplicable => "SHELL_NOT_APPLICABLE",
             Self::ShellMeshUnsupported => "SHELL_MESH_UNSUPPORTED",
             Self::ShellLoadUnsupported => "SHELL_LOAD_UNSUPPORTED",
+            Self::ContactConfigInvalid => "CONTACT_CONFIG_INVALID",
+            Self::ContactNotApplicable => "CONTACT_NOT_APPLICABLE",
+            Self::ContactPairInvalid => "CONTACT_PAIR_INVALID",
+            Self::ContactGroupInvalid => "CONTACT_GROUP_INVALID",
             Self::MeshInvalidDimension => "MESH_INVALID_DIMENSION",
             Self::MeshNoDomainCells => "MESH_NO_DOMAIN_CELLS",
             Self::MeshInvalidConnectivity => "MESH_INVALID_CONNECTIVITY",
@@ -312,10 +324,10 @@ fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>
     let Some(nl) = cfg.nonlinear else {
         return;
     };
-    if cfg.material.model.is_linear_elastic() && cfg.fracture.is_none() {
+    if cfg.material.model.is_linear_elastic() && cfg.fracture.is_none() && cfg.contact.is_none() {
         issues.push(issue(
             ValidationCode::NonlinearConfigNotApplicable,
-            "nonlinear configuration block is not applicable to LinearElastic material".to_string(),
+            "nonlinear configuration block is not applicable to LinearElastic material without contact".to_string(),
             ValidationTarget::ConfigField("nonlinear".into()),
             None,
         ));
@@ -1224,6 +1236,177 @@ pub fn validate_bc_loads(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> 
     issues
 }
 
+fn resolve_contact_group(
+    mesh: &Mesh,
+    pair_index: usize,
+    role: ContactGroupRole,
+    name: &str,
+    issues: &mut Vec<ValidationIssue>,
+) -> Option<i32> {
+    let target =
+        ValidationTarget::ConfigField(format!("contact.pairs[{pair_index}].{}", role.as_str()));
+    match resolve_contact_boundary_group(mesh, pair_index, role, name) {
+        Ok(tag) => Some(tag),
+        Err(error) => {
+            let code = match error.kind {
+                ContactGroupResolutionErrorKind::Empty => ValidationCode::ContactPairInvalid,
+                _ => ValidationCode::ContactGroupInvalid,
+            };
+            issues.push(issue(code, error.to_string(), target, None));
+            None
+        }
+    }
+}
+
+fn validate_contact_config(
+    mesh: &Mesh,
+    cfg: &CaseConfig,
+    dim_valid: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(contact) = &cfg.contact else {
+        return;
+    };
+    // Shell contact rejection is owned by the Phase 4B shell contract
+    // (`SHELL_NOT_APPLICABLE`); avoid emitting duplicate contact issues.
+    if cfg.material.kind == ElasticityKind::Shell {
+        return;
+    }
+
+    match cfg.material.model {
+        MaterialModel::LinearElastic => {}
+        MaterialModel::J2Plasticity => {
+            if cfg.material.kind == ElasticityKind::PlaneStress {
+                issues.push(issue(
+                    ValidationCode::ContactNotApplicable,
+                    "contact configuration does not support J2Plasticity with PlaneStress; use PlaneStrain or ThreeDimensional"
+                        .to_string(),
+                    ValidationTarget::ConfigField("contact".into()),
+                    None,
+                ));
+            }
+        }
+        MaterialModel::NeoHookean => {
+            issues.push(issue(
+                ValidationCode::ContactNotApplicable,
+                "contact configuration is not supported for NeoHookean materials; use LinearElastic or J2Plasticity"
+                    .to_string(),
+                ValidationTarget::ConfigField("contact".into()),
+                None,
+            ));
+        }
+        MaterialModel::Unsupported => {}
+    }
+    if cfg.fracture.is_some() {
+        issues.push(issue(
+            ValidationCode::ContactNotApplicable,
+            "contact configuration is not applicable to phase-field fracture analyses".to_string(),
+            ValidationTarget::ConfigField("contact".into()),
+            None,
+        ));
+    }
+
+    if contact.pairs.is_empty() {
+        issues.push(issue(
+            ValidationCode::ContactConfigInvalid,
+            "contact.pairs must be non-empty".to_string(),
+            ValidationTarget::ConfigField("contact.pairs".into()),
+            None,
+        ));
+    }
+
+    for (index, pair) in contact.pairs.iter().enumerate() {
+        if let Some(penalty) = pair.penalty_stiffness
+            && let Err(error) = validate_penalty_stiffness(penalty)
+        {
+            issues.push(issue(
+                ValidationCode::ContactConfigInvalid,
+                format!("contact.pairs[{index}].penalty_stiffness is invalid: {error}"),
+                ValidationTarget::ConfigField(format!("contact.pairs[{index}].penalty_stiffness")),
+                None,
+            ));
+        }
+
+        let master_empty = pair.master.trim().is_empty();
+        let slave_empty = pair.slave.trim().is_empty();
+        if master_empty {
+            issues.push(issue(
+                ValidationCode::ContactPairInvalid,
+                format!("contact.pairs[{index}].master must not be empty"),
+                ValidationTarget::ConfigField(format!("contact.pairs[{index}].master")),
+                None,
+            ));
+        }
+        if slave_empty {
+            issues.push(issue(
+                ValidationCode::ContactPairInvalid,
+                format!("contact.pairs[{index}].slave must not be empty"),
+                ValidationTarget::ConfigField(format!("contact.pairs[{index}].slave")),
+                None,
+            ));
+        }
+
+        let master_tag = if master_empty || !dim_valid {
+            None
+        } else {
+            resolve_contact_group(mesh, index, ContactGroupRole::Master, &pair.master, issues)
+        };
+        let slave_tag = if slave_empty || !dim_valid {
+            None
+        } else {
+            resolve_contact_group(mesh, index, ContactGroupRole::Slave, &pair.slave, issues)
+        };
+
+        let (Some(master), Some(slave)) = (master_tag, slave_tag) else {
+            continue;
+        };
+        if master == slave {
+            issues.push(issue(
+                ValidationCode::ContactPairInvalid,
+                format!(
+                    "contact.pairs[{index}] master and slave must be distinct boundary groups, both resolve to group tag {master}"
+                ),
+                ValidationTarget::ConfigField(format!("contact.pairs[{index}]")),
+                None,
+            ));
+            continue;
+        }
+        if pair.penalty_stiffness.is_none() {
+            match min_master_characteristic_size(mesh, master) {
+                Ok(h_ref) => {
+                    if let Err(error) = automatic_penalty_stiffness(
+                        cfg.material.youngs_modulus,
+                        cfg.material.youngs_modulus,
+                        h_ref,
+                    ) {
+                        issues.push(issue(
+                            ValidationCode::ContactConfigInvalid,
+                            format!(
+                                "contact.pairs[{index}] automatic penalty stiffness is invalid: {error}"
+                            ),
+                            ValidationTarget::ConfigField(format!(
+                                "contact.pairs[{index}].penalty_stiffness"
+                            )),
+                            None,
+                        ));
+                    }
+                }
+                Err(error) => {
+                    issues.push(issue(
+                        ValidationCode::ContactGroupInvalid,
+                        format!(
+                            "contact.pairs[{index}].master group '{}' has invalid boundary geometry: {error}",
+                            pair.master.trim()
+                        ),
+                        ValidationTarget::ConfigField(format!("contact.pairs[{index}].master")),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn validate_shell_config(
     mesh: &Mesh,
     cfg: &CaseConfig,
@@ -1351,6 +1534,7 @@ pub fn validate(mesh: &Mesh, cfg: &CaseConfig) -> Vec<ValidationIssue> {
     validate_nonlinear_config(cfg, &mut issues);
     validate_fracture(mesh, cfg, dim_valid, &mut issues);
     validate_shell_config(mesh, cfg, dim_valid, &domain_cells, &mut issues);
+    validate_contact_config(mesh, cfg, dim_valid, &mut issues);
     if dim_valid {
         let shell_domain = cfg.material.kind == ElasticityKind::Shell && mesh.dim == 2;
         validate_domain_cells(mesh, &domain_cells, shell_domain, &mut issues);

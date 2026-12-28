@@ -3,12 +3,15 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::analysis::{
-    AnalysisResult, NonlinearAnalysisResult, PhaseFieldAnalysisResult, ShellAnalysisResult,
+    AnalysisResult, ContactSummary, NonlinearAnalysisResult, PhaseFieldAnalysisResult,
+    ShellAnalysisResult,
 };
 use crate::error::FemError;
 use crate::io::config::ShellConfig;
 use crate::io::fs::write_text_file;
-use crate::io::vtu::{write_shell_vtu, write_vtu, write_vtu_with_damage, write_vtu_with_fields};
+use crate::io::vtu::{
+    write_shell_vtu, write_vtu, write_vtu_with_contact_pressure, write_vtu_with_damage,
+};
 use crate::mesh::Mesh;
 
 /// Write an ASCII VTU file from an [`AnalysisResult`], reusing its computed
@@ -18,18 +21,23 @@ pub fn write_vtu_result(path: &Path, mesh: &Mesh, result: &AnalysisResult) -> Re
 }
 
 /// Write an ASCII VTU file from a [`NonlinearAnalysisResult`], including
-/// `EquivalentPlasticStrain` when the material model provides it.
+/// `EquivalentPlasticStrain` when the material model provides it and
+/// `ContactPressure` when the result carries contact diagnostics.
+///
+/// Non-contact results pass `None` for contact pressure, preserving the exact
+/// Phase 1–3 VTU output.
 pub fn write_nonlinear_vtu_result(
     path: &Path,
     mesh: &Mesh,
     result: &NonlinearAnalysisResult,
 ) -> Result<(), FemError> {
-    write_vtu_with_fields(
+    write_vtu_with_contact_pressure(
         path,
         mesh,
         &result.u_full,
         Some(&result.nodal_von_mises),
         result.nodal_equivalent_plastic_strain.as_deref(),
+        result.nodal_contact_pressure.as_deref(),
     )
 }
 
@@ -135,7 +143,11 @@ pub fn write_json_result(path: &Path, result: &AnalysisResult) -> Result<(), Fem
 /// Write the CLI-compatible nodal JSON export from a [`NonlinearAnalysisResult`].
 ///
 /// Preserves `u_full`, `reaction_sum`, and `n_free_dof`, and adds
-/// `nodal_equivalent_plastic_strain` for J2 plasticity.
+/// `nodal_equivalent_plastic_strain` for J2 plasticity. When contact is
+/// configured it also writes `nodal_contact_pressure` and the `contact`
+/// summary (`n_contact_pairs`, final `n_active_contacts`, `max_penetration`,
+/// and per-load-step `load_steps`). Both contact fields are omitted when absent,
+/// leaving non-contact JSON output byte-for-byte unchanged.
 pub fn write_nonlinear_json_result(
     path: &Path,
     result: &NonlinearAnalysisResult,
@@ -147,6 +159,8 @@ pub fn write_nonlinear_json_result(
         result.report.n_free_dof,
         JsonExportOptions {
             nodal_equivalent_plastic_strain: result.nodal_equivalent_plastic_strain.as_deref(),
+            nodal_contact_pressure: result.nodal_contact_pressure.as_deref(),
+            contact: result.contact.as_ref(),
             ..Default::default()
         },
     )
@@ -165,8 +179,10 @@ struct ShellJsonMetadata {
 #[derive(Debug, Clone, Copy, Default)]
 struct JsonExportOptions<'a> {
     nodal_equivalent_plastic_strain: Option<&'a [f64]>,
+    nodal_contact_pressure: Option<&'a [f64]>,
     nodal_damage: Option<&'a [f64]>,
     shell: Option<ShellJsonMetadata>,
+    contact: Option<&'a ContactSummary>,
 }
 
 fn write_json_export(
@@ -184,9 +200,13 @@ fn write_json_export(
         #[serde(skip_serializing_if = "Option::is_none")]
         nodal_equivalent_plastic_strain: Option<&'a [f64]>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        nodal_contact_pressure: Option<&'a [f64]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         nodal_damage: Option<&'a [f64]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         shell: Option<ShellJsonMetadata>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        contact: Option<&'a ContactSummary>,
     }
 
     let payload = JsonResultExport {
@@ -194,8 +214,10 @@ fn write_json_export(
         reaction_sum,
         n_free_dof,
         nodal_equivalent_plastic_strain: options.nodal_equivalent_plastic_strain,
+        nodal_contact_pressure: options.nodal_contact_pressure,
         nodal_damage: options.nodal_damage,
         shell: options.shell,
+        contact: options.contact,
     };
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;
