@@ -215,23 +215,27 @@ pub(crate) fn integrate_surface_traction(
     Ok(())
 }
 
-/// Assemble the linear elastic system, eliminate Dirichlet DOFs (including non-zero
-/// prescribed displacements), solve for free displacements, and recover reactions.
+/// Free-DOF linear elastic system produced by assembly before factorization.
 ///
-/// # Error mapping
-/// If the reduced stiffness matrix is singular or not positive definite due to missing
-/// rigid-body constraints, Cholesky factorization inside [`solve_spd_triplets`] returns
-/// [`FemError::SolverFailed`]; this function maps that factorization failure to
-/// [`FemError::MissingConstraint`] with diagnostic context so under-constrained models
-/// report cleanly rather than panicking or returning non-finite values.
-pub fn assemble_and_solve(
+/// Kept crate-private so the opt-in core benchmark can measure assembly and
+/// solver phases separately without duplicating assembly logic or changing the
+/// public [`assemble_and_solve`] contract.
+pub(crate) struct AssembledLinearSystem {
+    pub(crate) dof_map: DofMap,
+    pub(crate) triplets: Vec<(usize, usize, f64)>,
+    pub(crate) b_free: Vec<f64>,
+    f_ext_full: Vec<f64>,
+    elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
+}
+
+pub(crate) fn assemble_free_system(
     mesh: &Mesh,
     material: &LinearElastic,
     dirichlet: &[(usize, usize, f64)],
     nodal_forces: &[NodalForce],
     tractions: &[SurfaceTraction],
     body_force: [f64; 3],
-) -> Result<SystemResult, FemError> {
+) -> Result<AssembledLinearSystem, FemError> {
     let dim = mesh.dim;
     let kind_ok = (dim == 2
         && matches!(
@@ -363,10 +367,51 @@ pub fn assemble_and_solve(
         }
     }
 
-    let triplets_vec: Vec<(usize, usize, f64)> =
-        k_lower.into_iter().map(|((r, c), v)| (r, c, v)).collect();
+    let triplets = k_lower.into_iter().map(|((r, c), v)| (r, c, v)).collect();
 
-    let u_free = solve_spd_triplets(dof_map.n_free, &triplets_vec, &b_free).map_err(|err| match err {
+    Ok(AssembledLinearSystem {
+        dof_map,
+        triplets,
+        b_free,
+        f_ext_full,
+        elem_cache,
+    })
+}
+
+/// Assemble the linear elastic system, eliminate Dirichlet DOFs (including non-zero
+/// prescribed displacements), solve for free displacements, and recover reactions.
+///
+/// # Error mapping
+/// If the reduced stiffness matrix is singular or not positive definite due to missing
+/// rigid-body constraints, Cholesky factorization inside [`solve_spd_triplets`] returns
+/// [`FemError::SolverFailed`]; this function maps that factorization failure to
+/// [`FemError::MissingConstraint`] with diagnostic context so under-constrained models
+/// report cleanly rather than panicking or returning non-finite values.
+pub fn assemble_and_solve(
+    mesh: &Mesh,
+    material: &LinearElastic,
+    dirichlet: &[(usize, usize, f64)],
+    nodal_forces: &[NodalForce],
+    tractions: &[SurfaceTraction],
+    body_force: [f64; 3],
+) -> Result<SystemResult, FemError> {
+    let AssembledLinearSystem {
+        dof_map,
+        triplets,
+        b_free,
+        f_ext_full,
+        elem_cache,
+    } = assemble_free_system(
+        mesh,
+        material,
+        dirichlet,
+        nodal_forces,
+        tractions,
+        body_force,
+    )?;
+
+    let n_total = dof_map.n_total;
+    let u_free = solve_spd_triplets(dof_map.n_free, &triplets, &b_free).map_err(|err| match err {
         FemError::SolverFailed(msg)
             if msg.contains("Cholesky") || msg.contains("non-SPD") || msg.contains("singular") =>
         {
