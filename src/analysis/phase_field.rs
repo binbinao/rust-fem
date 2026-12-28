@@ -37,6 +37,12 @@ use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
 
 const MAX_STRAIN_DIM: usize = 6;
 const MAX_MECHANICAL_ITERATIONS: usize = 25;
+/// Cap for the mechanical sub-solve tolerance. Solving each mechanical
+/// sub-problem tighter than the outer relative-residual tolerance keeps the
+/// global reaction resultant (`sum` over free residuals) below the equilibrium
+/// check tolerance, while the outer convergence test still uses the configured
+/// `nonlinear.residual_tolerance`.
+const MECHANICAL_SUBSOLVE_TOLERANCE: f64 = 1.0e-12;
 
 /// Summary of one converged phase-field load step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -632,8 +638,9 @@ impl<'a> Workspace<'a> {
             return Err("initial mechanical relative residual is non-finite".into());
         }
 
+        let mechanical_tolerance = nl.residual_tolerance.min(MECHANICAL_SUBSOLVE_TOLERANCE);
         let mut iterations = 0usize;
-        while relative_residual > nl.residual_tolerance {
+        while relative_residual > mechanical_tolerance {
             if iterations >= MAX_MECHANICAL_ITERATIONS {
                 return Err(format!(
                     "mechanical sub-solve did not converge within {MAX_MECHANICAL_ITERATIONS} iterations"
@@ -649,7 +656,7 @@ impl<'a> Workspace<'a> {
             if !relative_residual.is_finite() {
                 return Err("mechanical relative residual is non-finite".into());
             }
-            if relative_residual <= nl.residual_tolerance {
+            if relative_residual <= mechanical_tolerance {
                 evaluation = tangent_eval;
                 break;
             }
