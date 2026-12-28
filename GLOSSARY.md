@@ -1,6 +1,6 @@
 # rust-fem
 
-Rust 实现的 2D/3D 线性弹性有限元求解器及其桌面前后处理器。
+Rust 实现的 2D/3D 有限元求解器及其桌面前后处理器，Phase 1 为线性弹性，Phase 2 扩展材料与几何非线性。
 
 ## Language
 
@@ -13,7 +13,7 @@ _Avoid_: 前端界面（未限定含义）、Web 前端、Nastran 前端
 _Avoid_: Gmsh 插件、Gmsh 外部工具
 
 **Analysis Case（工况）**：
-一份 `case.json` 描述的单一线性静力分析输入，包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；首版一个项目目录对应一个 Analysis Case。
+一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性或 Phase 2 非线性），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；一个项目目录对应一个 Analysis Case。
 _Avoid_: Project（作为独立领域对象）、Load Case、Subcase
 
 **Mesh（网格）**：
@@ -33,8 +33,32 @@ Gmsh 中按 `(dimension, tag)` 唯一的拓扑实体分组（可为命名或未�
 _Avoid_: Entity Group、Boundary Name
 
 **Material（材料）**：
-各向同性线弹性模型，由杨氏模量、泊松比与 `ElasticityKind`（`PlaneStress`、`PlaneStrain`、`ThreeDimensional`）组成；首版每个 **Analysis Case** 只有一份全局材料。
+每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**。
 _Avoid_: 材料集、区域材料
+
+**Nonlinear Static Analysis（非线性静力分析）**：
+按 **Load Step** 从零加载到总载荷、以 Newton–Raphson 求解静力平衡的分析流程；Phase 2 的 J2 塑性与 Neo-Hookean 超弹性共享该框架。
+_Avoid_: 非线性瞬态、显式动力学
+
+**Load Step（载荷步）**：
+**Nonlinear Static Analysis** 中一次载荷因子增量的求解尝试；不收敛时通过减少增量并重试当前步完成加载。
+_Avoid_: Time Step、Substep（两者混用于瞬态或网格细分时）
+
+**Load Factor（载荷因子）**：
+从 0 到 1 的比例因子，同时缩放 **Loads** 与 **Boundary Conditions** 中的非零指定位移；齐次零约束保持为 0。
+_Avoid_: Time、Scale
+
+**Dead Load（死载荷）**：
+在参考构型上积分、方向和面积/体积权重不随变形改变的外力。
+_Avoid_: Follower Load、Pressure
+
+**J2 Plasticity（J2 塑性）**：
+小应变、率无关、各向同性硬化的 von Mises 塑性模型，使用返回映射与一致切线；Phase 2 仅支持 `PlaneStrain` 与 `ThreeDimensional`。
+_Avoid_: 有限应变塑性、随动硬化、Mises 正交各向异性塑性
+
+**Neo-Hookean Hyperelasticity（Neo-Hookean 超弹性）**：
+有限应变、可压缩的 Total Lagrangian 超弹性模型，Phase 2 仅支持 `PlaneStrain` 与 `ThreeDimensional`。
+_Avoid_: 不可压缩 Neo-Hookean、Mooney–Rivlin、混合 u-p
 
 **Boundary Conditions（边界条件）**：
 施加在节点自由度上的固定或指定位移约束（solver 与 `case.json` 层称 `Dirichlet`），可按 **Physical Group** 或单个节点指定。
@@ -67,6 +91,10 @@ _Avoid_: Report（指代 VTU/JSON 文件时）
 **Nodal von Mises（节点 von Mises 应力）**：
 按高斯点体积加权、先对节点应力张量分量做平均后再计算的 von Mises 等效应力（仅用于可视化，不用于收敛阶验证）。
 _Avoid_: Averaged Stress
+
+**Equivalent Plastic Strain（等效塑性应变）**：
+**J2 Plasticity** 中累积的标量塑性应变度量，作为节点场出现在非线性分析结果中。
+_Avoid_: Plastic Strain（未限定分量时）、PEEQ（缩写作为 canonical term 时）
 
 **Ad-hoc Build（临时构建）**：
 首版 v0.1 用于本地或小范围验证的 macOS `.app` + `.dmg` 产物，仅做 ad-hoc 签名、不公证，不用于公开下载分发。
