@@ -11,7 +11,7 @@ use std::sync::Arc;
 use rust_fem::analysis::{AnalysisResult, LinearStaticAnalysis};
 use rust_fem::error::FemError;
 use rust_fem::io::{CaseConfig, MaterialSpec};
-use rust_fem::material::{ElasticityKind, LinearElastic};
+use rust_fem::material::{ElasticityKind, LinearElastic, MaterialModel};
 use rust_fem::mesh::Mesh;
 use rust_fem::validation::{ValidationDetail, ValidationIssue, ValidationTarget, validate};
 
@@ -221,9 +221,12 @@ impl MaterialEditor {
         let youngs_modulus = self.youngs_modulus_text.trim().parse::<f64>().ok()?;
         let poisson_ratio = self.poisson_ratio_text.trim().parse::<f64>().ok()?;
         Some(MaterialSpec {
+            model: MaterialModel::LinearElastic,
             youngs_modulus,
             poisson_ratio,
             kind: self.kind,
+            yield_stress: None,
+            hardening_modulus: None,
         })
     }
 }
@@ -1691,9 +1694,12 @@ impl AppState {
             config: CaseConfig {
                 mesh_path: PathBuf::new(),
                 material: MaterialSpec {
+                    model: MaterialModel::LinearElastic,
                     youngs_modulus: 0.0,
                     poisson_ratio: 0.0,
                     kind: ElasticityKind::PlaneStress,
+                    yield_stress: None,
+                    hardening_modulus: None,
                 },
                 dirichlet: Vec::new(),
                 surface_tractions: Vec::new(),
@@ -1701,6 +1707,7 @@ impl AppState {
                 body_force: [0.0; 3],
                 output_vtu: None,
                 output_json: None,
+                nonlinear: None,
             },
             mesh: None,
             metrics: None,

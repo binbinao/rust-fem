@@ -1,4 +1,5 @@
-//! Linear isotropic elasticity constitutive models.
+//! Isotropic constitutive models: linear elasticity, J2 plasticity, and
+//! compressible Neo-Hookean hyperelasticity.
 //!
 //! # Voigt notation
 //! - 2D (`strain_dim() == 3`): strain `[ε_xx, ε_yy, γ_xy]` (`γ_xy = 2 ε_xy`),
@@ -6,10 +7,59 @@
 //! - 3D (`strain_dim() == 6`): strain `[ε_xx, ε_yy, ε_zz, γ_xy, γ_yz, γ_zx]`,
 //!   stress `[σ_xx, σ_yy, σ_zz, τ_xy, τ_yz, τ_zx]`.
 
+mod j2;
+mod neo_hookean;
+
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{FemError, FemResult};
+
+pub use j2::{J2Plasticity, J2PointResult, J2State};
+pub use neo_hookean::{NeoHookean, NeoHookeanResponse};
+
+/// Explicit `material.model` discriminator in `case.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum MaterialModel {
+    #[default]
+    LinearElastic,
+    J2Plasticity,
+    NeoHookean,
+    /// Catch-all for unknown `material.model` strings so validation can report
+    /// a stable error code instead of failing during JSON parsing.
+    Unsupported,
+}
+
+impl<'de> Deserialize<'de> for MaterialModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "LinearElastic" => Self::LinearElastic,
+            "J2Plasticity" => Self::J2Plasticity,
+            "NeoHookean" => Self::NeoHookean,
+            _ => Self::Unsupported,
+        })
+    }
+}
+
+impl MaterialModel {
+    pub fn is_linear_elastic(&self) -> bool {
+        matches!(self, Self::LinearElastic)
+    }
+
+    pub fn is_nonlinear(&self) -> bool {
+        matches!(self, Self::J2Plasticity | Self::NeoHookean)
+    }
+}
+
+/// Material model resolved from a [`crate::io::MaterialSpec`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResolvedMaterial {
+    LinearElastic(LinearElastic),
+    J2Plasticity(J2Plasticity),
+    NeoHookean(NeoHookean),
+}
 
 /// Dimensionality / kinematic assumption of the elasticity model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +83,38 @@ pub(crate) fn poisson_upper_bound(kind: ElasticityKind) -> f64 {
 
 pub(crate) fn is_valid_poisson_ratio(poisson_ratio: f64, kind: ElasticityKind) -> bool {
     poisson_ratio.is_finite() && poisson_ratio > -1.0 && poisson_ratio < poisson_upper_bound(kind)
+}
+
+pub(crate) fn validate_elastic_constants(
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    kind: ElasticityKind,
+) -> FemResult<()> {
+    if !is_valid_youngs_modulus(youngs_modulus) {
+        return Err(FemError::InvalidMaterial(format!(
+            "Young's modulus must be finite and positive, got {youngs_modulus}"
+        )));
+    }
+    if !poisson_ratio.is_finite() {
+        return Err(FemError::InvalidMaterial(format!(
+            "Poisson ratio must be finite, got {poisson_ratio}"
+        )));
+    }
+    if !is_valid_poisson_ratio(poisson_ratio, kind) {
+        let upper = poisson_upper_bound(kind);
+        return Err(FemError::InvalidMaterial(format!(
+            "Poisson ratio must be in (-1, {upper}) for {kind:?}, got {poisson_ratio}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn shear_modulus(youngs_modulus: f64, poisson_ratio: f64) -> f64 {
+    youngs_modulus / (2.0 * (1.0 + poisson_ratio))
+}
+
+pub(crate) fn lame_lambda(youngs_modulus: f64, poisson_ratio: f64) -> f64 {
+    youngs_modulus * poisson_ratio / ((1.0 + poisson_ratio) * (1.0 - 2.0 * poisson_ratio))
 }
 
 /// Constitutive model interface shared by continuum elements.
@@ -77,22 +159,7 @@ impl<'de> Deserialize<'de> for LinearElastic {
 
 impl LinearElastic {
     pub fn new(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> FemResult<Self> {
-        if !is_valid_youngs_modulus(youngs_modulus) {
-            return Err(FemError::InvalidMaterial(format!(
-                "Young's modulus must be finite and positive, got {youngs_modulus}"
-            )));
-        }
-        if !poisson_ratio.is_finite() {
-            return Err(FemError::InvalidMaterial(format!(
-                "Poisson ratio must be finite, got {poisson_ratio}"
-            )));
-        }
-        if !is_valid_poisson_ratio(poisson_ratio, kind) {
-            let upper = poisson_upper_bound(kind);
-            return Err(FemError::InvalidMaterial(format!(
-                "Poisson ratio must be in (-1, {upper}) for {kind:?}, got {poisson_ratio}"
-            )));
-        }
+        validate_elastic_constants(youngs_modulus, poisson_ratio, kind)?;
         Ok(Self {
             youngs_modulus,
             poisson_ratio,
@@ -101,7 +168,7 @@ impl LinearElastic {
     }
 
     fn shear_modulus(&self) -> f64 {
-        self.youngs_modulus / (2.0 * (1.0 + self.poisson_ratio))
+        shear_modulus(self.youngs_modulus, self.poisson_ratio)
     }
 
     fn elasticity_matrix(&self) -> DMatrix<f64> {

@@ -4,17 +4,80 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::FemError;
 use crate::io::fs::write_text_file;
-use crate::material::{ElasticityKind, LinearElastic};
+use crate::material::{
+    ElasticityKind, J2Plasticity, LinearElastic, MaterialModel, NeoHookean, ResolvedMaterial,
+};
 
 fn default_zero3() -> [f64; 3] {
     [0.0, 0.0, 0.0]
 }
 
+fn default_initial_increment() -> f64 {
+    0.1
+}
+fn default_min_increment() -> f64 {
+    1.0e-4
+}
+fn default_max_increment() -> f64 {
+    0.25
+}
+fn default_max_iterations() -> i64 {
+    25
+}
+fn default_residual_tolerance() -> f64 {
+    1.0e-8
+}
+fn default_displacement_tolerance() -> f64 {
+    1.0e-8
+}
+fn default_max_steps() -> i64 {
+    1000
+}
+
+/// Optional `nonlinear` solver configuration block in `case.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NonlinearConfig {
+    #[serde(default = "default_initial_increment")]
+    pub initial_increment: f64,
+    #[serde(default = "default_min_increment")]
+    pub min_increment: f64,
+    #[serde(default = "default_max_increment")]
+    pub max_increment: f64,
+    #[serde(default = "default_max_iterations")]
+    pub max_iterations: i64,
+    #[serde(default = "default_residual_tolerance")]
+    pub residual_tolerance: f64,
+    #[serde(default = "default_displacement_tolerance")]
+    pub displacement_tolerance: f64,
+    #[serde(default = "default_max_steps")]
+    pub max_steps: i64,
+}
+
+impl Default for NonlinearConfig {
+    fn default() -> Self {
+        Self {
+            initial_increment: default_initial_increment(),
+            min_increment: default_min_increment(),
+            max_increment: default_max_increment(),
+            max_iterations: default_max_iterations(),
+            residual_tolerance: default_residual_tolerance(),
+            displacement_tolerance: default_displacement_tolerance(),
+            max_steps: default_max_steps(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSpec {
+    #[serde(default, skip_serializing_if = "MaterialModel::is_linear_elastic")]
+    pub model: MaterialModel,
     pub youngs_modulus: f64,
     pub poisson_ratio: f64,
     pub kind: ElasticityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_stress: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardening_modulus: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +119,8 @@ pub struct CaseConfig {
     pub output_vtu: Option<PathBuf>,
     #[serde(default)]
     pub output_json: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonlinear: Option<NonlinearConfig>,
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -163,12 +228,61 @@ impl CaseConfig {
         Ok(cfg)
     }
 
+    /// Resolve the legacy linear-elastic material entry.
+    ///
+    /// Non-linear `material.model` values are rejected here; use
+    /// [`CaseConfig::resolved_material`] for model dispatch.
     pub fn material(&self) -> Result<LinearElastic, FemError> {
+        if !self.material.model.is_linear_elastic() {
+            return Err(FemError::InvalidMaterial(format!(
+                "material.model {:?} is not a linear elastic material",
+                self.material.model
+            )));
+        }
         LinearElastic::new(
             self.material.youngs_modulus,
             self.material.poisson_ratio,
             self.material.kind,
         )
+    }
+
+    /// Resolve the configured material model from `material.model`.
+    pub fn resolved_material(&self) -> Result<ResolvedMaterial, FemError> {
+        let spec = &self.material;
+        match spec.model {
+            MaterialModel::LinearElastic => self.material().map(ResolvedMaterial::LinearElastic),
+            MaterialModel::J2Plasticity => {
+                let yield_stress = spec.yield_stress.ok_or_else(|| {
+                    FemError::InvalidMaterial("J2Plasticity requires material.yield_stress".into())
+                })?;
+                let hardening_modulus = spec.hardening_modulus.ok_or_else(|| {
+                    FemError::InvalidMaterial(
+                        "J2Plasticity requires material.hardening_modulus".into(),
+                    )
+                })?;
+                J2Plasticity::new(
+                    spec.youngs_modulus,
+                    spec.poisson_ratio,
+                    spec.kind,
+                    yield_stress,
+                    hardening_modulus,
+                )
+                .map(ResolvedMaterial::J2Plasticity)
+            }
+            MaterialModel::NeoHookean => {
+                NeoHookean::new(spec.youngs_modulus, spec.poisson_ratio, spec.kind)
+                    .map(ResolvedMaterial::NeoHookean)
+            }
+            MaterialModel::Unsupported => Err(FemError::InvalidMaterial(
+                "material.model is not supported".into(),
+            )),
+        }
+    }
+
+    /// Effective nonlinear solver configuration (convention defaults when the
+    /// optional `nonlinear` block is omitted).
+    pub fn nonlinear_config(&self) -> NonlinearConfig {
+        self.nonlinear.unwrap_or_default()
     }
 
     /// Save this configuration to `path`, rebasing `mesh_path`, `output_vtu` and
