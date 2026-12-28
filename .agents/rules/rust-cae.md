@@ -24,11 +24,11 @@ Before claiming any element, material, assembly, or boundary-condition change is
 - For load, assembly, constitutive, or element formulation changes, also run the independent Python cross-oracle:
   `uv run --no-project --with numpy --with scipy python scripts/oracle/verify_oracle.py`
 
-## Scope & Non-Goals (Phase 1) and Roadmap
-Phase 1 focuses strictly on verified linear elasticity (Tri3, Quad4, Tet4, Hex8, plane stress/strain & 3D isotropic elasticity, Gmsh 2.2 ASCII, VTU + JSON output). Do not build speculative nonlinear or contact solvers prematurely.
+## Scope & Non-Goals and Roadmap
+Phase 2 focuses on verified linear elasticity and nonlinear static analysis (Tri3, Quad4, Tet4, Hex8, plane strain/stress & 3D linear elasticity, J2 plasticity, Neo-Hookean hyperelasticity, Newton–Raphson with consistent tangents and line search, Gmsh 2.2 ASCII, VTU + JSON output). Do not build speculative contact, shell, or phase-field solvers prematurely.
 
 Roadmap:
-1. **Phase 1 (current):** Linear elastic solver, verification benchmarks, and cross-oracle testing.
-2. **Phase 2:** Material and geometric nonlinearity — J2 plasticity, Neo-Hookean hyperelasticity, Newton–Raphson iteration with consistent tangent operators and line search.
+1. **Phase 1 (complete):** Linear elastic solver, verification benchmarks, and cross-oracle testing.
+2. **Phase 2 (current):** Material and geometric nonlinearity — J2 plasticity, Neo-Hookean hyperelasticity, adaptive load stepping, Newton–Raphson iteration with consistent tangent operators, line search, cutback, nonlinear CLI/output, and independent nonlinear cross-oracle testing.
 3. **Phase 3:** Damage mechanics and phase-field fracture.
 4. **Phase 4:** Contact mechanics, shell elements, and HPC/performance optimization.

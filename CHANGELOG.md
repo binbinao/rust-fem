@@ -2,6 +2,30 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.3.0 - 2026-12-28
+
+### Features
+- Added nonlinear static analysis with **J2 plasticity** (small-strain, rate-independent von Mises with linear isotropic hardening, radial return mapping, and consistent algorithmic tangent; `PlaneStrain` Tri3/Quad4 and `ThreeDimensional` Tet4/Hex8; `hardening_modulus = 0` gives ideal plasticity) and **Neo-Hookean hyperelasticity** (compressible Total Lagrangian finite strain, Cauchy stress, material + geometric consistent tangent, and non-positive `det F` rejection; `PlaneStrain` and `ThreeDimensional`).
+- Added load-controlled proportional nonlinear solving with adaptive load stepping, Newton–Raphson, backtracking line search, cutback/material-state rollback, structured failure diagnostics, final `Equivalent Plastic Strain` output, and per-load-step summaries.
+- Extended `case.json` with `material.model` (`LinearElastic` default, `J2Plasticity`, `NeoHookean`) and an optional `nonlinear` solver block with stable validation codes; existing linear cases remain compatible, and nonlinear `PlaneStress` is rejected.
+- CLI automatically dispatches linear vs nonlinear cases; nonlinear reports include load-step/convergence summaries and final-step VTU/JSON results (J2 adds `EquivalentPlasticStrain` / `nodal_equivalent_plastic_strain`). Failures exit non-zero without writing partial outputs; linear output remains unchanged.
+- Desktop GUI safely rejects opening nonlinear `case.json` files with a clear diagnostic while leaving the current project unchanged; the linear GUI workflow is unchanged.
+- Added material-point, analytical benchmark, consistent-tangent finite-difference, patch/MMS convergence, cutback/failure, CLI/output, and GUI regression tests, plus an expanded independent Python cross-oracle for J2 cyclic/uniform and Neo-Hookean uniaxial cases.
+- Added runnable `examples/cantilever_plastic_2d/` and `examples/block_hyperelastic_3d/` cases with meshes, `case.json`, README files, and Chinese operation guides.
+
+### Fixes
+- Corrected Tri3 three-point quadrature coordinates so Tet4 triangular-face boundary traction integration is exact; linear 2D Tri3 results are unchanged, while linear Tet4 non-uniform traction results are corrected.
+- CLI now reports an error instead of silently ignoring a `nonlinear` block supplied with a `LinearElastic` material.
+
+### Documentation
+- Updated README, GLOSSARY, project rules/roadmap, and examples index with Phase 2 nonlinear capabilities, configuration, verification/oracle commands, and usage notes.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo` generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.3.0 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `v0.3.0` macOS release asset SHA-256 `cb09f80e7d26716d6c821d7f5175cf2bb0bdf036d81b39e5136d2339e9a48e27` (`CFBundleVersion=20261228.090117`).
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.2.2 - 2026-12-28
 
 ### Documentation

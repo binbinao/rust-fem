@@ -2,6 +2,30 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.3.0 - 2026-12-28
+
+### 新功能
+- 新增非线性静力分析：**J2 塑性**（小应变、率无关 von Mises、线性各向同性硬化、径向返回映射与一致算法切线；支持 `PlaneStrain` Tri3/Quad4 与 `ThreeDimensional` Tet4/Hex8；`hardening_modulus = 0` 为理想塑性）与 **Neo-Hookean 超弹性**（可压缩 Total Lagrangian 有限应变、Cauchy 应力、材料与几何一致切线，并拒绝非正 `det F`；支持 `PlaneStrain` 与 `ThreeDimensional`）。
+- 新增载荷控制比例加载非线性求解：自适应载荷步、Newton–Raphson、回溯线搜索、cutback 与材料状态回滚、结构化失败诊断、最终 `Equivalent Plastic Strain` 输出以及每个载荷步摘要。
+- `case.json` 扩展 `material.model`（缺省 `LinearElastic`，支持 `J2Plasticity`、`NeoHookean`）与可选 `nonlinear` 求解块，并提供稳定校验错误码；既有线性案例保持兼容，非线性 `PlaneStress` 明确拒绝。
+- CLI 按材料模型自动分发线性/非线性案例；非线性报告包含载荷步与收敛摘要，VTU/JSON 输出最终步结果（J2 增加 `EquivalentPlasticStrain` / `nodal_equivalent_plastic_strain`）；失败时非零退出且不写部分输出；线性输出保持不变。
+- 桌面 GUI 打开非线性 `case.json` 时显示清晰诊断并安全拒绝，保持当前工程不变；线性 GUI 工作流不变。
+- 新增材料点、解析基准、一致切线有限差分、patch/MMS 收敛、cutback/失败、CLI/输出与 GUI 回归测试，并扩展独立 Python 交叉验证，覆盖 J2 循环/均匀与 Neo-Hookean 单轴案例。
+- 新增可运行示例 `examples/cantilever_plastic_2d/` 与 `examples/block_hyperelastic_3d/`，包含网格、`case.json`、README 与中文操作说明。
+
+### 修复
+- 修正 Tri3 三点积分坐标，使 Tet4 三角面边界载荷积分精确；线性 2D Tri3 结果不变，线性 Tet4 非均匀面力结果得到修正。
+- CLI 在线性材料携带 `nonlinear` 块时返回配置错误，不再静默忽略。
+
+### 文档
+- 更新 README、GLOSSARY、项目规则/路线图与示例索引，补充 Phase 2 非线性能力、配置、验证/oracle 命令与使用说明。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo` 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.3.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新版产物**：`v0.3.0` macOS 发布资产 SHA-256 `cb09f80e7d26716d6c821d7f5175cf2bb0bdf036d81b39e5136d2339e9a48e27`（`CFBundleVersion=20261228.090117`）。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.2.2 - 2026-12-28
 
 ### 文档
