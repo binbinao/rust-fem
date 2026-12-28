@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use crate::assembly::{boundary_face_point, boundary_face_quadrature, boundary_line_length_2d};
 use crate::element::element_for_cell;
 use crate::error::FemError;
 use crate::io::config::CaseConfig;
 use crate::material::{
     ElasticityKind, LinearElastic, MaterialModel, is_valid_poisson_ratio, is_valid_youngs_modulus,
     poisson_upper_bound,
+};
+use crate::mesh::topology::{
+    boundary_face_point, boundary_face_quadrature, boundary_line_length_2d,
 };
 use crate::mesh::{Cell, CellType, Mesh, PhysicalGroup};
 
