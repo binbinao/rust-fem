@@ -3,7 +3,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::analysis::{
-    AnalysisResult, NonlinearAnalysisResult, PhaseFieldAnalysisResult, ShellAnalysisResult,
+    AnalysisResult, ContactSummary, NonlinearAnalysisResult, PhaseFieldAnalysisResult,
+    ShellAnalysisResult,
 };
 use crate::error::FemError;
 use crate::io::config::ShellConfig;
@@ -135,7 +136,8 @@ pub fn write_json_result(path: &Path, result: &AnalysisResult) -> Result<(), Fem
 /// Write the CLI-compatible nodal JSON export from a [`NonlinearAnalysisResult`].
 ///
 /// Preserves `u_full`, `reaction_sum`, and `n_free_dof`, and adds
-/// `nodal_equivalent_plastic_strain` for J2 plasticity.
+/// `nodal_equivalent_plastic_strain` for J2 plasticity. Contact fields are
+/// included only when present, leaving non-contact JSON output unchanged.
 pub fn write_nonlinear_json_result(
     path: &Path,
     result: &NonlinearAnalysisResult,
@@ -147,6 +149,8 @@ pub fn write_nonlinear_json_result(
         result.report.n_free_dof,
         JsonExportOptions {
             nodal_equivalent_plastic_strain: result.nodal_equivalent_plastic_strain.as_deref(),
+            nodal_contact_pressure: result.nodal_contact_pressure.as_deref(),
+            contact: result.contact.as_ref(),
             ..Default::default()
         },
     )
@@ -165,8 +169,10 @@ struct ShellJsonMetadata {
 #[derive(Debug, Clone, Copy, Default)]
 struct JsonExportOptions<'a> {
     nodal_equivalent_plastic_strain: Option<&'a [f64]>,
+    nodal_contact_pressure: Option<&'a [f64]>,
     nodal_damage: Option<&'a [f64]>,
     shell: Option<ShellJsonMetadata>,
+    contact: Option<&'a ContactSummary>,
 }
 
 fn write_json_export(
@@ -184,9 +190,13 @@ fn write_json_export(
         #[serde(skip_serializing_if = "Option::is_none")]
         nodal_equivalent_plastic_strain: Option<&'a [f64]>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        nodal_contact_pressure: Option<&'a [f64]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         nodal_damage: Option<&'a [f64]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         shell: Option<ShellJsonMetadata>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        contact: Option<&'a ContactSummary>,
     }
 
     let payload = JsonResultExport {
@@ -194,8 +204,10 @@ fn write_json_export(
         reaction_sum,
         n_free_dof,
         nodal_equivalent_plastic_strain: options.nodal_equivalent_plastic_strain,
+        nodal_contact_pressure: options.nodal_contact_pressure,
         nodal_damage: options.nodal_damage,
         shell: options.shell,
+        contact: options.contact,
     };
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;
