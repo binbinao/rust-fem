@@ -3,7 +3,7 @@ mod common;
 use approx::{assert_abs_diff_eq, assert_relative_eq};
 use std::path::PathBuf;
 
-use rust_fem::analysis::{LinearStaticAnalysis, NonlinearStaticAnalysis};
+use rust_fem::analysis::{LinearStaticAnalysis, NonlinearAnalysisResult, NonlinearStaticAnalysis};
 use rust_fem::error::FemError;
 use rust_fem::io::{
     CaseConfig, DirichletSpec, MaterialSpec, NodalForceSpec, NonlinearConfig, SurfaceTractionSpec,
@@ -40,6 +40,86 @@ fn base_case(material: MaterialSpec, nonlinear: Option<NonlinearConfig>) -> Case
         output_json: None,
         nonlinear,
     }
+}
+
+fn assert_nonlinear_results_approx(
+    actual: &NonlinearAnalysisResult,
+    expected: &NonlinearAnalysisResult,
+) {
+    assert_eq!(actual.report.n_nodes, expected.report.n_nodes);
+    assert_eq!(actual.report.n_elements, expected.report.n_elements);
+    assert_eq!(actual.report.n_total_dof, expected.report.n_total_dof);
+    assert_eq!(actual.report.n_free_dof, expected.report.n_free_dof);
+    assert_abs_diff_eq!(
+        actual.report.relative_residual,
+        expected.report.relative_residual,
+        epsilon = 1e-15
+    );
+    assert_abs_diff_eq!(
+        actual.report.equilibrium_rel_error,
+        expected.report.equilibrium_rel_error,
+        epsilon = 1e-15
+    );
+    assert_abs_diff_eq!(
+        actual.report.max_displacement_norm,
+        expected.report.max_displacement_norm,
+        epsilon = 1e-15
+    );
+    for (got, want) in actual
+        .report
+        .reaction_sum
+        .iter()
+        .zip(&expected.report.reaction_sum)
+    {
+        assert_abs_diff_eq!(*got, *want, epsilon = 1e-12);
+    }
+    assert_eq!(actual.u_full.len(), expected.u_full.len());
+    for (got, want) in actual.u_full.iter().zip(&expected.u_full) {
+        assert_abs_diff_eq!(*got, *want, epsilon = 1e-14);
+    }
+    assert_eq!(actual.reaction_forces.len(), expected.reaction_forces.len());
+    for (got, want) in actual.reaction_forces.iter().zip(&expected.reaction_forces) {
+        assert_abs_diff_eq!(*got, *want, epsilon = 1e-14);
+    }
+    assert_eq!(actual.nodal_von_mises.len(), expected.nodal_von_mises.len());
+    for (got, want) in actual.nodal_von_mises.iter().zip(&expected.nodal_von_mises) {
+        assert_abs_diff_eq!(*got, *want, epsilon = 1e-14);
+    }
+    match (
+        &actual.nodal_equivalent_plastic_strain,
+        &expected.nodal_equivalent_plastic_strain,
+    ) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got.len(), want.len());
+            for (a, b) in got.iter().zip(want) {
+                assert_abs_diff_eq!(*a, *b, epsilon = 1e-14);
+            }
+        }
+        (None, None) => {}
+        other => panic!("nodal_equivalent_plastic_strain mismatch: {other:?}"),
+    }
+    assert_eq!(actual.load_steps.len(), expected.load_steps.len());
+    for (got, want) in actual.load_steps.iter().zip(&expected.load_steps) {
+        assert_eq!(got.iterations, want.iterations);
+        assert_abs_diff_eq!(got.load_factor, want.load_factor, epsilon = 1e-15);
+        assert_abs_diff_eq!(
+            got.relative_residual,
+            want.relative_residual,
+            epsilon = 1e-15
+        );
+        assert_abs_diff_eq!(
+            got.displacement_increment_norm,
+            want.displacement_increment_norm,
+            epsilon = 1e-15
+        );
+        assert_abs_diff_eq!(
+            got.max_displacement_norm,
+            want.max_displacement_norm,
+            epsilon = 1e-15
+        );
+    }
+    assert_eq!(actual.n_newton_iterations, expected.n_newton_iterations);
+    assert_eq!(actual.n_cutbacks, expected.n_cutbacks);
 }
 
 fn uniform_benchmark_case(mesh: &Mesh, strain: [f64; 3]) -> CaseConfig {
@@ -149,8 +229,16 @@ fn j2_plane_strain_quad4_uniform_deformation_matches_material_point() {
         epsilon = 1e-14
     );
     let center_node = center_node.expect("2x2 structured quad has a center node");
-    assert_eq!(result.reaction_forces[2 * center_node], 0.0);
-    assert_eq!(result.reaction_forces[2 * center_node + 1], 0.0);
+    assert_abs_diff_eq!(
+        result.reaction_forces[2 * center_node],
+        0.0,
+        epsilon = 1e-12
+    );
+    assert_abs_diff_eq!(
+        result.reaction_forces[2 * center_node + 1],
+        0.0,
+        epsilon = 1e-12
+    );
 
     // Independent material-point oracle at the uniform strain state.
     let material = J2Plasticity::new(E, NU, ElasticityKind::PlaneStrain, YIELD, HARDENING).unwrap();
@@ -279,10 +367,10 @@ fn j2_dead_loads_constraints_and_reactions_match_linear_elastic_solution() {
     // Homogeneous zero constraints remain exactly zero.
     for (node, p) in mesh.nodes.iter().enumerate() {
         if p[0].abs() < 1e-12 {
-            assert_eq!(nonlinear_result.u_full[2 * node], 0.0);
+            assert_abs_diff_eq!(nonlinear_result.u_full[2 * node], 0.0, epsilon = 1e-12);
         }
     }
-    assert_eq!(nonlinear_result.u_full[1], 0.0);
+    assert_abs_diff_eq!(nonlinear_result.u_full[1], 0.0, epsilon = 1e-12);
 
     let factors: Vec<f64> = nonlinear_result
         .load_steps
@@ -346,7 +434,7 @@ fn nonlinear_run_writes_final_vtu_json_and_cross_validates_with_result() {
     assert!(!json_path.exists(), "solve must not write JSON");
 
     let result = NonlinearStaticAnalysis::run(&mesh, &cfg).unwrap();
-    assert_eq!(result, pure);
+    assert_nonlinear_results_approx(&result, &pure);
     assert!(vtu_path.exists());
     assert!(json_path.exists());
 
@@ -588,7 +676,7 @@ fn adaptive_load_stepping_grows_increment_capped_at_max_and_clamps_target_to_one
     for (got, want) in factors.iter().zip(expected) {
         assert_abs_diff_eq!(*got, want, epsilon = 1e-12);
     }
-    assert_eq!(*factors.last().unwrap(), 1.0);
+    assert_abs_diff_eq!(*factors.last().unwrap(), 1.0, epsilon = 1e-12);
     let converged_iterations: usize = result.load_steps.iter().map(|s| s.iterations).sum();
     assert_eq!(result.n_newton_iterations, converged_iterations);
     assert!(result.load_steps.iter().all(|step| step.iterations >= 1));

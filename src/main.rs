@@ -11,6 +11,12 @@ fn run_cli(case_path: PathBuf) -> FemResult<()> {
     let mesh = read_gmsh_22(&cfg.mesh_path)?;
     match cfg.resolved_material()? {
         ResolvedMaterial::LinearElastic(_) => {
+            if cfg.nonlinear.is_some() {
+                return Err(FemError::Config(
+                    "nonlinear configuration block is not applicable to LinearElastic material"
+                        .into(),
+                ));
+            }
             let (_res, report) = LinearStaticAnalysis::run(&mesh, &cfg)?;
             let json = serde_json::to_string_pretty(&report)
                 .map_err(|e| FemError::Config(format!("failed to serialize report: {e}")))?;

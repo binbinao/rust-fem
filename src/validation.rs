@@ -301,84 +301,13 @@ fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>
             None,
         ));
     }
-    let mut invalid = |field: &str, message: String| {
+    for violation in nl.invariant_violations() {
         issues.push(issue(
             ValidationCode::NonlinearConfigInvalid,
-            message,
-            ValidationTarget::ConfigField(format!("nonlinear.{field}")),
+            violation.message,
+            ValidationTarget::ConfigField(format!("nonlinear.{}", violation.field)),
             None,
         ));
-    };
-
-    if !nl.min_increment.is_finite() || nl.min_increment <= 0.0 {
-        invalid(
-            "min_increment",
-            format!(
-                "nonlinear.min_increment must be finite and positive, got {}",
-                nl.min_increment
-            ),
-        );
-    }
-    let min_exceeds_max = nl.min_increment.is_finite()
-        && nl.max_increment.is_finite()
-        && nl.min_increment > 0.0
-        && nl.min_increment > nl.max_increment;
-    if !nl.max_increment.is_finite()
-        || nl.max_increment <= 0.0
-        || nl.max_increment > 1.0
-        || min_exceeds_max
-    {
-        invalid(
-            "max_increment",
-            format!(
-                "nonlinear.max_increment must satisfy 0 < min_increment <= max_increment <= 1, got {}",
-                nl.max_increment
-            ),
-        );
-    }
-    let outside_bounds = (nl.min_increment.is_finite() && nl.initial_increment < nl.min_increment)
-        || (nl.max_increment.is_finite() && nl.initial_increment > nl.max_increment);
-    if !nl.initial_increment.is_finite() || nl.initial_increment <= 0.0 || outside_bounds {
-        invalid(
-            "initial_increment",
-            format!(
-                "nonlinear.initial_increment must satisfy min_increment <= initial_increment <= max_increment, got {}",
-                nl.initial_increment
-            ),
-        );
-    }
-    if nl.max_iterations < 1 {
-        invalid(
-            "max_iterations",
-            format!(
-                "nonlinear.max_iterations must be >= 1, got {}",
-                nl.max_iterations
-            ),
-        );
-    }
-    if nl.max_steps < 1 {
-        invalid(
-            "max_steps",
-            format!("nonlinear.max_steps must be >= 1, got {}", nl.max_steps),
-        );
-    }
-    if !nl.residual_tolerance.is_finite() || nl.residual_tolerance <= 0.0 {
-        invalid(
-            "residual_tolerance",
-            format!(
-                "nonlinear.residual_tolerance must be finite and positive, got {}",
-                nl.residual_tolerance
-            ),
-        );
-    }
-    if !nl.displacement_tolerance.is_finite() || nl.displacement_tolerance <= 0.0 {
-        invalid(
-            "displacement_tolerance",
-            format!(
-                "nonlinear.displacement_tolerance must be finite and positive, got {}",
-                nl.displacement_tolerance
-            ),
-        );
     }
 }
 

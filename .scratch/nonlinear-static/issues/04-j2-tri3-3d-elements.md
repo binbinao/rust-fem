@@ -12,3 +12,5 @@
 - [ ] 2D Tri3 与 3D Tet4/Hex8 案例可经 `rust-fem` CLI 求解，stdout、VTU（含 `EquivalentPlasticStrain`）与 JSON 输出契约与 02 一致。
 - [ ] 测试覆盖四种单元在 `PlaneStrain`/`ThreeDimensional` 合法组合的均匀变形/patch 与解析基准、3D 约束反力与全局平衡、cutback 状态回滚；全部通过 `approx` 容差。
 - [ ] 现有 2D Quad4、线性求解与输出回归测试保持通过，不引入 GPU/Gmsh 依赖。
+
+**说明（Phase 1 遗留求积修正）：** 本 ticket 保留了 `src/element/tri3.rs` 与 `src/assembly/mod.rs` 中 Tri3 3 点求积坐标修正：将三角参考域上的非精确积分点改为二次精确规则 $(1/6,1/6)$、$(4/6,1/6)$、$(1/6,4/6)$。这是 3D Tet4 三角面边界 Traction 精确积分的必要前置；线性 2D Tri3 因常应变 B 矩阵与常 Jacobian 结果不受影响，线性 Tet4 的三角面边界 Traction（含非均匀面力）积分被修正，因此记录于此避免被视为无说明的范围扩张。

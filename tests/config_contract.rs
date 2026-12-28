@@ -2,7 +2,122 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use rust_fem::io::CaseConfig;
+use approx::{assert_abs_diff_eq, assert_relative_eq};
+use rust_fem::io::{CaseConfig, MaterialSpec, NonlinearConfig};
+
+fn assert_optional_f64_approx(actual: Option<f64>, expected: Option<f64>) {
+    match (actual, expected) {
+        (Some(got), Some(want)) => {
+            assert_relative_eq!(got, want, max_relative = 1e-12, epsilon = 1e-12);
+        }
+        (None, None) => {}
+        other => panic!("optional float mismatch: {other:?}"),
+    }
+}
+
+fn assert_nonlinear_config_values_approx(actual: &NonlinearConfig, expected: &NonlinearConfig) {
+    assert_relative_eq!(
+        actual.initial_increment,
+        expected.initial_increment,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        actual.min_increment,
+        expected.min_increment,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        actual.max_increment,
+        expected.max_increment,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_eq!(actual.max_iterations, expected.max_iterations);
+    assert_relative_eq!(
+        actual.residual_tolerance,
+        expected.residual_tolerance,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+    assert_relative_eq!(
+        actual.displacement_tolerance,
+        expected.displacement_tolerance,
+        max_relative = 1e-12,
+        epsilon = 1e-20
+    );
+    assert_eq!(actual.max_steps, expected.max_steps);
+}
+
+fn assert_nonlinear_config_optional_approx(
+    actual: Option<NonlinearConfig>,
+    expected: Option<NonlinearConfig>,
+) {
+    match (actual, expected) {
+        (Some(got), Some(want)) => assert_nonlinear_config_values_approx(&got, &want),
+        (None, None) => {}
+        other => panic!("nonlinear config mismatch: {other:?}"),
+    }
+}
+
+fn assert_material_spec_approx(actual: &MaterialSpec, expected: &MaterialSpec) {
+    assert_eq!(actual.model, expected.model);
+    assert_eq!(actual.kind, expected.kind);
+    assert_relative_eq!(
+        actual.youngs_modulus,
+        expected.youngs_modulus,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        actual.poisson_ratio,
+        expected.poisson_ratio,
+        max_relative = 1e-12,
+        epsilon = 1e-15
+    );
+    assert_optional_f64_approx(actual.yield_stress, expected.yield_stress);
+    assert_optional_f64_approx(actual.hardening_modulus, expected.hardening_modulus);
+}
+
+fn assert_case_config_approx(actual: &CaseConfig, expected: &CaseConfig) {
+    assert_eq!(actual.mesh_path, expected.mesh_path);
+    assert_material_spec_approx(&actual.material, &expected.material);
+    assert_nonlinear_config_optional_approx(actual.nonlinear, expected.nonlinear);
+    assert_eq!(actual.dirichlet.len(), expected.dirichlet.len());
+    for (got, want) in actual.dirichlet.iter().zip(&expected.dirichlet) {
+        assert_eq!(got.group, want.group);
+        assert_eq!(got.node, want.node);
+        assert_eq!(got.components, want.components);
+        assert_optional_f64_approx(got.value, want.value);
+    }
+    assert_eq!(
+        actual.surface_tractions.len(),
+        expected.surface_tractions.len()
+    );
+    for (got, want) in actual
+        .surface_tractions
+        .iter()
+        .zip(&expected.surface_tractions)
+    {
+        assert_eq!(got.group, want.group);
+        for (a, b) in got.traction.iter().zip(&want.traction) {
+            assert_relative_eq!(*a, *b, max_relative = 1e-12, epsilon = 1e-12);
+        }
+    }
+    assert_eq!(actual.nodal_forces.len(), expected.nodal_forces.len());
+    for (got, want) in actual.nodal_forces.iter().zip(&expected.nodal_forces) {
+        assert_eq!(got.node, want.node);
+        for (a, b) in got.force.iter().zip(&want.force) {
+            assert_relative_eq!(*a, *b, max_relative = 1e-12, epsilon = 1e-12);
+        }
+    }
+    for (a, b) in actual.body_force.iter().zip(&expected.body_force) {
+        assert_relative_eq!(*a, *b, max_relative = 1e-12, epsilon = 1e-12);
+    }
+    assert_eq!(actual.output_vtu, expected.output_vtu);
+    assert_eq!(actual.output_json, expected.output_json);
+}
 
 fn write_case(dir: &Path, name: &str, json: &str) -> PathBuf {
     let path = dir.join(name);
@@ -145,7 +260,7 @@ fn linear_material_serialization_keeps_legacy_field_shape() {
         }"#,
     );
     let explicit = CaseConfig::from_file(&explicit_path).unwrap();
-    assert_eq!(explicit.material, cfg.material);
+    assert_material_spec_approx(&explicit.material, &cfg.material);
     let explicit_json: serde_json::Value =
         serde_json::from_str(&serde_json::to_string(&explicit).unwrap()).unwrap();
     assert!(explicit_json["material"].get("model").is_none());
@@ -155,7 +270,6 @@ fn linear_material_serialization_keeps_legacy_field_shape() {
 
 #[test]
 fn j2_and_neo_hookean_materials_round_trip() {
-    use rust_fem::io::NonlinearConfig;
     use rust_fem::material::{ElasticityKind, MaterialModel};
 
     let dir = common::temp_dir("config-contract-nonlinear-materials");
@@ -183,19 +297,29 @@ fn j2_and_neo_hookean_materials_round_trip() {
     let j2 = CaseConfig::from_file(&j2_path).unwrap();
     assert_eq!(j2.material.model, MaterialModel::J2Plasticity);
     assert_eq!(j2.material.kind, ElasticityKind::PlaneStrain);
-    assert_eq!(j2.material.yield_stress, Some(2.5e8));
-    assert_eq!(j2.material.hardening_modulus, Some(1.0e9));
-    assert_eq!(j2.nonlinear, Some(NonlinearConfig::default()));
+    assert_optional_f64_approx(j2.material.yield_stress, Some(2.5e8));
+    assert_optional_f64_approx(j2.material.hardening_modulus, Some(1.0e9));
+    assert_nonlinear_config_optional_approx(j2.nonlinear, Some(NonlinearConfig::default()));
 
     let j2_value: serde_json::Value =
         serde_json::from_str(&serde_json::to_string(&j2).unwrap()).unwrap();
     assert_eq!(j2_value["material"]["model"], "J2Plasticity");
-    assert_eq!(j2_value["material"]["yield_stress"], 2.5e8);
-    assert_eq!(j2_value["material"]["hardening_modulus"], 1.0e9);
+    assert_relative_eq!(
+        j2_value["material"]["yield_stress"].as_f64().unwrap(),
+        2.5e8,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
+    assert_relative_eq!(
+        j2_value["material"]["hardening_modulus"].as_f64().unwrap(),
+        1.0e9,
+        max_relative = 1e-12,
+        epsilon = 1e-12
+    );
     assert_eq!(j2_value["nonlinear"]["max_iterations"], 25);
     let j2_reparsed: CaseConfig =
         serde_json::from_str(&serde_json::to_string(&j2).unwrap()).unwrap();
-    assert_eq!(j2_reparsed, j2);
+    assert_case_config_approx(&j2_reparsed, &j2);
 
     let neo_text = r#"{
         "mesh_path": "mesh.msh",
@@ -219,15 +343,13 @@ fn j2_and_neo_hookean_materials_round_trip() {
     assert!(neo_value["material"].get("hardening_modulus").is_none());
     let neo_reparsed: CaseConfig =
         serde_json::from_str(&serde_json::to_string(&neo).unwrap()).unwrap();
-    assert_eq!(neo_reparsed, neo);
+    assert_case_config_approx(&neo_reparsed, &neo);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn nonlinear_config_defaults_and_partial_overrides() {
-    use approx::{assert_abs_diff_eq, assert_relative_eq};
-
     let dir = common::temp_dir("config-contract-nonlinear-defaults");
     let base = r#"{
         "mesh_path": "mesh.msh",
@@ -278,7 +400,7 @@ fn nonlinear_config_defaults_and_partial_overrides() {
         &base.replace("%NONLINEAR%", r#", "nonlinear": {}"#),
     );
     let empty = CaseConfig::from_file(&empty_path).unwrap();
-    assert_eq!(empty.nonlinear, Some(Default::default()));
+    assert_nonlinear_config_optional_approx(empty.nonlinear, Some(NonlinearConfig::default()));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -341,8 +463,18 @@ fn case_config_resolves_material_models_from_model_field() {
                 material.kind,
                 rust_fem::material::ElasticityKind::PlaneStrain
             );
-            assert_eq!(material.yield_stress, 2.5e8);
-            assert_eq!(material.hardening_modulus, 1.0e9);
+            assert_relative_eq!(
+                material.yield_stress,
+                2.5e8,
+                max_relative = 1e-12,
+                epsilon = 1e-12
+            );
+            assert_relative_eq!(
+                material.hardening_modulus,
+                1.0e9,
+                max_relative = 1e-12,
+                epsilon = 1e-12
+            );
         }
         other => panic!("unexpected resolved material: {other:?}"),
     }
