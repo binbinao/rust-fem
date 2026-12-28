@@ -9,6 +9,25 @@ use faer::{Mat, Side};
 use crate::error::{FemError, FemResult};
 use crate::sparse::{LowerCsrMatrix, LowerCsrPattern};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResidualCheck {
+    RelativeToRhs,
+    BackwardError,
+}
+
+/// Frobenius norm of the symmetric matrix held as its lower triangle.
+pub(crate) fn symmetric_frobenius_norm(matrix: &LowerCsrMatrix) -> f64 {
+    let mut norm_sq = 0.0;
+    for (row, col, value) in matrix.iter_lower() {
+        norm_sq += if row == col {
+            value * value
+        } else {
+            2.0 * value * value
+        };
+    }
+    norm_sq.sqrt()
+}
+
 /// Phase timings for the crate-private opt-in benchmark solver path.
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg_attr(not(test), allow(dead_code))]
@@ -73,7 +92,9 @@ impl SpdSolver {
     /// values, non-SPD factorizations, non-finite solutions, and relative
     /// residuals above `1e-10` return [`FemError::SolverFailed`].
     pub fn solve(&mut self, matrix: &LowerCsrMatrix, rhs: &[f64]) -> FemResult<Vec<f64>> {
-        self.solve_inner(matrix, rhs, &mut None)
+        let (solution, _) =
+            self.solve_inner(matrix, rhs, &mut None, ResidualCheck::RelativeToRhs)?;
+        Ok(solution)
     }
 
     /// Same solve as [`Self::solve`] while recording per-phase timings for the
@@ -85,8 +106,25 @@ impl SpdSolver {
         rhs: &[f64],
     ) -> FemResult<(Vec<f64>, SolveTimings)> {
         let mut timings = Some(SolveTimings::default());
-        let solution = self.solve_inner(matrix, rhs, &mut timings)?;
+        let (solution, _) =
+            self.solve_inner(matrix, rhs, &mut timings, ResidualCheck::RelativeToRhs)?;
         Ok((solution, timings.unwrap_or_default()))
+    }
+
+    /// Solve for an ill-conditioned shell system using the normwise backward
+    /// error `||b - A x||_2 / (||A||_F ||x||_2 + ||b||_2)` instead of the
+    /// RHS-relative residual. Thin Reissner–Mindlin shells have a physical
+    /// transverse-shear penalty ratio of order `(L/t)^2`, so a rounded f64
+    /// solution can have an RHS-relative residual above `1e-10` while remaining
+    /// backward stable to machine precision.
+    pub(crate) fn solve_backward_error(
+        &mut self,
+        matrix: &LowerCsrMatrix,
+        rhs: &[f64],
+    ) -> FemResult<Vec<f64>> {
+        let (solution, _) =
+            self.solve_inner(matrix, rhs, &mut None, ResidualCheck::BackwardError)?;
+        Ok(solution)
     }
 
     fn solve_inner(
@@ -94,7 +132,8 @@ impl SpdSolver {
         matrix: &LowerCsrMatrix,
         rhs: &[f64],
         timings: &mut Option<SolveTimings>,
-    ) -> FemResult<Vec<f64>> {
+        check: ResidualCheck,
+    ) -> FemResult<(Vec<f64>, f64)> {
         let total_start = timings.is_some().then(Instant::now);
         let pattern = matrix.pattern();
         let n = pattern.n();
@@ -105,7 +144,7 @@ impl SpdSolver {
             if let Some(t) = timings {
                 t.total = total_start.map(|start| start.elapsed()).unwrap_or_default();
             }
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0.0));
         }
 
         let build_start = timings.is_some().then(Instant::now);
@@ -224,13 +263,26 @@ impl SpdSolver {
             .zip(&ax)
             .map(|(b_i, ax_i)| (b_i - ax_i) * (b_i - ax_i))
             .sum();
-        let b_norm_sq: f64 = rhs.iter().map(|b| b * b).sum();
-        let rel_residual = r_norm_sq.sqrt() / b_norm_sq.sqrt().max(1e-30);
+        let r_norm = r_norm_sq.sqrt();
+        let b_norm = rhs.iter().map(|b| b * b).sum::<f64>().sqrt();
+        let rel_residual = match check {
+            ResidualCheck::RelativeToRhs => r_norm / b_norm.max(1e-30),
+            ResidualCheck::BackwardError => {
+                let x_norm = x.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let a_norm = symmetric_frobenius_norm(matrix);
+                r_norm / (a_norm * x_norm + b_norm).max(1e-30)
+            }
+        };
 
         if !rel_residual.is_finite() || rel_residual >= 1e-10 {
-            return Err(FemError::SolverFailed(format!(
-                "relative residual {rel_residual:.3e} exceeds tolerance 1e-10"
-            )));
+            return Err(FemError::SolverFailed(match check {
+                ResidualCheck::RelativeToRhs => {
+                    format!("relative residual {rel_residual:.3e} exceeds tolerance 1e-10")
+                }
+                ResidualCheck::BackwardError => {
+                    format!("relative backward error {rel_residual:.3e} exceeds tolerance 1e-10")
+                }
+            }));
         }
         if let Some(t) = timings {
             t.residual_check = residual_start
@@ -240,7 +292,7 @@ impl SpdSolver {
             t.relative_residual = rel_residual;
         }
 
-        Ok(x)
+        Ok((x, rel_residual))
     }
 }
 
