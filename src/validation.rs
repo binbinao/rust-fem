@@ -323,10 +323,10 @@ fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>
     let Some(nl) = cfg.nonlinear else {
         return;
     };
-    if cfg.material.model.is_linear_elastic() && cfg.fracture.is_none() {
+    if cfg.material.model.is_linear_elastic() && cfg.fracture.is_none() && cfg.contact.is_none() {
         issues.push(issue(
             ValidationCode::NonlinearConfigNotApplicable,
-            "nonlinear configuration block is not applicable to LinearElastic material".to_string(),
+            "nonlinear configuration block is not applicable to LinearElastic material without contact".to_string(),
             ValidationTarget::ConfigField("nonlinear".into()),
             None,
         ));
