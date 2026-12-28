@@ -8,6 +8,12 @@ use rust_fem::material::{ElasticityKind, MaterialModel};
 use rust_fem::mesh::{Mesh, read_gmsh_22};
 
 fn unsupported_config_message(config: &CaseConfig, path: &Path) -> Option<String> {
+    if config.contact.is_some() {
+        return Some(format!(
+            "failed to open Analysis Case '{}': contact configuration is not supported by the desktop GUI — contact analyses only support the rust-fem CLI; use the rust-fem CLI to run this Analysis Case",
+            path.display()
+        ));
+    }
     if config.fracture.is_some() {
         return Some(format!(
             "failed to open Analysis Case '{}': fracture configuration (Phase-Field Fracture) is not supported by the desktop GUI — Phase-Field Fracture only supports the rust-fem CLI; use the rust-fem CLI to run this Analysis Case",
@@ -46,8 +52,8 @@ pub fn load_config(path: &Path) -> Result<CaseConfig, String> {
 }
 
 /// Check whether an Analysis Case uses features the desktop GUI cannot edit or
-/// solve (nonlinear materials, Phase-Field Fracture, or shell analyses),
-/// without touching any GUI or project state.
+/// solve (contact configurations, nonlinear materials, Phase-Field Fracture, or
+/// shell analyses), without touching any GUI or project state.
 ///
 /// Unreadable or malformed files are ignored here so the normal open path owns
 /// their diagnostics.
