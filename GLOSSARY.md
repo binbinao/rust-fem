@@ -1,6 +1,6 @@
 # rust-fem
 
-Rust 实现的 2D/3D 有限元求解器及其桌面前后处理器，Phase 1 为线性弹性，Phase 2 扩展材料与几何非线性，Phase 3 增加相场断裂。
+Rust 实现的 2D/3D 有限元求解器及其桌面前后处理器，Phase 1 为线性弹性，Phase 2 扩展材料与几何非线性，Phase 3 增加相场断裂，Phase 4 增加线性壳（4B）与小应变无摩擦接触（4C）。
 
 ## Language
 
@@ -13,7 +13,7 @@ _Avoid_: 前端界面（未限定含义）、Web 前端、Nastran 前端
 _Avoid_: Gmsh 插件、Gmsh 外部工具
 
 **Analysis Case（工况）**：
-一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性、Phase 2 非线性、Phase 3 相场断裂或 Phase 4B 线性壳分析），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；Phase 3 另含可选顶层 `fracture` 配置块；Phase 4B 壳分析另含 `material.kind = "Shell"` 与顶层 `shell` 厚度/压力配置块；一个项目目录对应一个 Analysis Case。
+一份 `case.json` 描述的单一静力分析输入（Phase 1 线弹性、Phase 2 非线性、Phase 3 相场断裂、Phase 4B 线性壳分析或 Phase 4C 接触分析），包含 **Mesh** 路径、单一 **Material**、**Boundary Conditions**、**Loads** 与输出选项；Phase 3 另含可选顶层 `fracture` 配置块；Phase 4B 壳分析另含 `material.kind = "Shell"` 与顶层 `shell` 厚度/压力配置块；Phase 4C 接触分析另含顶层 `contact` 配置块（显式 `Contact Pair` 列表及可选罚刚度）与载荷步控制；一个项目目录对应一个 Analysis Case。
 _Avoid_: Project（作为独立领域对象）、Load Case、Subcase
 
 **Mesh（网格）**：
@@ -33,11 +33,11 @@ Gmsh 中按 `(dimension, tag)` 唯一的拓扑实体分组（可为命名或未�
 _Avoid_: Entity Group、Boundary Name
 
 **Material（材料）**：
-每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**；Phase 3 中 `LinearElastic` 材料可与顶层 `fracture` 配置块组合启用 **Phase-Field Fracture**；Phase 4B 增加 `Shell` 类型，仅允许与 `LinearElastic` 组合并需顶层 `shell` 配置块。
+每个 **Analysis Case** 的单一全局材料定义；Phase 1 为各向同性线弹性，Phase 2 扩展为线弹性、**J2 Plasticity** 与 **Neo-Hookean Hyperelasticity**；Phase 3 中 `LinearElastic` 材料可与顶层 `fracture` 配置块组合启用 **Phase-Field Fracture**；Phase 4B 增加 `Shell` 类型，仅允许与 `LinearElastic` 组合并需顶层 `shell` 配置块；Phase 4C 接触仅支持 `LinearElastic`（非壳类型）与 `J2Plasticity`（`PlaneStrain`/`ThreeDimensional`），拒绝 `NeoHookean`、相场断裂、`Shell` 与 J2 `PlaneStress` 接触。
 _Avoid_: 材料集、区域材料
 
 **Nonlinear Static Analysis（非线性静力分析）**：
-按 **Load Step** 从零加载到总载荷、以 Newton–Raphson 求解静力平衡的分析流程；Phase 2 的 J2 塑性与 Neo-Hookean 超弹性共享该框架。**Phase-Field Fracture** 复用其 **Load Step**、**Load Factor**、**Dead Load** 与 cutback 约定，但以 **Staggered Alternate Minimization** 求解。
+按 **Load Step** 从零加载到总载荷、以 Newton–Raphson 求解静力平衡的分析流程；Phase 2 的 J2 塑性与 Neo-Hookean 超弹性共享该框架。**Phase-Field Fracture** 复用其 **Load Step**、**Load Factor**、**Dead Load** 与 cutback 约定，但以 **Staggered Alternate Minimization** 求解；Phase 4C 的 **Active-Set Contact** 也复用该载荷步、line search、cutback/回滚与结构化失败诊断框架，每次 Newton 迭代刷新活跃接触集。
 _Avoid_: 非线性瞬态、显式动力学
 
 **Load Step（载荷步）**：
@@ -125,7 +125,7 @@ _Avoid_: Point Load
 _Avoid_: Gravity（仅当其专指重力时）
 
 **Analysis Result（分析结果）**：
-一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力；Phase 3 **Phase-Field Fracture** 结果另含节点 **Damage Variable** 场 `nodal_damage`、各 **Load Step** 摘要以及总交错次数与 cutback 次数；Phase 4B 壳分析结果以每节点 6 自由度（`[u_x, u_y, u_z, θ_x, θ_y, θ_z]`）存储 `u_full` 与 `reaction_forces`，不包含 **Nodal von Mises** 或壳应力合力/内力场。
+一次求解产生的完整结果，包含 **Analysis Report**、全节点位移 `u_full`、约束反力 `reaction_forces` 与节点 **Nodal von Mises** 应力；Phase 3 **Phase-Field Fracture** 结果另含节点 **Damage Variable** 场 `nodal_damage`、各 **Load Step** 摘要以及总交错次数与 cutback 次数；Phase 4B 壳分析结果以每节点 6 自由度（`[u_x, u_y, u_z, θ_x, θ_y, θ_z]`）存储 `u_full` 与 `reaction_forces`，不包含 **Nodal von Mises** 或壳应力合力/内力场；Phase 4C 接触结果另含 **Contact Summary** 与节点 **Contact Pressure** 标量场 `nodal_contact_pressure`（自由/非活跃节点为 0），并在 VTU 中输出 `ContactPressure` 点数据；无 `contact` 的结果省略这些字段以保持 Phase 1–3 输出兼容。
 _Avoid_: Output Set、Result File
 
 **Analysis Report（分析报告）**：
@@ -165,11 +165,11 @@ _Avoid_: 非线性壳分析、壳动力学、壳接触
 _Avoid_: Contact Set、Body Pair
 
 **Penalty Contact（罚函数接触）**：
-Phase 4 中通过法向接触罚刚度约束不可穿透的摩擦less小变形接触；接触罚函数是接触正则化，不属于 Dirichlet 约束的 penalty 弹簧。
+Phase 4C 中通过法向接触罚刚度约束不可穿透的无摩擦小变形接触；每对 `Contact Pair` 可显式给出有限正罚刚度，省略时使用 $k_n = 10 E_{\text{ref}}/h_{\text{ref}}$ 自动罚刚度（$E_{\text{ref}} = 2 E_m E_s/(E_m+E_s)$，$h_{\text{ref}}$ 为主边长度或 $\sqrt{\text{主面面积}}$ 最小值）。接触罚函数是接触正则化，不属于 Dirichlet 约束的 penalty 弹簧。
 _Avoid_: Penalty Dirichlet、Penalty BC
 
 **Node-to-Segment Contact（节点-线段/面接触）**：
-将接触从节点投影到主边界边（2D）或面片（3D）并计算法向间隙的接触离散；Phase 4 第一版采用摩擦less NTS，不使用 mortar 或 Lagrange 乘子。
+将接触从节点投影到主边界边（2D `Line2`）或面片（3D `Tri3`/`Quad4`）并计算法向间隙的接触离散；Phase 4C 采用无摩擦 NTS（参考构型固定投影与夹紧最近点约定），不使用 mortar 或 Lagrange 乘子。
 _Avoid_: Node-to-Node Contact、Mortar Contact
 
 **Mesh Topology（网格拓扑）**：
@@ -177,11 +177,11 @@ _Avoid_: Node-to-Node Contact、Mortar Contact
 _Avoid_: Mesh Geometry（指原始坐标时）、Element Connectivity（仅单元节点列表）
 
 **Small Sliding（小滑动）**：
-Phase 4 接触的几何假设：主面投影、主面外法线与接触配对固定在参考构型，间隙按节点位移近似修正，不在变形后几何上重新搜索或重投影。
+Phase 4C 接触的几何假设：主面投影、主面外法线与接触配对固定在参考构型，间隙按节点位移近似修正，不在变形后几何上重新搜索或重投影。
 _Avoid_: Finite Sliding、Large Sliding
 
 **Active-Set Contact（活跃集接触）**：
-Phase 4 摩擦less接触的求解方式：每次 Newton 迭代根据当前法向间隙刷新活跃接触节点，只对活跃节点施加法向罚反力与罚切线；分离后接触力归零且无拉力。
+Phase 4C 无摩擦接触的求解方式：每次 Newton 迭代根据当前法向间隙刷新活跃接触节点（$g \le 10^{-12}$ 活跃），只对活跃节点施加法向罚反力与罚切线；分离后接触力归零且无拉力。
 _Avoid_: Penalty-Only Contact、Mortar Active Set
 
 **Flat Facet Shell（平坦面片壳）**：
@@ -201,9 +201,13 @@ _Avoid_: In-Plane Rotation（歧义）、Twist DOF
 _Avoid_: Surface Traction（指 3D 实体边界面力时）、Edge Pressure
 
 **Contact Pressure（接触压力）**：
-**Penalty Contact** 中活跃接触法向罚反力的标量度量；作为节点标量场输出用于诊断接触状态与穿透尺度。
+**Penalty Contact** 中活跃接触法向罚反力的标量度量 $p_c = k_n \max(0,-g) \ge 0$；作为节点标量场输出（CLI/JSON `nodal_contact_pressure`、VTU `ContactPressure`）用于诊断接触状态与穿透尺度。
 _Avoid_: Contact Stress Tensor、Traction
 
 **Penetration（穿透量）**：
-从节点沿参考主面法线方向的侵入间隙量；罚函数接触中非负穿透对应非零 **Contact Pressure**。
+从节点沿参考主面法线方向的侵入间隙量 $p = \max(0,-g)$；罚函数接触中非负穿透对应非零 **Contact Pressure**，最终最大穿透以 `max_penetration` 报告。
 _Avoid_: Overlap、Interference（除非明确指几何建模过盈）
+
+**Contact Summary（接触摘要）**：
+Phase 4C 接触分析结果中的 `contact` 摘要对象，包含 `n_contact_pairs`、最终 `n_active_contacts`、`max_penetration` 以及按 **Load Step** 对齐的 `load_steps`（每步 `n_active_contacts` 与 `max_penetration`）；在 CLI stdout 与 `output_json` 中与既有非线性报告字段并存，无 `contact` 时不序列化。
+_Avoid_: Contact Report、Contact Log
