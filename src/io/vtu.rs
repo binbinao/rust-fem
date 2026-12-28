@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use crate::element::shell_quad4::SHELL_DOF_PER_NODE;
 use crate::error::FemError;
 use crate::io::fs::write_text_file;
-use crate::mesh::{CellType, Mesh};
+use crate::mesh::{Cell, CellType, Mesh};
 
 fn vtk_cell_type(ct: CellType) -> u8 {
     match ct {
@@ -80,6 +81,90 @@ pub fn write_vtu_with_damage(
         None,
         Some(nodal_damage),
     )
+}
+
+fn push_points_and_cells(out: &mut String, mesh: &Mesh, domain_cells: &[&Cell]) {
+    out.push_str("      <Points>\n        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n");
+    for p in &mesh.nodes {
+        out.push_str(&format!("{} {} {}\n", p[0], p[1], p[2]));
+    }
+    out.push_str("        </DataArray>\n      </Points>\n");
+
+    // Cells (0-based connectivity, cumulative offsets)
+    out.push_str("      <Cells>\n");
+    out.push_str("        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n");
+    for cell in domain_cells {
+        let line: Vec<String> = cell.nodes.iter().map(|n| n.to_string()).collect();
+        out.push_str(&line.join(" "));
+        out.push('\n');
+    }
+    out.push_str("        </DataArray>\n");
+    out.push_str("        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n");
+    let mut offset = 0usize;
+    for cell in domain_cells {
+        offset += cell.nodes.len();
+        out.push_str(&format!("{offset}\n"));
+    }
+    out.push_str("        </DataArray>\n");
+    out.push_str("        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n");
+    for cell in domain_cells {
+        out.push_str(&format!("{}\n", vtk_cell_type(cell.cell_type)));
+    }
+    out.push_str("        </DataArray>\n");
+    out.push_str("      </Cells>\n");
+}
+
+/// Write an ASCII VTU file for a 6-DOF/node shell result with 3-component
+/// `Displacement` and `Rotation` point data and no nodal von Mises/stress
+/// resultant fields.
+pub fn write_shell_vtu(path: &Path, mesh: &Mesh, u_full: &[f64]) -> Result<(), FemError> {
+    let n_nodes = mesh.nodes.len();
+    let expected = n_nodes * SHELL_DOF_PER_NODE;
+    if u_full.len() != expected {
+        return Err(FemError::Config(format!(
+            "shell u_full length {} does not match 6 * n_nodes = {expected}",
+            u_full.len()
+        )));
+    }
+    let domain_cells = mesh.domain_cells();
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\"?>\n");
+    out.push_str(
+        "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n",
+    );
+    out.push_str("  <UnstructuredGrid>\n");
+    out.push_str(&format!(
+        "    <Piece NumberOfPoints=\"{n_nodes}\" NumberOfCells=\"{}\">\n",
+        domain_cells.len()
+    ));
+    out.push_str("      <PointData Vectors=\"Displacement\">\n");
+    out.push_str("        <DataArray type=\"Float64\" Name=\"Displacement\" NumberOfComponents=\"3\" format=\"ascii\">\n");
+    for node in 0..n_nodes {
+        let base = node * SHELL_DOF_PER_NODE;
+        out.push_str(&format!(
+            "{:.15e} {:.15e} {:.15e}\n",
+            u_full[base],
+            u_full[base + 1],
+            u_full[base + 2]
+        ));
+    }
+    out.push_str("        </DataArray>\n");
+    out.push_str("        <DataArray type=\"Float64\" Name=\"Rotation\" NumberOfComponents=\"3\" format=\"ascii\">\n");
+    for node in 0..n_nodes {
+        let base = node * SHELL_DOF_PER_NODE;
+        out.push_str(&format!(
+            "{:.15e} {:.15e} {:.15e}\n",
+            u_full[base + 3],
+            u_full[base + 4],
+            u_full[base + 5]
+        ));
+    }
+    out.push_str("        </DataArray>\n");
+    out.push_str("      </PointData>\n");
+    push_points_and_cells(&mut out, mesh, &domain_cells);
+    out.push_str("    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n");
+    write_text_file(path, &out)?;
+    Ok(())
 }
 
 fn write_vtu_impl(
@@ -175,36 +260,7 @@ fn write_vtu_impl(
     }
     out.push_str("      </PointData>\n");
 
-    // Points
-    out.push_str("      <Points>\n        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n");
-    for p in &mesh.nodes {
-        out.push_str(&format!("{} {} {}\n", p[0], p[1], p[2]));
-    }
-    out.push_str("        </DataArray>\n      </Points>\n");
-
-    // Cells (0-based connectivity, cumulative offsets)
-    out.push_str("      <Cells>\n");
-    out.push_str("        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n");
-    for cell in &domain_cells {
-        let line: Vec<String> = cell.nodes.iter().map(|n| n.to_string()).collect();
-        out.push_str(&line.join(" "));
-        out.push('\n');
-    }
-    out.push_str("        </DataArray>\n");
-    out.push_str("        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n");
-    let mut offset = 0usize;
-    for cell in &domain_cells {
-        offset += cell.nodes.len();
-        out.push_str(&format!("{offset}\n"));
-    }
-    out.push_str("        </DataArray>\n");
-    out.push_str("        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n");
-    for cell in &domain_cells {
-        out.push_str(&format!("{}\n", vtk_cell_type(cell.cell_type)));
-    }
-    out.push_str("        </DataArray>\n");
-    out.push_str("      </Cells>\n");
-
+    push_points_and_cells(&mut out, mesh, &domain_cells);
     out.push_str("    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n");
     write_text_file(path, &out)?;
     Ok(())

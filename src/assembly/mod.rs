@@ -116,8 +116,8 @@ pub(crate) struct AssembledLinearSystem {
     pub(crate) dof_map: DofMap,
     pub(crate) matrix: LowerCsrMatrix,
     pub(crate) b_free: Vec<f64>,
-    f_ext_full: Vec<f64>,
-    elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
+    pub(crate) f_ext_full: Vec<f64>,
+    pub(crate) elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
 }
 
 pub(crate) fn assemble_free_system(
@@ -334,13 +334,7 @@ pub(crate) fn assemble_and_solve_with_topology(
     body_force: [f64; 3],
     boundary_topology: Option<&MeshTopology<'_>>,
 ) -> Result<SystemResult, FemError> {
-    let AssembledLinearSystem {
-        dof_map,
-        matrix,
-        b_free,
-        f_ext_full,
-        elem_cache,
-    } = assemble_free_system(
+    let assembled = assemble_free_system(
         mesh,
         material,
         dirichlet,
@@ -349,6 +343,24 @@ pub(crate) fn assemble_and_solve_with_topology(
         body_force,
         boundary_topology,
     )?;
+    solve_assembled_system(assembled)
+}
+
+/// Solve a pre-assembled free-DOF linear system, recover full displacements
+/// and constraint reactions, and evaluate the free-DOF relative residual.
+///
+/// Shared by the continuum and shell static solvers so free-DOF elimination,
+/// reaction recovery, and residual semantics remain identical.
+pub(crate) fn solve_assembled_system(
+    assembled: AssembledLinearSystem,
+) -> Result<SystemResult, FemError> {
+    let AssembledLinearSystem {
+        dof_map,
+        matrix,
+        b_free,
+        f_ext_full,
+        elem_cache,
+    } = assembled;
 
     let n_total = dof_map.n_total;
     let mut solver = SpdSolver::new();

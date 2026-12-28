@@ -19,6 +19,7 @@ use std::cell::RefCell;
 
 use nalgebra::DMatrix;
 
+use crate::element::shell_quad4::{SHELL_DOF_PER_NODE, ShellQuad4};
 use crate::element::{element_for_cell, element_gauss_geometry};
 use crate::error::FemError;
 use crate::mesh::{CellType, Mesh};
@@ -253,6 +254,72 @@ impl<'a> FemWorkspace<'a> {
             n_gp,
             max_edof,
             domain_volume,
+        })
+    }
+
+    /// Precompute domain element connectivity and 6-DOF/node shell index maps
+    /// for all Quad4 surface cells of `mesh`.
+    ///
+    /// Shell local frames, MITC4 assumed shear, and through-thickness
+    /// quadrature geometry are owned by [`ShellQuad4`], so `ElementData::gauss`
+    /// is empty for shell workspaces. Each element's flat-facet frame and
+    /// positive-Jacobian geometry are validated through the shell kernel here,
+    /// and `ElementData::dofs` stores node-interleaved
+    /// `node * 6 + component` indices compatible with the 6-DOF [`crate::dof::DofMap`].
+    pub fn new_shell(mesh: &'a Mesh) -> Result<Self, FemError> {
+        if mesh.dim != 2 {
+            return Err(FemError::Mesh(format!(
+                "shell workspace requires a 2D surface mesh (mesh.dim = 2), got {}",
+                mesh.dim
+            )));
+        }
+        let domain_cells = mesh.domain_cells();
+        let mut cells = Vec::with_capacity(domain_cells.len());
+        let mut max_edof = 0usize;
+        let shell = ShellQuad4;
+        for cell in domain_cells {
+            if cell.cell_type != CellType::Quad4 {
+                return Err(FemError::Mesh(format!(
+                    "shell workspace supports only Quad4 domain cells, got {:?} at cell {}",
+                    cell.cell_type, cell.id
+                )));
+            }
+            if cell.nodes.iter().any(|&node| node >= mesh.nodes.len()) {
+                return Err(FemError::Mesh(format!(
+                    "cell {} references out-of-bounds node",
+                    cell.id
+                )));
+            }
+            if cell.nodes.len() != 4 {
+                return Err(FemError::Mesh(format!(
+                    "cell {} expected 4 node coordinates, got {}",
+                    cell.id,
+                    cell.nodes.len()
+                )));
+            }
+            let coords: Vec<[f64; 3]> = cell.nodes.iter().map(|&node| mesh.nodes[node]).collect();
+            shell.frame(cell.id, &coords)?;
+            let mut dofs = Vec::with_capacity(cell.nodes.len() * SHELL_DOF_PER_NODE);
+            for &node in &cell.nodes {
+                for comp in 0..SHELL_DOF_PER_NODE {
+                    dofs.push(node * SHELL_DOF_PER_NODE + comp);
+                }
+            }
+            max_edof = max_edof.max(dofs.len());
+            cells.push(ElementData {
+                cell_id: cell.id,
+                cell_type: cell.cell_type,
+                nodes: cell.nodes.clone(),
+                dofs,
+                gauss: Vec::new(),
+            });
+        }
+        Ok(Self {
+            mesh,
+            cells,
+            n_gp: 0,
+            max_edof,
+            domain_volume: 0.0,
         })
     }
 
