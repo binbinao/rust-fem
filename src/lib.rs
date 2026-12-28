@@ -11,6 +11,7 @@ pub mod error;
 pub mod io;
 pub mod material;
 pub mod mesh;
+mod parallel;
 pub mod solver;
 pub mod sparse;
 pub mod validation;

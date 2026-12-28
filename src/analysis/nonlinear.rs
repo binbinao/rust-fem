@@ -19,11 +19,12 @@ use crate::material::{
     ElasticityKind, J2Plasticity, J2State, NeoHookean, ResolvedMaterial, von_mises_stress,
 };
 use crate::mesh::{CellType, Mesh};
+use crate::parallel::{Parallelism, process_ordered};
 use crate::solver::SpdSolver;
 use crate::sparse::{
     FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace,
 };
-use crate::workspace::FemWorkspace;
+use crate::workspace::{ElementData, FemWorkspace};
 
 use super::{AnalysisReport, build_dirichlet_dofs, traction_resultant};
 
@@ -98,6 +99,18 @@ impl NonlinearStaticAnalysis {
         workspace.solve(cfg)
     }
 
+    /// Crate-private entry point used by the opt-in benchmark and determinism
+    /// tests to compare serial and parallel assembly on the same input.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn solve_with_parallelism(
+        mesh: &Mesh,
+        cfg: &CaseConfig,
+        parallelism: Parallelism,
+    ) -> Result<NonlinearAnalysisResult, FemError> {
+        let workspace = Workspace::new_with_parallelism(mesh, cfg, parallelism)?;
+        workspace.solve(cfg)
+    }
+
     pub fn run(mesh: &Mesh, cfg: &CaseConfig) -> Result<NonlinearAnalysisResult, FemError> {
         let result = Self::solve(mesh, cfg)?;
         if let Some(path) = &cfg.output_vtu {
@@ -138,11 +151,20 @@ struct Workspace<'a> {
     nodal_forces: Vec<NodalForce>,
     tractions: Vec<SurfaceTraction>,
     body_force: [f64; 3],
+    parallelism: Parallelism,
+    cell_gp_offsets: Vec<usize>,
 }
 
 struct Evaluation {
     f_int: Vec<f64>,
     tangent: Option<LowerCsrMatrix>,
+    trial_states: Vec<J2State>,
+    gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
+}
+
+struct ElementEvaluation {
+    f_int: Vec<f64>,
+    tangent: Option<Vec<f64>>,
     trial_states: Vec<J2State>,
     gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
 }
@@ -263,8 +285,60 @@ fn validate_solver_config(nl: &NonlinearConfig) -> Result<(), FemError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn merge_element_evaluation(
+    cell: &ElementData,
+    scatter: &[usize],
+    gp_offset: usize,
+    contribution: ElementEvaluation,
+    f_int: &mut [f64],
+    tangent: &mut Option<LowerCsrMatrix>,
+    trial_states: &mut [J2State],
+    gp_stress_3d: &mut [[f64; MAX_STRAIN_DIM]],
+) {
+    let ElementEvaluation {
+        f_int: local_f,
+        tangent: local_tangent,
+        trial_states: local_states,
+        gp_stress_3d: local_stress,
+    } = contribution;
+    let ndof = cell.dofs.len();
+    for (col, &value) in local_f.iter().enumerate() {
+        f_int[cell.dofs[col]] += value;
+    }
+    if let (Some(tangent_matrix), Some(local_tangent)) = (tangent.as_mut(), local_tangent) {
+        for i in 0..ndof {
+            for j in 0..ndof {
+                let position = scatter[i * ndof + j];
+                if position == NO_ENTRY {
+                    continue;
+                }
+                let value = local_tangent[i * ndof + j];
+                if value != 0.0 {
+                    tangent_matrix.values_mut()[position] += value;
+                }
+            }
+        }
+    }
+    let gp_len = cell.gauss.len();
+    if !local_states.is_empty() {
+        trial_states[gp_offset..gp_offset + gp_len].copy_from_slice(&local_states);
+    }
+    if !local_stress.is_empty() {
+        gp_stress_3d[gp_offset..gp_offset + gp_len].copy_from_slice(&local_stress);
+    }
+}
+
 impl<'a> Workspace<'a> {
     fn new(mesh: &'a Mesh, cfg: &CaseConfig) -> Result<Self, FemError> {
+        Self::new_with_parallelism(mesh, cfg, Parallelism::Parallel)
+    }
+
+    fn new_with_parallelism(
+        mesh: &'a Mesh,
+        cfg: &CaseConfig,
+        parallelism: Parallelism,
+    ) -> Result<Self, FemError> {
         let material = match cfg.resolved_material()? {
             ResolvedMaterial::J2Plasticity(material) => NonlinearMaterial::J2(material),
             ResolvedMaterial::NeoHookean(material) => NonlinearMaterial::NeoHookean(material),
@@ -386,6 +460,12 @@ impl<'a> Workspace<'a> {
                 f_ext_free_unit_norm_sq += value * value;
             }
         }
+        let mut cell_gp_offsets = Vec::with_capacity(workspace.cells().len());
+        let mut gp_offset = 0usize;
+        for cell in workspace.cells() {
+            cell_gp_offsets.push(gp_offset);
+            gp_offset += cell.gauss.len();
+        }
 
         Ok(Self {
             mesh,
@@ -400,6 +480,8 @@ impl<'a> Workspace<'a> {
             nodal_forces,
             tractions,
             body_force: cfg.body_force,
+            parallelism,
+            cell_gp_offsets,
         })
     }
 
@@ -480,69 +562,106 @@ impl<'a> Workspace<'a> {
             Vec::new()
         };
         let mut tangent = need_tangent.then(|| self.tangent_pattern.zeros_matrix());
-        let mut db_buf = if need_tangent {
-            vec![[0.0_f64; MAX_STRAIN_DIM]; self.workspace.max_edof()]
-        } else {
-            Vec::new()
-        };
+        let cells = self.workspace.cells();
 
-        let mut gp_index = 0usize;
-        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
-            let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
-            for gp in &cell.gauss {
+        process_ordered(
+            cells,
+            self.parallelism,
+            |cell, cell_index| {
+                let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
+                let gp_offset = self.cell_gp_offsets[cell_index];
                 let ndof = cell.dofs.len();
-                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
-                for (row, strain_value) in strain.iter_mut().take(n).enumerate() {
-                    let mut sum = 0.0_f64;
-                    for col in 0..ndof {
-                        sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                let mut local_f = vec![0.0_f64; ndof];
+                let mut local_tangent = need_tangent.then(|| vec![0.0_f64; ndof * ndof]);
+                let mut local_states = Vec::with_capacity(cell.gauss.len());
+                let mut local_stress = if need_stress {
+                    Vec::with_capacity(cell.gauss.len())
+                } else {
+                    Vec::new()
+                };
+                let mut db_buf = if need_tangent {
+                    vec![[0.0_f64; MAX_STRAIN_DIM]; ndof]
+                } else {
+                    Vec::new()
+                };
+
+                for (gp_local, gp) in cell.gauss.iter().enumerate() {
+                    let gp_index = gp_offset + gp_local;
+                    let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                    for (row, strain_value) in strain.iter_mut().take(n).enumerate() {
+                        let mut sum = 0.0_f64;
+                        for col in 0..ndof {
+                            sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                        }
+                        *strain_value = sum;
                     }
-                    *strain_value = sum;
-                }
-                let point = material
-                    .update(&strain[..n], &committed[gp_index])
-                    .map_err(|err| err.with_element_id(cell.cell_id))?;
-                trial_states[gp_index] = point.state;
-                if need_stress {
-                    gp_stress_3d[gp_index] = point.stress_3d;
-                }
-                let fac = gp.fac;
-                for col in 0..ndof {
-                    let mut value = 0.0_f64;
-                    for row in 0..n {
-                        value += gp.b[(row, col)] * point.stress[row];
+                    let point = material
+                        .update(&strain[..n], &committed[gp_index])
+                        .map_err(|err| err.with_element_id(cell.cell_id))?;
+                    local_states.push(point.state);
+                    if need_stress {
+                        local_stress.push(point.stress_3d);
                     }
-                    f_int[cell.dofs[col]] += value * fac;
-                }
-                if let Some(tangent_matrix) = tangent.as_mut() {
-                    for (col, db_col) in db_buf.iter_mut().take(ndof).enumerate() {
-                        for (row, db_entry) in db_col.iter_mut().take(n).enumerate() {
-                            let mut sum = 0.0_f64;
-                            for inner in 0..n {
-                                sum += point.tangent[(row, inner)] * gp.b[(inner, col)];
+                    let fac = gp.fac;
+                    for (col, local_f_col) in local_f.iter_mut().enumerate().take(ndof) {
+                        let mut value = 0.0_f64;
+                        for row in 0..n {
+                            value += gp.b[(row, col)] * point.stress[row];
+                        }
+                        *local_f_col += value * fac;
+                    }
+                    if let Some(local_tangent) = local_tangent.as_mut() {
+                        for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                            for (row, db_entry) in db_col.iter_mut().take(n).enumerate() {
+                                let mut sum = 0.0_f64;
+                                for inner in 0..n {
+                                    sum += point.tangent[(row, inner)] * gp.b[(inner, col)];
+                                }
+                                *db_entry = sum;
                             }
-                            *db_entry = sum;
+                        }
+                        for i in 0..ndof {
+                            for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
+                                let position = scatter[i * ndof + j];
+                                if position == NO_ENTRY {
+                                    continue;
+                                }
+                                let mut value = 0.0_f64;
+                                for (row, &db_value) in db_col.iter().take(n).enumerate() {
+                                    value += gp.b[(row, i)] * db_value;
+                                }
+                                if value != 0.0 {
+                                    local_tangent[i * ndof + j] += value * fac;
+                                }
+                            }
                         }
                     }
-                    for i in 0..ndof {
-                        for (j, db_col) in db_buf.iter().take(ndof).enumerate() {
-                            let position = scatter[i * ndof + j];
-                            if position == NO_ENTRY {
-                                continue;
-                            }
-                            let mut value = 0.0_f64;
-                            for (row, &db_value) in db_col.iter().take(n).enumerate() {
-                                value += gp.b[(row, i)] * db_value;
-                            }
-                            if value != 0.0 {
-                                tangent_matrix.values_mut()[position] += value * fac;
-                            }
-                        }
-                    }
                 }
-                gp_index += 1;
-            }
-        }
+
+                Ok(ElementEvaluation {
+                    f_int: local_f,
+                    tangent: local_tangent,
+                    trial_states: local_states,
+                    gp_stress_3d: local_stress,
+                })
+            },
+            |cell_index, contribution| {
+                let cell = &cells[cell_index];
+                let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
+                let gp_offset = self.cell_gp_offsets[cell_index];
+                merge_element_evaluation(
+                    cell,
+                    scatter,
+                    gp_offset,
+                    contribution,
+                    &mut f_int,
+                    &mut tangent,
+                    &mut trial_states,
+                    &mut gp_stress_3d,
+                );
+                Ok(())
+            },
+        )?;
 
         Ok(Evaluation {
             f_int,
@@ -569,99 +688,133 @@ impl<'a> Workspace<'a> {
             Vec::new()
         };
         let mut tangent = need_tangent.then(|| self.tangent_pattern.zeros_matrix());
-        let mut db_buf = if need_tangent {
-            vec![[0.0_f64; MAX_GRAD_COMPONENTS]; self.workspace.max_edof()]
-        } else {
-            Vec::new()
-        };
+        let cells = self.workspace.cells();
 
-        let mut gp_index = 0usize;
-        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
-            let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
-            for gp in &cell.gauss {
+        process_ordered(
+            cells,
+            self.parallelism,
+            |cell, cell_index| {
+                let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
                 let ndof = cell.dofs.len();
                 let n_nodes = cell.nodes.len();
-                // Total Lagrangian deformation gradient F = I + Grad_X u.
-                let mut f = [[0.0_f64; 3]; 3];
-                f[0][0] = 1.0;
-                f[1][1] = 1.0;
-                f[2][2] = 1.0;
-                for a in 0..n_nodes {
-                    let g = gp.grads[a];
-                    for i in 0..dim {
-                        let u_i = u[cell.dofs[a * dim + i]];
-                        for j in 0..dim {
-                            f[i][j] += u_i * g[j];
-                        }
-                    }
-                }
-                let response = if dim == 2 {
-                    material
-                        .evaluate_plane_strain(&[[f[0][0], f[0][1]], [f[1][0], f[1][1]]])
-                        .map_err(|err| err.with_element_id(cell.cell_id))?
+                let mut local_f = vec![0.0_f64; ndof];
+                let mut local_tangent = need_tangent.then(|| vec![0.0_f64; ndof * ndof]);
+                let mut local_stress = if need_stress {
+                    Vec::with_capacity(cell.gauss.len())
                 } else {
-                    material
-                        .evaluate(&f)
-                        .map_err(|err| err.with_element_id(cell.cell_id))?
+                    Vec::new()
                 };
-                let fac = gp.fac;
+                let mut db_buf = if need_tangent {
+                    vec![[0.0_f64; MAX_GRAD_COMPONENTS]; ndof]
+                } else {
+                    Vec::new()
+                };
 
-                for a in 0..n_nodes {
-                    let g = gp.grads[a];
-                    for i in 0..dim {
-                        let mut value = 0.0_f64;
-                        for (j, &g_j) in g.iter().enumerate().take(dim) {
-                            value += g_j * response.pk1[i][j];
-                        }
-                        f_int[cell.dofs[a * dim + i]] += value * fac;
-                    }
-                }
-
-                if need_stress {
-                    let c = &response.cauchy;
-                    gp_stress_3d[gp_index] = [c[0][0], c[1][1], c[2][2], c[0][1], c[1][2], c[2][0]];
-                }
-
-                if let Some(tangent_matrix) = tangent.as_mut() {
-                    // db_buf[col_b] stores A * g_b for spatial component k:
-                    // sum_L A[(i,J),(k,L)] g_b[L], compact-indexed by i*dim+J.
-                    for (col_b, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
-                        let b = col_b / dim;
-                        let k = col_b % dim;
-                        let gb = gp.grads[b];
+                for gp in &cell.gauss {
+                    // Total Lagrangian deformation gradient F = I + Grad_X u.
+                    let mut f = [[0.0_f64; 3]; 3];
+                    f[0][0] = 1.0;
+                    f[1][1] = 1.0;
+                    f[2][2] = 1.0;
+                    for a in 0..n_nodes {
+                        let g = gp.grads[a];
                         for i in 0..dim {
+                            let u_i = u[cell.dofs[a * dim + i]];
                             for j in 0..dim {
-                                let row = i * 3 + j;
-                                let mut sum = 0.0_f64;
-                                for (l, &g_l) in gb.iter().enumerate().take(dim) {
-                                    sum += response.tangent[(row, k * 3 + l)] * g_l;
-                                }
-                                db_col[i * dim + j] = sum;
+                                f[i][j] += u_i * g[j];
                             }
                         }
                     }
-                    for i_local in 0..ndof {
-                        let a = i_local / dim;
-                        let i_comp = i_local % dim;
-                        let ga = gp.grads[a];
-                        for (j_local, db_col) in db_buf.iter().enumerate().take(ndof) {
-                            let position = scatter[i_local * ndof + j_local];
-                            if position == NO_ENTRY {
-                                continue;
-                            }
+                    let response = if dim == 2 {
+                        material
+                            .evaluate_plane_strain(&[[f[0][0], f[0][1]], [f[1][0], f[1][1]]])
+                            .map_err(|err| err.with_element_id(cell.cell_id))?
+                    } else {
+                        material
+                            .evaluate(&f)
+                            .map_err(|err| err.with_element_id(cell.cell_id))?
+                    };
+                    let fac = gp.fac;
+
+                    for a in 0..n_nodes {
+                        let g = gp.grads[a];
+                        for i in 0..dim {
                             let mut value = 0.0_f64;
-                            for (j_ref, &ga_j) in ga.iter().enumerate().take(dim) {
-                                value += ga_j * db_col[i_comp * dim + j_ref];
+                            for (j, &g_j) in g.iter().enumerate().take(dim) {
+                                value += g_j * response.pk1[i][j];
                             }
-                            if value != 0.0 {
-                                tangent_matrix.values_mut()[position] += value * fac;
+                            local_f[a * dim + i] += value * fac;
+                        }
+                    }
+
+                    if need_stress {
+                        let c = &response.cauchy;
+                        local_stress.push([c[0][0], c[1][1], c[2][2], c[0][1], c[1][2], c[2][0]]);
+                    }
+
+                    if let Some(local_tangent) = local_tangent.as_mut() {
+                        // db_buf[col_b] stores A * g_b for spatial component k:
+                        // sum_L A[(i,J),(k,L)] g_b[L], compact-indexed by i*dim+J.
+                        for (col_b, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                            let b = col_b / dim;
+                            let k = col_b % dim;
+                            let gb = gp.grads[b];
+                            for i in 0..dim {
+                                for j in 0..dim {
+                                    let row = i * 3 + j;
+                                    let mut sum = 0.0_f64;
+                                    for (l, &g_l) in gb.iter().enumerate().take(dim) {
+                                        sum += response.tangent[(row, k * 3 + l)] * g_l;
+                                    }
+                                    db_col[i * dim + j] = sum;
+                                }
+                            }
+                        }
+                        for i_local in 0..ndof {
+                            let a = i_local / dim;
+                            let i_comp = i_local % dim;
+                            let ga = gp.grads[a];
+                            for (j_local, db_col) in db_buf.iter().enumerate().take(ndof) {
+                                let position = scatter[i_local * ndof + j_local];
+                                if position == NO_ENTRY {
+                                    continue;
+                                }
+                                let mut value = 0.0_f64;
+                                for (j_ref, &ga_j) in ga.iter().enumerate().take(dim) {
+                                    value += ga_j * db_col[i_comp * dim + j_ref];
+                                }
+                                if value != 0.0 {
+                                    local_tangent[i_local * ndof + j_local] += value * fac;
+                                }
                             }
                         }
                     }
                 }
-                gp_index += 1;
-            }
-        }
+
+                Ok(ElementEvaluation {
+                    f_int: local_f,
+                    tangent: local_tangent,
+                    trial_states: Vec::new(),
+                    gp_stress_3d: local_stress,
+                })
+            },
+            |cell_index, contribution| {
+                let cell = &cells[cell_index];
+                let scatter = self.tangent_pattern.scatter_for_cell(cell_index);
+                let gp_offset = self.cell_gp_offsets[cell_index];
+                merge_element_evaluation(
+                    cell,
+                    scatter,
+                    gp_offset,
+                    contribution,
+                    &mut f_int,
+                    &mut tangent,
+                    &mut Vec::new(),
+                    &mut gp_stress_3d,
+                );
+                Ok(())
+            },
+        )?;
 
         Ok(Evaluation {
             f_int,
@@ -1048,6 +1201,7 @@ impl<'a> Workspace<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::MaterialModel;
     use approx::assert_abs_diff_eq;
 
     fn state_with_peeq(peeq: f64) -> J2State {
@@ -1345,6 +1499,203 @@ mod tests {
             let mut non_finite = vec![0.0_f64; mesh.nodes.len() * dim];
             non_finite[0] = f64::NAN;
             assert!(workspace.evaluate(&non_finite, &[], false, false).is_err());
+        }
+    }
+
+    fn affine_dirichlet_for_test(
+        mesh: &Mesh,
+        strain_2d: [f64; 3],
+        strain_3d: [f64; 6],
+    ) -> Vec<crate::io::config::DirichletSpec> {
+        let mut specs = Vec::new();
+        for (node, p) in mesh.nodes.iter().enumerate() {
+            let on_boundary = if mesh.dim == 2 {
+                p[0].abs() < 1e-12
+                    || (p[0] - 1.0).abs() < 1e-12
+                    || p[1].abs() < 1e-12
+                    || (p[1] - 1.0).abs() < 1e-12
+            } else {
+                p[0].abs() < 1e-12
+                    || (p[0] - 1.0).abs() < 1e-12
+                    || p[1].abs() < 1e-12
+                    || (p[1] - 1.0).abs() < 1e-12
+                    || p[2].abs() < 1e-12
+                    || (p[2] - 1.0).abs() < 1e-12
+            };
+            if !on_boundary {
+                continue;
+            }
+            let displacement = if mesh.dim == 2 {
+                [
+                    strain_2d[0] * p[0] + 0.5 * strain_2d[2] * p[1],
+                    strain_2d[1] * p[1] + 0.5 * strain_2d[2] * p[0],
+                    0.0,
+                ]
+            } else {
+                [
+                    strain_3d[0] * p[0] + 0.5 * strain_3d[3] * p[1] + 0.5 * strain_3d[5] * p[2],
+                    strain_3d[1] * p[1] + 0.5 * strain_3d[3] * p[0] + 0.5 * strain_3d[4] * p[2],
+                    strain_3d[2] * p[2] + 0.5 * strain_3d[4] * p[1] + 0.5 * strain_3d[5] * p[0],
+                ]
+            };
+            for (comp, &value) in displacement.iter().enumerate().take(mesh.dim) {
+                specs.push(crate::io::config::DirichletSpec {
+                    group: None,
+                    node: Some(node),
+                    components: vec![comp],
+                    value: Some(value),
+                });
+            }
+        }
+        specs
+    }
+
+    fn nonlinear_case_config(
+        model: MaterialModel,
+        kind: ElasticityKind,
+        mesh: &Mesh,
+        strain_2d: [f64; 3],
+        strain_3d: [f64; 6],
+    ) -> CaseConfig {
+        use crate::io::config::MaterialSpec;
+        let is_j2 = matches!(model, MaterialModel::J2Plasticity);
+        CaseConfig {
+            mesh_path: "unused.msh".into(),
+            material: MaterialSpec {
+                model,
+                youngs_modulus: 200_000.0,
+                poisson_ratio: 0.3,
+                kind,
+                yield_stress: is_j2.then_some(250.0),
+                hardening_modulus: is_j2.then_some(10_000.0),
+            },
+            dirichlet: affine_dirichlet_for_test(mesh, strain_2d, strain_3d),
+            surface_tractions: Vec::new(),
+            nodal_forces: Vec::new(),
+            body_force: [0.0, 0.0, 0.0],
+            output_vtu: None,
+            output_json: None,
+            nonlinear: Some(NonlinearConfig {
+                initial_increment: 0.25,
+                ..NonlinearConfig::default()
+            }),
+            fracture: None,
+        }
+    }
+
+    fn assert_nonlinear_results_agree(
+        serial: &NonlinearAnalysisResult,
+        parallel: &NonlinearAnalysisResult,
+    ) {
+        assert_eq!(serial.n_newton_iterations, parallel.n_newton_iterations);
+        assert_eq!(serial.n_cutbacks, parallel.n_cutbacks);
+        assert_eq!(serial.load_steps.len(), parallel.load_steps.len());
+        assert_eq!(serial.u_full.len(), parallel.u_full.len());
+        for (got, expected) in parallel.u_full.iter().zip(&serial.u_full) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-10);
+        }
+        for (got, expected) in parallel.reaction_forces.iter().zip(&serial.reaction_forces) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-6);
+        }
+        for (got, expected) in parallel.nodal_von_mises.iter().zip(&serial.nodal_von_mises) {
+            assert_abs_diff_eq!(*got, *expected, epsilon = 1e-6);
+        }
+        match (
+            &parallel.nodal_equivalent_plastic_strain,
+            &serial.nodal_equivalent_plastic_strain,
+        ) {
+            (Some(got), Some(expected)) => {
+                assert_eq!(got.len(), expected.len());
+                for (got, expected) in got.iter().zip(expected) {
+                    assert_abs_diff_eq!(*got, *expected, epsilon = 1e-10);
+                }
+            }
+            (None, None) => {}
+            other => panic!("plastic-strain presence mismatch: {other:?}"),
+        }
+        for (got, expected) in parallel.load_steps.iter().zip(&serial.load_steps) {
+            assert_abs_diff_eq!(got.load_factor, expected.load_factor, epsilon = 1e-14);
+            assert_eq!(got.iterations, expected.iterations);
+            assert_abs_diff_eq!(
+                got.relative_residual,
+                expected.relative_residual,
+                epsilon = 1e-12
+            );
+            assert_abs_diff_eq!(
+                got.displacement_increment_norm,
+                expected.displacement_increment_norm,
+                epsilon = 1e-10
+            );
+            assert_abs_diff_eq!(
+                got.max_displacement_norm,
+                expected.max_displacement_norm,
+                epsilon = 1e-10
+            );
+        }
+        assert_abs_diff_eq!(
+            parallel.report.relative_residual,
+            serial.report.relative_residual,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            parallel.report.equilibrium_rel_error,
+            serial.report.equilibrium_rel_error,
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn serial_and_parallel_nonlinear_j2_and_neo_hookean_agree() {
+        use crate::mesh::{structured_hex, structured_quad};
+
+        let quad = structured_quad(8, 8, 1.0, 1.0, false);
+        let hex = structured_hex(4, 4, 4, 1.0, 1.0, 1.0, false);
+        type NonlinearCase = (MaterialModel, ElasticityKind, Mesh, [f64; 3], [f64; 6]);
+        let cases: Vec<NonlinearCase> = vec![
+            (
+                MaterialModel::J2Plasticity,
+                ElasticityKind::PlaneStrain,
+                quad.clone(),
+                [0.002, -0.0005, 0.0005],
+                [0.0; 6],
+            ),
+            (
+                MaterialModel::J2Plasticity,
+                ElasticityKind::ThreeDimensional,
+                hex.clone(),
+                [0.0; 3],
+                [0.002, -0.0005, -0.0005, 0.0005, 0.0, 0.0],
+            ),
+            (
+                MaterialModel::NeoHookean,
+                ElasticityKind::PlaneStrain,
+                quad,
+                [0.02, -0.005, 0.005],
+                [0.0; 6],
+            ),
+            (
+                MaterialModel::NeoHookean,
+                ElasticityKind::ThreeDimensional,
+                hex,
+                [0.0; 3],
+                [0.02, -0.005, -0.005, 0.002, 0.0, 0.0],
+            ),
+        ];
+
+        for (model, kind, mesh, strain_2d, strain_3d) in cases {
+            let cfg = nonlinear_case_config(model, kind, &mesh, strain_2d, strain_3d);
+            let serial =
+                NonlinearStaticAnalysis::solve_with_parallelism(&mesh, &cfg, Parallelism::Serial)
+                    .unwrap_or_else(|err| panic!("serial {model:?} solve failed: {err}"));
+            let parallel =
+                NonlinearStaticAnalysis::solve_with_parallelism(&mesh, &cfg, Parallelism::Parallel)
+                    .unwrap_or_else(|err| panic!("parallel {model:?} solve failed: {err}"));
+            assert_nonlinear_results_agree(&serial, &parallel);
+
+            let parallel_repeat =
+                NonlinearStaticAnalysis::solve_with_parallelism(&mesh, &cfg, Parallelism::Parallel)
+                    .unwrap_or_else(|err| panic!("repeat parallel {model:?} solve failed: {err}"));
+            assert_nonlinear_results_agree(&parallel, &parallel_repeat);
         }
     }
 }

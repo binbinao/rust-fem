@@ -7,11 +7,10 @@ use crate::element::ke_from_b_and_j;
 use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
 use crate::mesh::Mesh;
+use crate::parallel::{Parallelism, process_ordered};
 use crate::solver::SpdSolver;
-use crate::sparse::{
-    FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace,
-};
-use crate::workspace::{ElementData, ElementKernel, FemWorkspace, GaussData};
+use crate::sparse::{LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace};
+use crate::workspace::FemWorkspace;
 
 /// Result of a linear elastic static solve.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +104,26 @@ pub(crate) fn assemble_free_system(
     tractions: &[SurfaceTraction],
     body_force: [f64; 3],
 ) -> Result<AssembledLinearSystem, FemError> {
+    assemble_free_system_with_parallelism(
+        mesh,
+        material,
+        dirichlet,
+        nodal_forces,
+        tractions,
+        body_force,
+        Parallelism::Parallel,
+    )
+}
+
+pub(crate) fn assemble_free_system_with_parallelism(
+    mesh: &Mesh,
+    material: &LinearElastic,
+    dirichlet: &[(usize, usize, f64)],
+    nodal_forces: &[NodalForce],
+    tractions: &[SurfaceTraction],
+    body_force: [f64; 3],
+    parallelism: Parallelism,
+) -> Result<AssembledLinearSystem, FemError> {
     let dim = mesh.dim;
     let kind_ok = (dim == 2
         && matches!(
@@ -172,21 +191,64 @@ pub(crate) fn assemble_free_system(
     let free_pattern =
         build_free_dof_pattern_for_workspace(&workspace, dof_map.n_free, &dof_map.free_index)?;
     let mut matrix = free_pattern.zeros_matrix();
-    let mut kernel = LinearAssemblyKernel {
-        dof_map: &dof_map,
-        body_force,
-        dim,
-        d_mat: material.tangent(),
-        matrix: &mut matrix,
-        free_pattern: &free_pattern,
-        elim_rhs: &mut elim_rhs,
-        f_ext_full: &mut f_ext_full,
-        elem_cache: &mut elem_cache,
-        current_ke: None,
-        current_cell_index: 0,
-        next_cell_index: 0,
-    };
-    workspace.run_kernel(&mut kernel)?;
+    let d_mat = material.tangent();
+    let cells = workspace.cells();
+
+    process_ordered(
+        cells,
+        parallelism,
+        |element, _cell_index| {
+            let n_edof = element.dofs.len();
+            let mut ke = DMatrix::<f64>::zeros(n_edof, n_edof);
+            let mut body_local = vec![0.0_f64; n_edof];
+            for gauss in &element.gauss {
+                ke += &ke_from_b_and_j(&gauss.b, &d_mat, gauss.det_j, gauss.weight);
+                for a in 0..element.nodes.len() {
+                    for i in 0..dim {
+                        body_local[a * dim + i] += gauss.shape[a] * body_force[i] * gauss.fac;
+                    }
+                }
+            }
+            Ok(LinearElementContribution { ke, body_local })
+        },
+        |cell_index, contribution| {
+            let element = &cells[cell_index];
+            let ke = contribution.ke;
+            let n_edof = element.dofs.len();
+            if ke.nrows() != n_edof || ke.ncols() != n_edof {
+                return Err(FemError::Config(format!(
+                    "element stiffness dimension {}x{} does not match expected {n_edof}",
+                    ke.nrows(),
+                    ke.ncols()
+                )));
+            }
+
+            let scatter = free_pattern.scatter_for_cell(cell_index);
+            for i in 0..n_edof {
+                let gi = element.dofs[i];
+                let Some(ri) = dof_map.free_index[gi] else {
+                    continue;
+                };
+                for j in 0..n_edof {
+                    let gj = element.dofs[j];
+                    let kval = ke[(i, j)];
+                    if dof_map.free_index[gj].is_some() {
+                        let position = scatter[i * n_edof + j];
+                        if position != NO_ENTRY {
+                            matrix.values_mut()[position] += kval;
+                        }
+                    } else {
+                        elim_rhs[ri] -= kval * dof_map.prescribed_value[gj];
+                    }
+                }
+            }
+            for (local, &value) in contribution.body_local.iter().enumerate() {
+                f_ext_full[element.dofs[local]] += value;
+            }
+            elem_cache.push((ke, element.dofs.clone()));
+            Ok(())
+        },
+    )?;
 
     let mut b_free = vec![0.0_f64; dof_map.n_free];
     for (dof, &ext_val) in f_ext_full.iter().enumerate() {
@@ -204,87 +266,9 @@ pub(crate) fn assemble_free_system(
     })
 }
 
-struct LinearAssemblyKernel<'a> {
-    dof_map: &'a DofMap,
-    body_force: [f64; 3],
-    dim: usize,
-    d_mat: DMatrix<f64>,
-    matrix: &'a mut LowerCsrMatrix,
-    free_pattern: &'a FreeDofPattern,
-    elim_rhs: &'a mut [f64],
-    f_ext_full: &'a mut [f64],
-    elem_cache: &'a mut Vec<(DMatrix<f64>, Vec<usize>)>,
-    current_ke: Option<DMatrix<f64>>,
-    current_cell_index: usize,
-    next_cell_index: usize,
-}
-
-impl ElementKernel for LinearAssemblyKernel<'_> {
-    fn begin_element(&mut self, element: &ElementData) -> Result<(), FemError> {
-        let n_edof = element.dofs.len();
-        self.current_cell_index = self.next_cell_index;
-        self.next_cell_index += 1;
-        self.current_ke = Some(DMatrix::<f64>::zeros(n_edof, n_edof));
-        Ok(())
-    }
-
-    fn visit_gauss_point(
-        &mut self,
-        element: &ElementData,
-        gauss: &GaussData,
-        _gp_index: usize,
-    ) -> Result<(), FemError> {
-        let ke = self
-            .current_ke
-            .as_mut()
-            .expect("begin_element is called before visit_gauss_point");
-        *ke += &ke_from_b_and_j(&gauss.b, &self.d_mat, gauss.det_j, gauss.weight);
-        for a in 0..element.nodes.len() {
-            for i in 0..self.dim {
-                self.f_ext_full[element.nodes[a] * self.dim + i] +=
-                    gauss.shape[a] * self.body_force[i] * gauss.fac;
-            }
-        }
-        Ok(())
-    }
-
-    fn end_element(&mut self, element: &ElementData) -> Result<(), FemError> {
-        let ke = self
-            .current_ke
-            .take()
-            .expect("begin_element is called before end_element");
-        let n_edof = element.dofs.len();
-        if ke.nrows() != n_edof || ke.ncols() != n_edof {
-            return Err(FemError::Config(format!(
-                "element stiffness dimension {}x{} does not match expected {n_edof}",
-                ke.nrows(),
-                ke.ncols()
-            )));
-        }
-
-        let scatter = self.free_pattern.scatter_for_cell(self.current_cell_index);
-        for i in 0..n_edof {
-            let gi = element.dofs[i];
-            let Some(ri) = self.dof_map.free_index[gi] else {
-                continue;
-            };
-            for j in 0..n_edof {
-                let gj = element.dofs[j];
-                let kval = ke[(i, j)];
-                if self.dof_map.free_index[gj].is_some() {
-                    let position = scatter[i * n_edof + j];
-                    if position != NO_ENTRY {
-                        self.matrix.values_mut()[position] += kval;
-                    }
-                } else {
-                    self.elim_rhs[ri] -= kval * self.dof_map.prescribed_value[gj];
-                }
-            }
-        }
-
-        self.elem_cache.push((ke, element.dofs.clone()));
-        Ok(())
-    }
+struct LinearElementContribution {
+    ke: DMatrix<f64>,
+    body_local: Vec<f64>,
 }
 
 /// Assemble the linear elastic system, eliminate Dirichlet DOFs (including non-zero
@@ -343,16 +327,29 @@ pub fn assemble_and_solve(
 
     // Full uneliminated K * u_full via element-level matrix-vector products.
     let mut ku_global = vec![0.0_f64; n_total];
-    for (ke, global_idx) in &elem_cache {
-        let n_edof = global_idx.len();
-        for i in 0..n_edof {
-            let mut sum = 0.0;
-            for j in 0..n_edof {
-                sum += ke[(i, j)] * u_full[global_idx[j]];
+    process_ordered(
+        &elem_cache,
+        Parallelism::Parallel,
+        |(ke, global_idx), _cell_index| {
+            let n_edof = global_idx.len();
+            let mut local = vec![0.0_f64; n_edof];
+            for i in 0..n_edof {
+                let mut sum = 0.0;
+                for j in 0..n_edof {
+                    sum += ke[(i, j)] * u_full[global_idx[j]];
+                }
+                local[i] = sum;
             }
-            ku_global[global_idx[i]] += sum;
-        }
-    }
+            Ok(local)
+        },
+        |cell_index, local| {
+            let global_idx = &elem_cache[cell_index].1;
+            for (i, &value) in local.iter().enumerate() {
+                ku_global[global_idx[i]] += value;
+            }
+            Ok(())
+        },
+    )?;
 
     let mut reaction_forces = vec![0.0_f64; n_total];
     for dof in 0..n_total {
@@ -389,10 +386,13 @@ pub fn assemble_and_solve(
 
 #[cfg(test)]
 mod tests {
-    use super::{NodalForce, SurfaceTraction, assemble_and_solve};
+    use super::{
+        NodalForce, SurfaceTraction, assemble_and_solve, assemble_free_system_with_parallelism,
+    };
     use crate::error::FemError;
     use crate::material::{ElasticityKind, LinearElastic};
     use crate::mesh::{structured_hex, structured_quad};
+    use crate::parallel::Parallelism;
     use approx::{assert_abs_diff_eq, assert_relative_eq};
 
     #[test]
@@ -747,5 +747,115 @@ mod tests {
         // Top face area = 2.0 * 1.0 = 2.0, F_z = 2e5 N.
         assert_relative_eq!(reaction_sum[2], -2e5, max_relative = 1e-10);
         assert!(reaction_sum[0].abs() < 1e-4 && reaction_sum[1].abs() < 1e-4);
+    }
+
+    fn assert_linear_assembly_matches(
+        mesh: &crate::mesh::Mesh,
+        material: &LinearElastic,
+        dirichlet: &[(usize, usize, f64)],
+        nodal_forces: &[NodalForce],
+        tractions: &[SurfaceTraction],
+        body_force: [f64; 3],
+    ) {
+        let serial = assemble_free_system_with_parallelism(
+            mesh,
+            material,
+            dirichlet,
+            nodal_forces,
+            tractions,
+            body_force,
+            Parallelism::Serial,
+        )
+        .expect("serial assembly");
+        let parallel = assemble_free_system_with_parallelism(
+            mesh,
+            material,
+            dirichlet,
+            nodal_forces,
+            tractions,
+            body_force,
+            Parallelism::Parallel,
+        )
+        .expect("parallel assembly");
+
+        assert_eq!(serial.matrix.pattern(), parallel.matrix.pattern());
+        assert_eq!(serial.matrix.values().len(), parallel.matrix.values().len());
+        for (got, expected) in parallel.matrix.values().iter().zip(serial.matrix.values()) {
+            assert_relative_eq!(*got, *expected, max_relative = 1e-12, epsilon = 1e-6);
+        }
+        assert_eq!(serial.b_free.len(), parallel.b_free.len());
+        for (got, expected) in parallel.b_free.iter().zip(&serial.b_free) {
+            assert_relative_eq!(*got, *expected, max_relative = 1e-12, epsilon = 1e-6);
+        }
+        assert_eq!(serial.f_ext_full.len(), parallel.f_ext_full.len());
+        for (got, expected) in parallel.f_ext_full.iter().zip(&serial.f_ext_full) {
+            assert_relative_eq!(*got, *expected, max_relative = 1e-12, epsilon = 1e-6);
+        }
+        assert_eq!(serial.elem_cache.len(), parallel.elem_cache.len());
+        for ((ser_ke, ser_idx), (par_ke, par_idx)) in
+            serial.elem_cache.iter().zip(&parallel.elem_cache)
+        {
+            assert_eq!(ser_idx, par_idx);
+            assert_eq!(ser_ke.shape(), par_ke.shape());
+            for row in 0..ser_ke.nrows() {
+                for col in 0..ser_ke.ncols() {
+                    assert_relative_eq!(
+                        par_ke[(row, col)],
+                        ser_ke[(row, col)],
+                        max_relative = 1e-12,
+                        epsilon = 1e-6
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn serial_and_parallel_linear_assembly_agree_in_2d_and_3d() {
+        let mesh2 = structured_quad(8, 8, 2.0, 1.0, false);
+        let mat2 = LinearElastic::new(200e9, 0.3, ElasticityKind::PlaneStress).unwrap();
+        let mut dir2 = Vec::new();
+        for (node, p) in mesh2.nodes.iter().enumerate() {
+            if p[0].abs() < 1e-14 {
+                dir2.push((node, 0, 0.0));
+                if p[1].abs() < 1e-14 {
+                    dir2.push((node, 1, 0.0));
+                }
+            }
+        }
+        let nodal2 = [NodalForce {
+            node: 40,
+            force: [1.0e3, -2.0e3, 0.0],
+        }];
+        let traction2 = [SurfaceTraction {
+            physical_name_or_tag: "right".into(),
+            traction: [1.0e6, 0.0, 0.0],
+        }];
+        assert_linear_assembly_matches(
+            &mesh2,
+            &mat2,
+            &dir2,
+            &nodal2,
+            &traction2,
+            [2.0e3, -1.0e3, 0.0],
+        );
+
+        let mesh3 = structured_hex(4, 4, 4, 1.0, 1.0, 1.0, false);
+        let mat3 = LinearElastic::new(200e9, 0.3, ElasticityKind::ThreeDimensional).unwrap();
+        let mut dir3 = Vec::new();
+        for (node, p) in mesh3.nodes.iter().enumerate() {
+            if p[0].abs() < 1e-14 {
+                dir3.push((node, 0, 0.0));
+                if p[1].abs() < 1e-14 && p[2].abs() < 1e-14 {
+                    dir3.push((node, 1, 0.0));
+                    dir3.push((node, 2, 0.0));
+                }
+            }
+        }
+        let traction3 = [SurfaceTraction {
+            physical_name_or_tag: "right".into(),
+            traction: [1.0e5, 0.0, 0.0],
+        }];
+        assert_linear_assembly_matches(&mesh3, &mat3, &dir3, &[], &traction3, [0.0, 0.0, -10.0]);
     }
 }
