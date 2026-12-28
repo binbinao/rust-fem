@@ -61,6 +61,7 @@ pub fn write_vtu_with_fields(
         nodal_von_mises,
         nodal_equivalent_plastic_strain,
         None,
+        None,
     )
 }
 
@@ -80,6 +81,33 @@ pub fn write_vtu_with_damage(
         nodal_von_mises,
         None,
         Some(nodal_damage),
+        None,
+    )
+}
+
+/// Write an ASCII VTU file for a nonlinear/contact result with optional nodal
+/// von Mises, equivalent plastic strain, and contact pressure point fields.
+///
+/// Field order is deterministic: `Displacement`, `NodalVonMises`,
+/// `EquivalentPlasticStrain` (when present), and `ContactPressure` (when
+/// present). Non-contact callers passing `None` produce the exact same output
+/// as [`write_vtu_with_fields`].
+pub fn write_vtu_with_contact_pressure(
+    path: &Path,
+    mesh: &Mesh,
+    u_full: &[f64],
+    nodal_von_mises: Option<&[f64]>,
+    nodal_equivalent_plastic_strain: Option<&[f64]>,
+    nodal_contact_pressure: Option<&[f64]>,
+) -> Result<(), FemError> {
+    write_vtu_impl(
+        path,
+        mesh,
+        u_full,
+        nodal_von_mises,
+        nodal_equivalent_plastic_strain,
+        None,
+        nodal_contact_pressure,
     )
 }
 
@@ -174,6 +202,7 @@ fn write_vtu_impl(
     nodal_von_mises: Option<&[f64]>,
     nodal_equivalent_plastic_strain: Option<&[f64]>,
     nodal_damage: Option<&[f64]>,
+    nodal_contact_pressure: Option<&[f64]>,
 ) -> Result<(), FemError> {
     let n_nodes = mesh.nodes.len();
     let dim = mesh.dim;
@@ -208,6 +237,14 @@ fn write_vtu_impl(
             damage.len()
         )));
     }
+    if let Some(pressure) = nodal_contact_pressure
+        && pressure.len() != n_nodes
+    {
+        return Err(FemError::Config(format!(
+            "nodal_contact_pressure length {} does not match n_nodes = {n_nodes}",
+            pressure.len()
+        )));
+    }
 
     let domain_cells = mesh.domain_cells();
     let mut out = String::new();
@@ -230,6 +267,8 @@ fn write_vtu_impl(
         );
     } else if nodal_damage.is_some() {
         out.push_str("      <PointData Scalars=\"Damage\" Vectors=\"Displacement\">\n");
+    } else if nodal_contact_pressure.is_some() {
+        out.push_str("      <PointData Scalars=\"ContactPressure\" Vectors=\"Displacement\">\n");
     } else {
         out.push_str("      <PointData Vectors=\"Displacement\">\n");
     }
@@ -257,6 +296,9 @@ fn write_vtu_impl(
     }
     if let Some(damage) = nodal_damage {
         push_scalar_array(&mut out, "Damage", damage);
+    }
+    if let Some(pressure) = nodal_contact_pressure {
+        push_scalar_array(&mut out, "ContactPressure", pressure);
     }
     out.push_str("      </PointData>\n");
 
