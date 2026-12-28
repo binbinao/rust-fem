@@ -25,6 +25,8 @@ fn case_2d(youngs_modulus: f64, poisson_ratio: f64, kind: ElasticityKind) -> Cas
         output_json: None,
         nonlinear: None,
         fracture: None,
+        shell: None,
+        contact: None,
     }
 }
 

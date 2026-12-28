@@ -2,10 +2,13 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::analysis::{AnalysisResult, NonlinearAnalysisResult, PhaseFieldAnalysisResult};
+use crate::analysis::{
+    AnalysisResult, NonlinearAnalysisResult, PhaseFieldAnalysisResult, ShellAnalysisResult,
+};
 use crate::error::FemError;
+use crate::io::config::ShellConfig;
 use crate::io::fs::write_text_file;
-use crate::io::vtu::{write_vtu, write_vtu_with_damage, write_vtu_with_fields};
+use crate::io::vtu::{write_shell_vtu, write_vtu, write_vtu_with_damage, write_vtu_with_fields};
 use crate::mesh::Mesh;
 
 /// Write an ASCII VTU file from an [`AnalysisResult`], reusing its computed
@@ -46,6 +49,55 @@ pub fn write_phase_field_vtu_result(
     )
 }
 
+/// Write an ASCII VTU file from a [`ShellAnalysisResult`], emitting
+/// 3-component `Displacement` and `Rotation` point data only.
+pub fn write_shell_vtu_result(
+    path: &Path,
+    mesh: &Mesh,
+    result: &ShellAnalysisResult,
+) -> Result<(), FemError> {
+    result.validate_contract()?;
+    if result.report.n_nodes != mesh.nodes.len() {
+        return Err(FemError::Config(format!(
+            "shell result n_nodes ({}) does not match mesh nodes ({})",
+            result.report.n_nodes,
+            mesh.nodes.len()
+        )));
+    }
+    write_shell_vtu(path, mesh, &result.u_full)
+}
+
+/// Write the CLI-compatible JSON export from a [`ShellAnalysisResult`].
+///
+/// Payload shape: `{ "u_full": [...], "reaction_sum": [...],
+/// "n_free_dof": ..., "shell": { "n_elements": ..., "n_nodes": ...,
+/// "n_total_dof": ..., "dof_per_node": 6, "thickness": ..., "pressure": ... } }`.
+pub fn write_shell_json_result(
+    path: &Path,
+    result: &ShellAnalysisResult,
+    shell: &ShellConfig,
+) -> Result<(), FemError> {
+    result.validate_contract()?;
+    let metadata = ShellJsonMetadata {
+        n_elements: result.report.n_elements,
+        n_nodes: result.report.n_nodes,
+        n_total_dof: result.report.n_total_dof,
+        dof_per_node: ShellAnalysisResult::DOF_PER_NODE,
+        thickness: shell.thickness,
+        pressure: shell.pressure,
+    };
+    write_json_export(
+        path,
+        &result.u_full,
+        result.report.reaction_sum,
+        result.report.n_free_dof,
+        JsonExportOptions {
+            shell: Some(metadata),
+            ..Default::default()
+        },
+    )
+}
+
 /// Write the CLI-compatible nodal JSON export from a [`PhaseFieldAnalysisResult`].
 ///
 /// Payload shape: `{ "u_full": [...], "reaction_sum": [...],
@@ -59,8 +111,10 @@ pub fn write_phase_field_json_result(
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        None,
-        Some(&result.nodal_damage),
+        JsonExportOptions {
+            nodal_damage: Some(&result.nodal_damage),
+            ..Default::default()
+        },
     )
 }
 
@@ -74,8 +128,7 @@ pub fn write_json_result(path: &Path, result: &AnalysisResult) -> Result<(), Fem
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        None,
-        None,
+        JsonExportOptions::default(),
     )
 }
 
@@ -92,9 +145,28 @@ pub fn write_nonlinear_json_result(
         &result.u_full,
         result.report.reaction_sum,
         result.report.n_free_dof,
-        result.nodal_equivalent_plastic_strain.as_deref(),
-        None,
+        JsonExportOptions {
+            nodal_equivalent_plastic_strain: result.nodal_equivalent_plastic_strain.as_deref(),
+            ..Default::default()
+        },
     )
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+struct ShellJsonMetadata {
+    n_elements: usize,
+    n_nodes: usize,
+    n_total_dof: usize,
+    dof_per_node: usize,
+    thickness: f64,
+    pressure: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct JsonExportOptions<'a> {
+    nodal_equivalent_plastic_strain: Option<&'a [f64]>,
+    nodal_damage: Option<&'a [f64]>,
+    shell: Option<ShellJsonMetadata>,
 }
 
 fn write_json_export(
@@ -102,8 +174,7 @@ fn write_json_export(
     u_full: &[f64],
     reaction_sum: [f64; 3],
     n_free_dof: usize,
-    nodal_equivalent_plastic_strain: Option<&[f64]>,
-    nodal_damage: Option<&[f64]>,
+    options: JsonExportOptions<'_>,
 ) -> Result<(), FemError> {
     #[derive(Serialize)]
     struct JsonResultExport<'a> {
@@ -114,14 +185,17 @@ fn write_json_export(
         nodal_equivalent_plastic_strain: Option<&'a [f64]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         nodal_damage: Option<&'a [f64]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shell: Option<ShellJsonMetadata>,
     }
 
     let payload = JsonResultExport {
         u_full,
         reaction_sum,
         n_free_dof,
-        nodal_equivalent_plastic_strain,
-        nodal_damage,
+        nodal_equivalent_plastic_strain: options.nodal_equivalent_plastic_strain,
+        nodal_damage: options.nodal_damage,
+        shell: options.shell,
     };
     let text = serde_json::to_string_pretty(&payload)
         .map_err(|e| FemError::Config(format!("failed to serialize result JSON: {e}")))?;

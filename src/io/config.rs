@@ -211,6 +211,31 @@ pub struct FractureConfig {
     pub damage_tolerance: f64,
 }
 
+/// Optional `shell` configuration block in `case.json` for linear Quad4
+/// MITC4 flat-facet shell analyses (`material.kind = "Shell"`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShellConfig {
+    /// Shell thickness. Required and must be finite and positive; omitted
+    /// fields deserialize as `0.0` so validation reports `SHELL_CONFIG_INVALID`
+    /// instead of failing JSON parsing.
+    #[serde(default)]
+    pub thickness: f64,
+    /// Uniform normal pressure over all shell mid-surface elements. Optional
+    /// and finite; defaults to `0.0`. Positive pressure acts along each
+    /// element's local positive normal defined by Quad4 node ordering.
+    #[serde(default)]
+    pub pressure: f64,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            thickness: 0.0,
+            pressure: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSpec {
     #[serde(default, skip_serializing_if = "MaterialModel::is_linear_elastic")]
@@ -267,6 +292,13 @@ pub struct CaseConfig {
     pub nonlinear: Option<NonlinearConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fracture: Option<FractureConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellConfig>,
+    /// Optional `contact` configuration block. Phase 4B rejects any present
+    /// contact block on shell cases; the full contact schema is defined by the
+    /// Phase 4C contact capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<serde_json::Value>,
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {

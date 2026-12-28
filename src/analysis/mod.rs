@@ -16,6 +16,7 @@ use crate::workspace::FemWorkspace;
 
 mod nonlinear;
 mod phase_field;
+mod shell;
 pub use nonlinear::{
     LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
 };
@@ -23,6 +24,7 @@ pub use phase_field::{
     PhaseFieldAnalysisResult, PhaseFieldCliReport, PhaseFieldLoadStepSummary,
     PhaseFieldStaticAnalysis,
 };
+pub use shell::{ShellCliReport, ShellStaticAnalysis};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisReport {
@@ -44,10 +46,115 @@ pub struct AnalysisResult {
     pub nodal_von_mises: Vec<f64>,
 }
 
+/// Number of degrees of freedom per node for linear Quad4 MITC4 shell
+/// analyses: 3 global translations followed by 3 global rotations.
+///
+/// Re-exported from the shell element kernel so the element formulation and
+/// analysis layer share one source of truth.
+pub use crate::element::shell_quad4::SHELL_DOF_PER_NODE;
+
+/// Result of a linear static Quad4 MITC4 flat-facet shell analysis.
+///
+/// # Result contract
+/// - `report.n_total_dof == 6 * report.n_nodes` and `report.n_free_dof` counts
+///   the unconstrained DOFs of the 6-DOF/node system.
+/// - `report.max_displacement_norm` is the maximum translational displacement
+///   magnitude `sqrt(u_x^2 + u_y^2 + u_z^2)` per node (rotations excluded).
+/// - `u_full` and `reaction_forces` are node-interleaved
+///   `[u_x, u_y, u_z, theta_x, theta_y, theta_z]` vectors of length
+///   `6 * n_nodes` (`report.n_total_dof`), indexed by `node * 6 + component`.
+/// - There are no nodal von Mises/stress-resultant fields in v1.
+/// - CLI output contract for the shell solver: JSON writes `u_full`,
+///   `reaction_sum`, `n_free_dof`, and shell result metadata; VTU writes
+///   `Displacement` (3-component) and `Rotation` (3-component) point data.
+///   Stdout prints the base [`AnalysisReport`] plus shell solve summary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellAnalysisResult {
+    pub report: AnalysisReport,
+    pub u_full: Vec<f64>,
+    pub reaction_forces: Vec<f64>,
+}
+
+impl ShellAnalysisResult {
+    /// Number of DOFs per node in a shell result.
+    pub const DOF_PER_NODE: usize = SHELL_DOF_PER_NODE;
+
+    /// Validate the [`ShellAnalysisResult`] length/DOF contract.
+    pub fn validate_contract(&self) -> Result<(), FemError> {
+        let expected = self
+            .report
+            .n_nodes
+            .checked_mul(Self::DOF_PER_NODE)
+            .ok_or_else(|| FemError::Config("shell DOF count overflow".into()))?;
+        if self.report.n_total_dof != expected {
+            return Err(FemError::Config(format!(
+                "shell report n_total_dof ({}) must equal 6 * n_nodes ({expected})",
+                self.report.n_total_dof
+            )));
+        }
+        if self.report.n_free_dof > expected {
+            return Err(FemError::Config(format!(
+                "shell report n_free_dof ({}) exceeds n_total_dof ({expected})",
+                self.report.n_free_dof
+            )));
+        }
+        if self.u_full.len() != expected {
+            return Err(FemError::Config(format!(
+                "shell u_full length ({}) must equal 6 * n_nodes ({expected})",
+                self.u_full.len()
+            )));
+        }
+        if self.reaction_forces.len() != expected {
+            return Err(FemError::Config(format!(
+                "shell reaction_forces length ({}) must equal 6 * n_nodes ({expected})",
+                self.reaction_forces.len()
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Build deduplicated, sorted `(node, component, value)` Dirichlet tuples from specs.
 pub fn build_dirichlet_dofs(
     mesh: &Mesh,
     specs: &[DirichletSpec],
+) -> Result<Vec<(usize, usize, f64)>, FemError> {
+    build_dirichlet_dofs_limited(
+        mesh,
+        specs,
+        mesh.dim,
+        mesh.dim,
+        DirichletComponentScope::Continuum,
+    )
+}
+
+/// Build shell Dirichlet tuples with components `0..5` (3 translations + 3
+/// rotations) indexed by the 6-DOF/node node-interleaved layout.
+pub(crate) fn build_shell_dirichlet_dofs(
+    mesh: &Mesh,
+    specs: &[DirichletSpec],
+) -> Result<Vec<(usize, usize, f64)>, FemError> {
+    build_dirichlet_dofs_limited(
+        mesh,
+        specs,
+        SHELL_DOF_PER_NODE,
+        SHELL_DOF_PER_NODE,
+        DirichletComponentScope::Shell,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum DirichletComponentScope {
+    Continuum,
+    Shell,
+}
+
+fn build_dirichlet_dofs_limited(
+    mesh: &Mesh,
+    specs: &[DirichletSpec],
+    component_limit: usize,
+    dof_stride: usize,
+    component_scope: DirichletComponentScope,
 ) -> Result<Vec<(usize, usize, f64)>, FemError> {
     if mesh.dim == 0 {
         return Err(FemError::Config("mesh dimension must be positive".into()));
@@ -67,11 +174,16 @@ pub fn build_dirichlet_dofs(
             ));
         }
         for &comp in &spec.components {
-            if comp >= mesh.dim {
-                return Err(FemError::Config(format!(
-                    "Dirichlet component {comp} out of bounds for mesh.dim = {}",
-                    mesh.dim
-                )));
+            if comp >= component_limit {
+                return Err(FemError::Config(match component_scope {
+                    DirichletComponentScope::Continuum => format!(
+                        "Dirichlet component {comp} out of bounds for mesh.dim = {}",
+                        mesh.dim
+                    ),
+                    DirichletComponentScope::Shell => format!(
+                        "Dirichlet component {comp} out of bounds for shell analysis; valid components are 0..5"
+                    ),
+                }));
             }
         }
         let value = spec.value.unwrap_or(0.0);
@@ -147,7 +259,7 @@ pub fn build_dirichlet_dofs(
                     let tol = 1e-12 * prev.abs().max(value.abs()).max(1.0);
                     if (prev - value).abs() > tol {
                         return Err(FemError::ConflictingConstraint {
-                            dof: node * mesh.dim + comp,
+                            dof: node * dof_stride + comp,
                             v1: prev,
                             v2: value,
                         });
@@ -236,6 +348,9 @@ fn compute_nodal_von_mises(
                 ElasticityKind::ThreeDimensional => [
                     stress[0], stress[1], stress[2], stress[3], stress[4], stress[5],
                 ],
+                ElasticityKind::Shell => {
+                    unreachable!("shell material is rejected before continuum stress averaging")
+                }
             };
             let vol_w = gp.fac;
             for &node in &element.nodes {
@@ -737,6 +852,8 @@ $EndElements
             output_json: None,
             nonlinear: None,
             fracture: None,
+            shell: None,
+            contact: None,
         };
         let (res, report) = LinearStaticAnalysis::run(&mesh, &cfg).unwrap();
         assert!(

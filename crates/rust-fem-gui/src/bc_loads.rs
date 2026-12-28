@@ -1408,6 +1408,8 @@ mod tests {
             output_json: None,
             nonlinear: None,
             fracture: None,
+            shell: None,
+            contact: None,
         };
         let case_path = std::env::temp_dir().join(format!(
             "rust-fem-nonfinite-save-{}.json",
@@ -1453,6 +1455,8 @@ mod tests {
             output_json: None,
             nonlinear: None,
             fracture: None,
+            shell: None,
+            contact: None,
         };
         state.material_editor = MaterialEditor::from_spec(&config.material);
         state.project = Some(ProjectState {
@@ -1500,6 +1504,8 @@ mod tests {
             output_json: None,
             nonlinear: None,
             fracture: None,
+            shell: None,
+            contact: None,
         };
         state.project = Some(ProjectState {
             case_path: std::path::PathBuf::from("case.json"),

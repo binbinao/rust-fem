@@ -8,7 +8,7 @@ use crate::error::FemError;
 use crate::material::{ConstitutiveModel, ElasticityKind, LinearElastic};
 use crate::mesh::{Mesh, MeshTopology};
 use crate::parallel::{Parallelism, process_ordered};
-use crate::solver::SpdSolver;
+use crate::solver::{ResidualCheck, SpdSolver, symmetric_frobenius_norm};
 use crate::sparse::{LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace};
 use crate::workspace::FemWorkspace;
 
@@ -116,8 +116,8 @@ pub(crate) struct AssembledLinearSystem {
     pub(crate) dof_map: DofMap,
     pub(crate) matrix: LowerCsrMatrix,
     pub(crate) b_free: Vec<f64>,
-    f_ext_full: Vec<f64>,
-    elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
+    pub(crate) f_ext_full: Vec<f64>,
+    pub(crate) elem_cache: Vec<(DMatrix<f64>, Vec<usize>)>,
 }
 
 pub(crate) fn assemble_free_system(
@@ -334,13 +334,7 @@ pub(crate) fn assemble_and_solve_with_topology(
     body_force: [f64; 3],
     boundary_topology: Option<&MeshTopology<'_>>,
 ) -> Result<SystemResult, FemError> {
-    let AssembledLinearSystem {
-        dof_map,
-        matrix,
-        b_free,
-        f_ext_full,
-        elem_cache,
-    } = assemble_free_system(
+    let assembled = assemble_free_system(
         mesh,
         material,
         dirichlet,
@@ -349,10 +343,75 @@ pub(crate) fn assemble_and_solve_with_topology(
         body_force,
         boundary_topology,
     )?;
+    solve_assembled_system(assembled)
+}
+
+/// Solve a pre-assembled free-DOF linear system, recover full displacements
+/// and constraint reactions, and evaluate the free-DOF relative residual.
+///
+/// Shared by the continuum and shell static solvers so free-DOF elimination,
+/// reaction recovery, and residual semantics remain identical.
+pub(crate) fn solve_assembled_system(
+    assembled: AssembledLinearSystem,
+) -> Result<SystemResult, FemError> {
+    solve_assembled_system_with(assembled, ResidualCheck::RelativeToRhs).map(|(result, _)| result)
+}
+
+/// Solve the assembled shell free-DOF system with the normwise backward-error
+/// check `||r|| / (||K_ff||_F ||u_f|| + ||b_f||)`. The primal Mindlin shell
+/// stiffness has a shear/bending penalty ratio of order `(L/t)^2`, so thin
+/// shells are backward stable to machine precision while their unscaled
+/// RHS-relative residual can exceed `1e-10`.
+///
+/// Returns the system result together with the stiffness-scaled force norm
+/// `||K_ff||_F ||u_f|| + ||b_f||` used by the shell solver to distinguish
+/// floating-point cancellation in the global force balance from a physical
+/// equilibrium failure.
+pub(crate) fn solve_assembled_system_shell(
+    assembled: AssembledLinearSystem,
+) -> Result<(SystemResult, f64), FemError> {
+    solve_assembled_system_with(assembled, ResidualCheck::BackwardError)
+}
+
+/// Compensated double-double dot product of one element stiffness row with
+/// the corresponding global displacement components.
+fn accurate_row_dot(ke: &DMatrix<f64>, u_full: &[f64], global_idx: &[usize], row: usize) -> f64 {
+    let mut hi = 0.0_f64;
+    let mut lo = 0.0_f64;
+    for (j, &dof) in global_idx.iter().enumerate() {
+        let a = ke[(row, j)];
+        let b = u_full[dof];
+        let prod = a * b;
+        let prod_err = a.mul_add(b, -prod);
+        let sum = hi + prod;
+        let bb = sum - hi;
+        let sum_err = (hi - (sum - bb)) + (prod - bb);
+        hi = sum;
+        lo += sum_err + prod_err;
+        let renorm = hi + lo;
+        let bb2 = renorm - hi;
+        lo = (hi - (renorm - bb2)) + (lo - bb2);
+        hi = renorm;
+    }
+    hi + lo
+}
+
+fn solve_assembled_system_with(
+    assembled: AssembledLinearSystem,
+    residual_check: ResidualCheck,
+) -> Result<(SystemResult, f64), FemError> {
+    let AssembledLinearSystem {
+        dof_map,
+        matrix,
+        b_free,
+        f_ext_full,
+        elem_cache,
+    } = assembled;
 
     let n_total = dof_map.n_total;
     let mut solver = SpdSolver::new();
-    let u_free = solver.solve(&matrix, &b_free).map_err(|err| match err {
+    let solved = solver.solve_with_check(&matrix, &b_free, residual_check);
+    let u_free = solved.map_err(|err| match err {
         FemError::SolverFailed(msg)
             if msg.contains("Cholesky") || msg.contains("non-SPD") || msg.contains("singular") =>
         {
@@ -373,6 +432,9 @@ pub(crate) fn assemble_and_solve_with_topology(
     }
 
     // Full uneliminated K * u_full via element-level matrix-vector products.
+    // For thin shells the element stiffness mixes large shear/membrane terms
+    // that cancel in the reaction sum, so use compensated double-double dot
+    // products there to keep the global equilibrium check meaningful.
     let mut ku_global = vec![0.0_f64; n_total];
     process_ordered(
         &elem_cache,
@@ -381,11 +443,16 @@ pub(crate) fn assemble_and_solve_with_topology(
             let n_edof = global_idx.len();
             let mut local = vec![0.0_f64; n_edof];
             for i in 0..n_edof {
-                let mut sum = 0.0;
-                for j in 0..n_edof {
-                    sum += ke[(i, j)] * u_full[global_idx[j]];
-                }
-                local[i] = sum;
+                local[i] = match residual_check {
+                    ResidualCheck::BackwardError => accurate_row_dot(ke, &u_full, global_idx, i),
+                    ResidualCheck::RelativeToRhs => {
+                        let mut sum = 0.0;
+                        for j in 0..n_edof {
+                            sum += ke[(i, j)] * u_full[global_idx[j]];
+                        }
+                        sum
+                    }
+                };
             }
             Ok(local)
         },
@@ -416,19 +483,40 @@ pub(crate) fn assemble_and_solve_with_topology(
             ku_free_norm_sq += ku_global[dof] * ku_global[dof];
         }
     }
-    let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
-    let relative_residual = if r_norm_sq == 0.0 {
-        0.0
-    } else {
-        r_norm_sq.sqrt() / scale
+    let internal_force_scale = match residual_check {
+        ResidualCheck::BackwardError => {
+            let x_norm = u_free.iter().map(|v| v * v).sum::<f64>().sqrt();
+            symmetric_frobenius_norm(&matrix) * x_norm + b_norm_sq.sqrt()
+        }
+        ResidualCheck::RelativeToRhs => 0.0,
+    };
+    let relative_residual = match residual_check {
+        ResidualCheck::BackwardError => {
+            if r_norm_sq == 0.0 {
+                0.0
+            } else {
+                r_norm_sq.sqrt() / internal_force_scale.max(1e-30)
+            }
+        }
+        ResidualCheck::RelativeToRhs => {
+            let scale = b_norm_sq.sqrt().max(ku_free_norm_sq.sqrt()).max(1e-30);
+            if r_norm_sq == 0.0 {
+                0.0
+            } else {
+                r_norm_sq.sqrt() / scale
+            }
+        }
     };
 
-    Ok(SystemResult {
-        u_full,
-        reaction_forces,
-        relative_residual,
-        n_free: dof_map.n_free,
-    })
+    Ok((
+        SystemResult {
+            u_full,
+            reaction_forces,
+            relative_residual,
+            n_free: dof_map.n_free,
+        },
+        internal_force_scale,
+    ))
 }
 
 #[cfg(test)]

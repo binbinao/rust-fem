@@ -436,6 +436,8 @@ fn nonlinear_config(mesh: &Mesh) -> CaseConfig {
             ..NonlinearConfig::default()
         }),
         fracture: None,
+        shell: None,
+        contact: None,
     }
 }
 
@@ -477,6 +479,8 @@ fn phase_field_config(mesh: &Mesh) -> CaseConfig {
             initial_crack_group: None,
             damage_tolerance: PHASE_FIELD_DAMAGE_TOLERANCE,
         }),
+        shell: None,
+        contact: None,
     }
 }
 

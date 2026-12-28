@@ -1275,6 +1275,8 @@ mod tests {
                 initial_crack_group: None,
                 damage_tolerance: 1.0e-6,
             }),
+            shell: None,
+            contact: None,
         }
     }
 

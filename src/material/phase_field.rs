@@ -64,9 +64,9 @@ impl PhaseFieldAT2 {
         length_scale: f64,
         residual_stiffness: f64,
     ) -> FemResult<Self> {
-        if matches!(kind, ElasticityKind::PlaneStress) {
+        if matches!(kind, ElasticityKind::PlaneStress | ElasticityKind::Shell) {
             return Err(FemError::InvalidMaterial(
-                "PhaseFieldAT2 does not support PlaneStress; use PlaneStrain or ThreeDimensional"
+                "PhaseFieldAT2 does not support PlaneStress or Shell; use PlaneStrain or ThreeDimensional"
                     .into(),
             ));
         }
@@ -101,7 +101,7 @@ impl PhaseFieldAT2 {
         match self.kind {
             ElasticityKind::PlaneStrain => 3,
             ElasticityKind::ThreeDimensional => 6,
-            ElasticityKind::PlaneStress => 0,
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => 0,
         }
     }
 
@@ -114,9 +114,9 @@ impl PhaseFieldAT2 {
                 total[3] = strain[2];
             }
             ElasticityKind::ThreeDimensional => total.copy_from_slice(strain),
-            ElasticityKind::PlaneStress => {
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => {
                 return Err(FemError::InvalidMaterial(
-                    "PhaseFieldAT2 does not support PlaneStress".into(),
+                    "PhaseFieldAT2 does not support PlaneStress or Shell".into(),
                 ));
             }
         }
@@ -127,8 +127,8 @@ impl PhaseFieldAT2 {
         match self.kind {
             ElasticityKind::PlaneStrain => Ok(&ACTIVE_PLANE_STRAIN),
             ElasticityKind::ThreeDimensional => Ok(&ACTIVE_THREE_DIMENSIONAL),
-            ElasticityKind::PlaneStress => Err(FemError::InvalidMaterial(
-                "PhaseFieldAT2 does not support PlaneStress".into(),
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => Err(FemError::InvalidMaterial(
+                "PhaseFieldAT2 does not support PlaneStress or Shell".into(),
             )),
         }
     }
@@ -212,9 +212,9 @@ impl PhaseFieldAT2 {
                 values[5 * 6 + 5] = degraded_shear;
                 DMatrix::from_row_slice(6, 6, &values)
             }
-            ElasticityKind::PlaneStress => {
+            ElasticityKind::PlaneStress | ElasticityKind::Shell => {
                 return Err(FemError::InvalidMaterial(
-                    "PhaseFieldAT2 does not support PlaneStress".into(),
+                    "PhaseFieldAT2 does not support PlaneStress or Shell".into(),
                 ));
             }
         };
