@@ -13,8 +13,6 @@
 //! displacement, damage and history state and retry with a halved increment
 //! bounded by `nonlinear.min_increment`.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{
@@ -26,7 +24,11 @@ use crate::io::config::{CaseConfig, FractureConfig, NonlinearConfig};
 use crate::io::{write_phase_field_json_result, write_phase_field_vtu_result};
 use crate::material::{ElasticityKind, PhaseFieldAT2, PhaseFieldState, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
-use crate::solver::solve_spd_triplets;
+use crate::solver::SpdSolver;
+use crate::sparse::{
+    FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern,
+    build_free_dof_pattern_for_workspace,
+};
 use crate::validation::resolve_fracture_group_nodes;
 use crate::workspace::FemWorkspace;
 
@@ -129,6 +131,8 @@ struct Workspace<'a> {
     fracture: FractureConfig,
     mech_dof_map: DofMap,
     phase_dof_map: DofMap,
+    mechanical_pattern: FreeDofPattern,
+    phase_pattern: FreeDofPattern,
     dirichlet: Vec<(usize, usize, f64)>,
     f_ext_unit: Vec<f64>,
     f_ext_free_unit_norm: f64,
@@ -139,7 +143,7 @@ struct Workspace<'a> {
 
 struct MechanicalEvaluation {
     f_int: Vec<f64>,
-    tangent_lower: Vec<(usize, usize, f64)>,
+    tangent: Option<LowerCsrMatrix>,
     psi_plus: Vec<f64>,
     gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
 }
@@ -161,6 +165,20 @@ struct LoadStepFailure {
     reason: String,
     relative_residual: f64,
     staggers: usize,
+}
+
+struct FieldSolvers {
+    mechanical: SpdSolver,
+    phase: SpdSolver,
+}
+
+impl FieldSolvers {
+    fn new() -> Self {
+        Self {
+            mechanical: SpdSolver::new(),
+            phase: SpdSolver::new(),
+        }
+    }
 }
 
 fn l2_norm(values: &[f64]) -> f64 {
@@ -278,6 +296,16 @@ impl<'a> Workspace<'a> {
         phase_dof_map.finalize();
 
         let workspace = FemWorkspace::new(mesh)?;
+        let mechanical_pattern = build_free_dof_pattern_for_workspace(
+            &workspace,
+            mech_dof_map.n_free,
+            &mech_dof_map.free_index,
+        )?;
+        let phase_pattern = build_free_dof_pattern(
+            phase_dof_map.n_free,
+            workspace.cells().iter().map(|cell| cell.nodes.as_slice()),
+            &phase_dof_map.free_index,
+        )?;
 
         let nodal_forces: Vec<NodalForce> = cfg
             .nodal_forces
@@ -340,6 +368,8 @@ impl<'a> Workspace<'a> {
             fracture,
             mech_dof_map,
             phase_dof_map,
+            mechanical_pattern,
+            phase_pattern,
             dirichlet,
             f_ext_unit,
             f_ext_free_unit_norm: f_ext_free_unit_norm_sq.sqrt(),
@@ -410,99 +440,87 @@ impl<'a> Workspace<'a> {
         } else {
             Vec::new()
         };
-        let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut tangent = need_tangent.then(|| self.mechanical_pattern.zeros_matrix());
         let strain_dim = self.material.strain_dim();
         let mut db_buf = if need_tangent {
             vec![[0.0_f64; MAX_STRAIN_DIM]; self.workspace.max_edof()]
         } else {
             Vec::new()
         };
-        let mech_dof_map = &self.mech_dof_map;
         let material = &self.material;
 
-        self.workspace.for_each_gauss_point(|cell, gp, gp_index| {
-            let ndof = cell.dofs.len();
-            let mut strain = [0.0_f64; MAX_STRAIN_DIM];
-            for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
-                let mut sum = 0.0_f64;
-                for col in 0..ndof {
-                    sum += gp.b[(row, col)] * u[cell.dofs[col]];
+        let mut gp_index = 0usize;
+        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
+            let scatter = self.mechanical_pattern.scatter_for_cell(cell_index);
+            for gp in &cell.gauss {
+                let ndof = cell.dofs.len();
+                let mut strain = [0.0_f64; MAX_STRAIN_DIM];
+                for (row, strain_value) in strain.iter_mut().take(strain_dim).enumerate() {
+                    let mut sum = 0.0_f64;
+                    for col in 0..ndof {
+                        sum += gp.b[(row, col)] * u[cell.dofs[col]];
+                    }
+                    *strain_value = sum;
                 }
-                *strain_value = sum;
-            }
-            let mut damage_gp = 0.0_f64;
-            for a in 0..cell.nodes.len() {
-                damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
-            }
-            let damage_gp = damage_gp.clamp(0.0, 1.0);
-            let state = PhaseFieldState {
-                history: history[gp_index],
-            };
-            let point = material
-                .update(&strain[..strain_dim], damage_gp, &state)
-                .map_err(|err| err.with_element_id(cell.cell_id))?;
-            psi_plus[gp_index] = point.psi_plus;
-            if need_stress {
-                gp_stress_3d[gp_index] = point.stress_3d;
-            }
-            let fac = gp.fac;
-            for col in 0..ndof {
-                let mut value = 0.0_f64;
-                for row in 0..strain_dim {
-                    value += gp.b[(row, col)] * point.stress[row];
+                let mut damage_gp = 0.0_f64;
+                for a in 0..cell.nodes.len() {
+                    damage_gp += gp.shape[a] * nodal_damage[cell.nodes[a]];
                 }
-                f_int[cell.dofs[col]] += value * fac;
-            }
-            if need_tangent {
-                let tangent = material
-                    .tangent(&strain[..strain_dim], damage_gp)
+                let damage_gp = damage_gp.clamp(0.0, 1.0);
+                let state = PhaseFieldState {
+                    history: history[gp_index],
+                };
+                let point = material
+                    .update(&strain[..strain_dim], damage_gp, &state)
                     .map_err(|err| err.with_element_id(cell.cell_id))?;
-                for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                psi_plus[gp_index] = point.psi_plus;
+                if need_stress {
+                    gp_stress_3d[gp_index] = point.stress_3d;
+                }
+                let fac = gp.fac;
+                for col in 0..ndof {
+                    let mut value = 0.0_f64;
                     for row in 0..strain_dim {
-                        let mut sum = 0.0_f64;
-                        for inner in 0..strain_dim {
-                            sum += tangent[(row, inner)] * gp.b[(inner, col)];
-                        }
-                        db_col[row] = sum;
+                        value += gp.b[(row, col)] * point.stress[row];
                     }
+                    f_int[cell.dofs[col]] += value * fac;
                 }
-                for i in 0..ndof {
-                    let global_i = cell.dofs[i];
-                    let Some(row_i) = mech_dof_map.free_index[global_i] else {
-                        continue;
-                    };
-                    for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
-                        let global_j = cell.dofs[j];
-                        let Some(col_j) = mech_dof_map.free_index[global_j] else {
-                            continue;
-                        };
-                        if row_i < col_j {
-                            continue;
-                        }
-                        let mut value = 0.0_f64;
-                        for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
-                            value += gp.b[(row, i)] * db_value;
-                        }
-                        if value != 0.0 {
-                            *k_lower.entry((row_i, col_j)).or_insert(0.0) += value * fac;
+                if let Some(tangent_matrix) = tangent.as_mut() {
+                    let tangent = material
+                        .tangent(&strain[..strain_dim], damage_gp)
+                        .map_err(|err| err.with_element_id(cell.cell_id))?;
+                    for (col, db_col) in db_buf.iter_mut().enumerate().take(ndof) {
+                        for row in 0..strain_dim {
+                            let mut sum = 0.0_f64;
+                            for inner in 0..strain_dim {
+                                sum += tangent[(row, inner)] * gp.b[(inner, col)];
+                            }
+                            db_col[row] = sum;
                         }
                     }
+                    for i in 0..ndof {
+                        for (j, db_col) in db_buf.iter().enumerate().take(ndof) {
+                            let position = scatter[i * ndof + j];
+                            if position == NO_ENTRY {
+                                continue;
+                            }
+                            let mut value = 0.0_f64;
+                            for (row, &db_value) in db_col.iter().take(strain_dim).enumerate() {
+                                value += gp.b[(row, i)] * db_value;
+                            }
+                            if value != 0.0 {
+                                tangent_matrix.values_mut()[position] += value * fac;
+                            }
+                        }
+                    }
                 }
+                gp_index += 1;
             }
-            Ok(())
-        })?;
+        }
 
-        let tangent_lower = if need_tangent {
-            k_lower
-                .into_iter()
-                .map(|((row, col), value)| (row, col, value))
-                .collect()
-        } else {
-            Vec::new()
-        };
         Ok(MechanicalEvaluation {
             f_int,
-            tangent_lower,
+            tangent,
             psi_plus,
             gp_stress_3d,
         })
@@ -515,6 +533,7 @@ impl<'a> Workspace<'a> {
         history: &[f64],
         lambda: f64,
         nl: &NonlinearConfig,
+        solver: &mut SpdSolver,
     ) -> Result<MechanicalOutcome, String> {
         let mut u = u_start.to_vec();
         let mut evaluation = self
@@ -565,9 +584,13 @@ impl<'a> Workspace<'a> {
                 break;
             }
             let rhs: Vec<f64> = residual.iter().map(|value| -value).collect();
-            let delta =
-                solve_spd_triplets(self.mech_dof_map.n_free, &tangent_eval.tangent_lower, &rhs)
-                    .map_err(|err| format!("reduced mechanical tangent solve failed: {err}"))?;
+            let tangent = tangent_eval
+                .tangent
+                .as_ref()
+                .ok_or_else(|| "mechanical tangent matrix was not assembled".to_string())?;
+            let delta = solver
+                .solve(tangent, &rhs)
+                .map_err(|err| format!("reduced mechanical tangent solve failed: {err}"))?;
             if delta.iter().any(|value| !value.is_finite()) {
                 return Err("mechanical increment contains non-finite values".into());
             }
@@ -589,7 +612,11 @@ impl<'a> Workspace<'a> {
         })
     }
 
-    fn solve_phase_field(&self, history: &[f64]) -> Result<Vec<f64>, FemError> {
+    fn solve_phase_field(
+        &self,
+        history: &[f64],
+        solver: &mut SpdSolver,
+    ) -> Result<Vec<f64>, FemError> {
         let n_nodes = self.mesh.nodes.len();
         let n_free = self.phase_dof_map.n_free;
         if n_free == 0 {
@@ -597,57 +624,58 @@ impl<'a> Workspace<'a> {
         }
         let gc_over_l = self.material.critical_energy_release_rate / self.material.length_scale;
         let gc_l = self.material.critical_energy_release_rate * self.material.length_scale;
-        let mut k_lower: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut matrix = self.phase_pattern.zeros_matrix();
         let mut rhs = vec![0.0_f64; n_free];
         let mut elim_rhs = vec![0.0_f64; n_free];
         let phase_dof_map = &self.phase_dof_map;
         let dim = self.mesh.dim;
 
-        self.workspace.for_each_gauss_point(|cell, gp, gp_index| {
-            let n = cell.nodes.len();
-            let history_gp = history[gp_index];
-            let reaction = 2.0 * history_gp + gc_over_l;
-            let fac = gp.fac;
-            for a in 0..n {
-                let node_a = cell.nodes[a];
-                let shape_a = gp.shape[a];
-                let grad_a = gp.grads[a];
-                let free_a = phase_dof_map.free_index[node_a];
-                if let Some(ri) = free_a {
-                    rhs[ri] += 2.0 * history_gp * shape_a * fac;
-                }
-                for b in 0..n {
-                    let node_b = cell.nodes[b];
-                    let grad_b = gp.grads[b];
-                    let mut grad_dot = 0.0_f64;
-                    for axis in 0..dim {
-                        grad_dot += grad_a[axis] * grad_b[axis];
+        let mut gp_index = 0usize;
+        for (cell_index, cell) in self.workspace.cells().iter().enumerate() {
+            let scatter = self.phase_pattern.scatter_for_cell(cell_index);
+            for gp in &cell.gauss {
+                let n = cell.nodes.len();
+                let history_gp = history[gp_index];
+                let reaction = 2.0 * history_gp + gc_over_l;
+                let fac = gp.fac;
+                for a in 0..n {
+                    let node_a = cell.nodes[a];
+                    let shape_a = gp.shape[a];
+                    let grad_a = gp.grads[a];
+                    let free_a = phase_dof_map.free_index[node_a];
+                    if let Some(ri) = free_a {
+                        rhs[ri] += 2.0 * history_gp * shape_a * fac;
                     }
-                    let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
-                    match (free_a, phase_dof_map.free_index[node_b]) {
-                        (Some(ri), Some(col_j)) => {
-                            if ri >= col_j {
-                                *k_lower.entry((ri, col_j)).or_insert(0.0) += local;
+                    for b in 0..n {
+                        let node_b = cell.nodes[b];
+                        let grad_b = gp.grads[b];
+                        let mut grad_dot = 0.0_f64;
+                        for axis in 0..dim {
+                            grad_dot += grad_a[axis] * grad_b[axis];
+                        }
+                        let local = (reaction * shape_a * gp.shape[b] + gc_l * grad_dot) * fac;
+                        match (free_a, phase_dof_map.free_index[node_b]) {
+                            (Some(_), Some(_)) => {
+                                let position = scatter[a * n + b];
+                                if position != NO_ENTRY {
+                                    matrix.values_mut()[position] += local;
+                                }
                             }
+                            (Some(ri), None) => {
+                                elim_rhs[ri] -= local * phase_dof_map.prescribed_value[node_b];
+                            }
+                            _ => {}
                         }
-                        (Some(ri), None) => {
-                            elim_rhs[ri] -= local * phase_dof_map.prescribed_value[node_b];
-                        }
-                        _ => {}
                     }
                 }
+                gp_index += 1;
             }
-            Ok(())
-        })?;
+        }
 
         for i in 0..n_free {
             rhs[i] += elim_rhs[i];
         }
-        let triplets: Vec<(usize, usize, f64)> = k_lower
-            .into_iter()
-            .map(|((row, col), value)| (row, col, value))
-            .collect();
-        let damage_free = solve_spd_triplets(n_free, &triplets, &rhs)?;
+        let damage_free = solver.solve(&matrix, &rhs)?;
         let mut damage = vec![0.0_f64; n_nodes];
         for (node, value) in damage.iter_mut().enumerate() {
             if self.phase_dof_map.is_fixed[node] {
@@ -677,6 +705,7 @@ impl<'a> Workspace<'a> {
         let max_iterations = nl.max_iterations as usize;
         let mut attempts = 0usize;
         let mut step_had_cutback = false;
+        let mut solvers = FieldSolvers::new();
         let mut last_relative_residual = 0.0_f64;
 
         loop {
@@ -701,7 +730,7 @@ impl<'a> Workspace<'a> {
             }
             attempts += 1;
 
-            match self.solve_load_step(&u_full, &damage, &history, target, &nl) {
+            match self.solve_load_step(&u_full, &damage, &history, target, &nl, &mut solvers) {
                 Ok(outcome) => {
                     let staggers = outcome.summary.staggers;
                     n_staggers += staggers;
@@ -837,6 +866,7 @@ impl<'a> Workspace<'a> {
         history_prev: &[f64],
         lambda: f64,
         nl: &NonlinearConfig,
+        solvers: &mut FieldSolvers,
     ) -> Result<LoadStepOutcome, LoadStepFailure> {
         let mut u = u_prev.to_vec();
         self.apply_prescribed(&mut u, lambda);
@@ -860,7 +890,7 @@ impl<'a> Workspace<'a> {
             staggers += 1;
 
             let mechanical = self
-                .solve_mechanical(&u, &damage, &history, lambda, nl)
+                .solve_mechanical(&u, &damage, &history, lambda, nl, &mut solvers.mechanical)
                 .map_err(|reason| LoadStepFailure {
                     reason: format!("mechanical sub-solve failed: {reason}"),
                     relative_residual: last_relative_residual,
@@ -877,7 +907,7 @@ impl<'a> Workspace<'a> {
             }
 
             let new_damage = self
-                .solve_phase_field(&history)
+                .solve_phase_field(&history, &mut solvers.phase)
                 .map_err(|err| LoadStepFailure {
                     reason: format!("phase-field sub-solve failed: {err}"),
                     relative_residual: last_relative_residual,
@@ -905,7 +935,7 @@ impl<'a> Workspace<'a> {
                 // reported displacement, reactions and degraded nodal stress
                 // fields mutually consistent at equilibrium.
                 let polish = self
-                    .solve_mechanical(&u, &damage, &history, lambda, nl)
+                    .solve_mechanical(&u, &damage, &history, lambda, nl, &mut solvers.mechanical)
                     .map_err(|reason| LoadStepFailure {
                         reason: format!("mechanical polish failed: {reason}"),
                         relative_residual: last_relative_residual,

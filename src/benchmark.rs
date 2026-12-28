@@ -28,7 +28,7 @@ use crate::io::config::{
 };
 use crate::material::{ElasticityKind, LinearElastic, MaterialModel};
 use crate::mesh::{Mesh, structured_hex, structured_quad};
-use crate::solver::solve_spd_triplets_timed;
+use crate::solver::SpdSolver;
 
 const LINEAR_E: f64 = 210.0e9;
 const LINEAR_NU: f64 = 0.3;
@@ -473,9 +473,9 @@ fn phase_field_config(mesh: &Mesh) -> CaseConfig {
 }
 
 fn run_linear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
-    // 4A-01 baseline: the serial, parallel, and symbolic-reuse switches all
-    // measure the current serial, per-solve-symbolic implementation. Tickets
-    // 4A-03/04 replace these paths with CSR/symbolic reuse and parallel assembly.
+    // 4A-03: linear assembly uses the deterministic lower-triangle CSR pattern,
+    // and symbolic-reuse mode warms the reusable SPD handle once before timing
+    // a cached-symbolic re-solve. Parallel assembly is added in 4A-04.
     let (material, dirichlet, tractions) = linear_setup(mesh);
 
     let assembly_start = Instant::now();
@@ -490,25 +490,33 @@ fn run_linear_case(mesh: &Mesh, case: &GridCase, mode: Mode) {
     .expect("linear benchmark assembly failed");
     let assembly_time = assembly_start.elapsed();
 
-    let lower_entries = assembled.triplets.len();
+    let lower_entries = assembled.matrix.pattern().nnz();
     let lower_nnz = assembled
-        .triplets
+        .matrix
+        .values()
         .iter()
-        .filter(|&&(_, _, value)| value != 0.0)
+        .filter(|&&value| value != 0.0)
         .count();
     let diagonal_nnz = assembled
-        .triplets
-        .iter()
-        .filter(|&&(row, col, value)| row == col && value != 0.0)
+        .matrix
+        .iter_lower()
+        .filter(|&(row, col, value)| row == col && value != 0.0)
         .count();
     let symmetric_nnz = 2 * lower_nnz - diagonal_nnz;
 
-    let (solution, timings) = solve_spd_triplets_timed(
-        assembled.dof_map.n_free,
-        &assembled.triplets,
-        &assembled.b_free,
-    )
-    .expect("linear benchmark solve failed");
+    let mut solver = SpdSolver::new();
+    let (solution, timings) = if mode == Mode::SymbolicReuse {
+        let _ = solver
+            .solve(&assembled.matrix, &assembled.b_free)
+            .expect("linear benchmark warm-up solve failed");
+        solver
+            .solve_timed(&assembled.matrix, &assembled.b_free)
+            .expect("linear benchmark reused-symbolic solve failed")
+    } else {
+        solver
+            .solve_timed(&assembled.matrix, &assembled.b_free)
+            .expect("linear benchmark solve failed")
+    };
     let solution_norm = solution
         .iter()
         .map(|value| value * value)
@@ -637,7 +645,7 @@ fn core_benchmark() {
     );
     if modes.iter().any(|mode| *mode != Mode::Serial) {
         println!(
-            "note: 4A-01 baseline; parallel and symbolic-reuse switches currently measure the serial baseline solver path"
+            "note: 4A-03 uses deterministic CSR assembly and a reusable symbolic LLT handle; parallel mode still runs serial assembly until 4A-04, and linear symbolic-reuse mode times a cached-symbolic re-solve after one warm-up solve"
         );
     }
 
