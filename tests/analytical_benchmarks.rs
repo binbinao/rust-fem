@@ -196,6 +196,7 @@ fn lame_thick_cylinder_matches_analytical_stress() {
         output_vtu: None,
         output_json: None,
         nonlinear: None,
+        fracture: None,
     };
 
     // Run via LinearStaticAnalysis to exercise the built-in global equilibrium check.

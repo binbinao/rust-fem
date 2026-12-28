@@ -9,6 +9,7 @@
 
 mod j2;
 mod neo_hookean;
+mod phase_field;
 
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,7 @@ use crate::error::{FemError, FemResult};
 
 pub use j2::{J2Plasticity, J2PointResult, J2State};
 pub use neo_hookean::{NeoHookean, NeoHookeanResponse};
+pub use phase_field::{PhaseFieldAT2, PhaseFieldPointResult, PhaseFieldState};
 
 /// Explicit `material.model` discriminator in `case.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]

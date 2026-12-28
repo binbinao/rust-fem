@@ -37,6 +37,7 @@ fn base_case(material: MaterialSpec, nonlinear: Option<NonlinearConfig>) -> Case
         output_vtu: None,
         output_json: None,
         nonlinear,
+        fracture: None,
     }
 }
 

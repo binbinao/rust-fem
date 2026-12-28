@@ -4,7 +4,8 @@ pub mod result;
 pub mod vtu;
 
 pub use config::{
-    CaseConfig, DirichletSpec, MaterialSpec, NodalForceSpec, NonlinearConfig, SurfaceTractionSpec,
+    CaseConfig, DirichletSpec, FractureConfig, FractureModel, MaterialSpec, NodalForceSpec,
+    NonlinearConfig, SurfaceTractionSpec,
 };
 pub use result::{
     write_json_result, write_nonlinear_json_result, write_nonlinear_vtu_result, write_vtu_result,
