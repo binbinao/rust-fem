@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 — 2D PlaneStrain J2 Quad4 基础非线性求解与 CLI
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

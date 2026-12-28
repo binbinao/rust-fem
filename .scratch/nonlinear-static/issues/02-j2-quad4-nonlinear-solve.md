@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — 非线性材料模型、配置与校验
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 — 自适应载荷步、cutback 状态回滚与失败诊断；05 — Neo-Hookean 有限应变求解与 CLI
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

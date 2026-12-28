@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 — 自适应载荷步、cutback 状态回滚与失败诊断
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 

@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — 非线性材料模型、配置与校验；04 — 2D Tri3 与 3D J2 Tet4/Hex8 覆盖
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
