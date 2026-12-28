@@ -1,28 +1,43 @@
 //! Nonlinear static analysis for J2 plasticity on 2D PlaneStrain (Tri3/Quad4)
-//! and 3D ThreeDimensional (Tet4/Hex8) meshes.
+//! and 3D ThreeDimensional (Tet4/Hex8) meshes, plus the shared load-stepped
+//! active-set penalty contact solver for `LinearElastic`/`J2Plasticity`.
 //!
 //! The solver is load-controlled: it applies proportional Dead Loads and scaled
 //! non-zero Dirichlet values from load factor 0 to 1 using Newton–Raphson with
 //! backtracking line search and consistent algorithmic tangents. Material
 //! history is only committed after a load step converges.
+//!
+//! When contact is configured, frictionless NTS penalty contact is evaluated
+//! fresh from the current displacement each Newton/contact iteration (active
+//! set refresh, no contact history) and its residual/tangent are added to the
+//! global equilibrium system until both the free-DOF equilibrium tolerances and
+//! a stable active set are reached. Contact penalty stiffness is normal-contact
+//! regularization only; Dirichlet boundary conditions remain free-DOF
+//! elimination without penalty springs.
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{
     NodalForce, SurfaceTraction, integrate_surface_tractions, validate_vector_3d,
 };
+use crate::contact::{
+    ContactContribution, ContactDiagnostics, ContactMaterial, PenaltyContactModel,
+};
 use crate::dof::DofMap;
 use crate::error::FemError;
 use crate::io::config::{CaseConfig, NonlinearConfig};
 use crate::io::{write_nonlinear_json_result, write_nonlinear_vtu_result};
 use crate::material::{
-    ElasticityKind, J2Plasticity, J2State, NeoHookean, ResolvedMaterial, von_mises_stress,
+    ConstitutiveModel, ElasticityKind, J2Plasticity, J2State, LinearElastic, NeoHookean,
+    ResolvedMaterial, von_mises_stress,
 };
 use crate::mesh::{CellType, Mesh, MeshTopology};
 use crate::parallel::{Parallelism, process_ordered};
 use crate::solver::SpdSolver;
 use crate::sparse::{
-    FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_for_workspace,
+    FreeDofPattern, LowerCsrMatrix, NO_ENTRY, build_free_dof_pattern_with_extra_blocks,
 };
 use crate::workspace::{ElementData, FemWorkspace, with_element_scratch};
 
@@ -121,6 +136,13 @@ pub struct NonlinearCliReport {
 pub struct NonlinearStaticAnalysis;
 
 impl NonlinearStaticAnalysis {
+    /// Solve the configured nonlinear/contact static problem.
+    ///
+    /// `J2Plasticity` and `NeoHookean` cases retain their existing behavior.
+    /// When `cfg.contact` is present, `LinearElastic` and `J2Plasticity` cases
+    /// are solved through the same load-stepped active-set contact Newton
+    /// path; the returned result then populates `contact` and
+    /// `nodal_contact_pressure` (otherwise both remain `None`).
     pub fn solve(mesh: &Mesh, cfg: &CaseConfig) -> Result<NonlinearAnalysisResult, FemError> {
         let workspace = Workspace::new(mesh, cfg)?;
         workspace.solve(cfg)
@@ -154,6 +176,8 @@ impl NonlinearStaticAnalysis {
 enum NonlinearMaterial {
     J2(J2Plasticity),
     NeoHookean(NeoHookean),
+    /// Small-strain `LinearElastic` used only by the contact active-set path.
+    Linear(LinearElastic),
 }
 
 impl NonlinearMaterial {
@@ -161,6 +185,80 @@ impl NonlinearMaterial {
         match self {
             Self::J2(material) => material.kind,
             Self::NeoHookean(material) => material.kind,
+            Self::Linear(material) => material.kind,
+        }
+    }
+
+    fn youngs_modulus(&self) -> f64 {
+        match self {
+            Self::J2(material) => material.youngs_modulus,
+            Self::NeoHookean(material) => material.youngs_modulus,
+            Self::Linear(material) => material.youngs_modulus,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SmallStrainModel<'m> {
+    J2(&'m J2Plasticity),
+    Linear(&'m LinearElastic),
+}
+
+struct SmallStrainPointEvaluation {
+    stress: Vec<f64>,
+    stress_3d: [f64; MAX_STRAIN_DIM],
+    tangent: nalgebra::DMatrix<f64>,
+    state: J2State,
+}
+
+impl SmallStrainModel<'_> {
+    fn is_j2(&self) -> bool {
+        matches!(self, Self::J2(_))
+    }
+
+    /// Evaluate one Gauss point for the active small-strain constitutive model.
+    fn evaluate_point(
+        &self,
+        strain: &[f64],
+        committed: &J2State,
+        element_id: usize,
+    ) -> Result<SmallStrainPointEvaluation, FemError> {
+        match self {
+            Self::J2(material) => {
+                let point = material
+                    .update(strain, committed)
+                    .map_err(|err| err.with_element_id(element_id))?;
+                Ok(SmallStrainPointEvaluation {
+                    stress: point.stress,
+                    stress_3d: point.stress_3d,
+                    tangent: point.tangent,
+                    state: point.state,
+                })
+            }
+            Self::Linear(material) => {
+                let stress = material.stress(strain);
+                let stress_3d = match material.kind {
+                    ElasticityKind::PlaneStress => [stress[0], stress[1], 0.0, stress[2], 0.0, 0.0],
+                    ElasticityKind::PlaneStrain => {
+                        let szz = material.poisson_ratio * (stress[0] + stress[1]);
+                        [stress[0], stress[1], szz, stress[2], 0.0, 0.0]
+                    }
+                    ElasticityKind::ThreeDimensional => [
+                        stress[0], stress[1], stress[2], stress[3], stress[4], stress[5],
+                    ],
+                    ElasticityKind::Shell => {
+                        return Err(FemError::Config(
+                            "contact linear-elastic path does not support Shell".into(),
+                        ));
+                    }
+                };
+                Ok(SmallStrainPointEvaluation {
+                    stress,
+                    stress_3d,
+                    tangent: material.tangent(),
+                    state: *committed,
+                })
+            }
         }
     }
 }
@@ -170,6 +268,9 @@ struct Workspace<'a> {
     workspace: FemWorkspace<'a>,
     boundary_topology: Option<MeshTopology<'a>>,
     material: NonlinearMaterial,
+    /// Reference-geometry active-set penalty contact model. Fixed for the
+    /// analysis; no contact history state is stored between iterations/steps.
+    contact_model: Option<PenaltyContactModel>,
     strain_dim: usize,
     dof_map: DofMap,
     tangent_pattern: FreeDofPattern,
@@ -188,6 +289,7 @@ struct Evaluation {
     tangent: Option<LowerCsrMatrix>,
     trial_states: Vec<J2State>,
     gp_stress_3d: Vec<[f64; MAX_STRAIN_DIM]>,
+    contact: Option<ContactDiagnostics>,
 }
 
 struct ElementEvaluation {
@@ -202,6 +304,7 @@ struct LoadStepOutcome {
     trial_states: Vec<J2State>,
     iterations: usize,
     summary: LoadStepSummary,
+    contact: Option<ContactDiagnostics>,
 }
 
 struct LoadStepFailure {
@@ -217,12 +320,18 @@ struct AcceptedTrial {
     relative_residual: f64,
     increment_norm: f64,
     converged: bool,
+    contact_stable: bool,
+    contact: Option<ContactDiagnostics>,
 }
 
 struct LineSearchTrial {
     u: Vec<f64>,
     trial_states: Vec<J2State>,
     residual_norm: f64,
+    /// Whether the trial contact active set matches the active set used to
+    /// assemble the current tangent (always `true` for non-contact analyses).
+    contact_stable: bool,
+    contact: Option<ContactDiagnostics>,
 }
 
 /// Backtracking line search over trial load-step states.
@@ -261,17 +370,20 @@ where
                         let increment_norm = alpha * delta_norm;
                         let u_norm = free_norm(&trial.u);
                         let displacement_ratio = increment_norm / u_norm.max(1e-30);
-                        let converged = trial_relative_residual <= residual_tolerance
+                        let residual_converged = trial_relative_residual <= residual_tolerance
                             && displacement_ratio <= displacement_tolerance;
+                        let converged = residual_converged && trial.contact_stable;
                         let armijo =
                             trial.residual_norm <= (1.0 - ARMIJO_SLOPE * alpha) * residual_norm;
-                        if converged || armijo {
+                        if converged || residual_converged || armijo {
                             return Ok(AcceptedTrial {
                                 u: trial.u,
                                 trial_states: trial.trial_states,
                                 relative_residual: trial_relative_residual,
                                 increment_norm,
                                 converged,
+                                contact_stable: trial.contact_stable,
+                                contact: trial.contact,
                             });
                         }
                         last_reason = format!(
@@ -292,6 +404,13 @@ where
 
 fn l2_norm(values: &[f64]) -> f64 {
     values.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+/// Deterministic active-set flags from a contact evaluation.
+fn contact_active_flags(diagnostics: &Option<ContactDiagnostics>) -> Option<Vec<bool>> {
+    diagnostics
+        .as_ref()
+        .map(|diagnostics| diagnostics.contacts.iter().map(|c| c.active).collect())
 }
 
 fn max_displacement_norm(u_full: &[f64], dim: usize) -> f64 {
@@ -367,23 +486,50 @@ impl<'a> Workspace<'a> {
         cfg: &CaseConfig,
         parallelism: Parallelism,
     ) -> Result<Self, FemError> {
-        let material = match cfg.resolved_material()? {
+        let resolved = cfg.resolved_material()?;
+        let contact_model = match &cfg.contact {
+            Some(contact_config) => {
+                let contact_material = ContactMaterial::from_resolved(resolved)?;
+                contact_material.validate_for_dimension(mesh.dim)?;
+                Some(PenaltyContactModel::from_config(
+                    mesh,
+                    contact_config,
+                    &contact_material,
+                )?)
+            }
+            None => None,
+        };
+        let material = match resolved {
             ResolvedMaterial::J2Plasticity(material) => NonlinearMaterial::J2(material),
             ResolvedMaterial::NeoHookean(material) => NonlinearMaterial::NeoHookean(material),
-            ResolvedMaterial::LinearElastic(_) => {
-                return Err(FemError::Config(
-                    "NonlinearStaticAnalysis requires a nonlinear material model".into(),
-                ));
+            ResolvedMaterial::LinearElastic(material) => {
+                // LinearElastic is only accepted through the load-stepped
+                // active-set contact path; non-contact linear cases keep
+                // using LinearStaticAnalysis.
+                if contact_model.is_some() {
+                    NonlinearMaterial::Linear(material)
+                } else {
+                    return Err(FemError::Config(
+                        "NonlinearStaticAnalysis requires a nonlinear material model".into(),
+                    ));
+                }
             }
         };
         let kind = material.kind();
-        let dimension_ok = matches!(
-            (mesh.dim, kind),
-            (2, ElasticityKind::PlaneStrain) | (3, ElasticityKind::ThreeDimensional)
-        );
+        let dimension_ok = match &material {
+            NonlinearMaterial::Linear(_) => matches!(
+                (mesh.dim, kind),
+                (2, ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain)
+                    | (3, ElasticityKind::ThreeDimensional)
+            ),
+            NonlinearMaterial::J2(_) | NonlinearMaterial::NeoHookean(_) => matches!(
+                (mesh.dim, kind),
+                (2, ElasticityKind::PlaneStrain) | (3, ElasticityKind::ThreeDimensional)
+            ),
+        };
         if !dimension_ok {
             return Err(FemError::Config(format!(
-                "nonlinear solver supports 2D PlaneStrain and 3D ThreeDimensional, got mesh.dim = {} and kind = {:?}",
+                "nonlinear solver supports 2D PlaneStrain (or 2D PlaneStress with contact) and 3D ThreeDimensional, got mesh.dim = {} and kind = {:?}",
                 mesh.dim, kind
             )));
         }
@@ -405,7 +551,7 @@ impl<'a> Workspace<'a> {
             }
         }
         let expected_strain_dim = if mesh.dim == 2 { 3 } else { 6 };
-        let strain_dim = match material {
+        let strain_dim = match &material {
             NonlinearMaterial::J2(j2) => {
                 let strain_dim = j2.strain_dim();
                 if strain_dim != expected_strain_dim {
@@ -417,6 +563,16 @@ impl<'a> Workspace<'a> {
                 strain_dim
             }
             NonlinearMaterial::NeoHookean(_) => expected_strain_dim,
+            NonlinearMaterial::Linear(linear) => {
+                let strain_dim = linear.strain_dim();
+                if strain_dim != expected_strain_dim {
+                    return Err(FemError::Config(format!(
+                        "LinearElastic material for mesh.dim = {} must have {expected_strain_dim} active strain components, got {strain_dim}",
+                        mesh.dim
+                    )));
+                }
+                strain_dim
+            }
         };
 
         let dirichlet = build_dirichlet_dofs(mesh, &cfg.dirichlet)?;
@@ -432,8 +588,40 @@ impl<'a> Workspace<'a> {
         }
 
         let workspace = FemWorkspace::new(mesh)?;
-        let tangent_pattern =
-            build_free_dof_pattern_for_workspace(&workspace, dof_map.n_free, &dof_map.free_index)?;
+        // Domain-element couplings plus contact slave/master facet couplings:
+        // penalty contact connects interface nodes that may not share a domain
+        // element, so their tangent entries need explicit structural slots.
+        let contact_dof_blocks: Vec<Vec<usize>> = contact_model
+            .as_ref()
+            .map(|model| {
+                model
+                    .constraints()
+                    .iter()
+                    .map(|constraint| {
+                        let mut nodes = Vec::with_capacity(1 + constraint.master_nodes.len());
+                        nodes.push(constraint.slave_node);
+                        for &node in &constraint.master_nodes {
+                            if !nodes.contains(&node) {
+                                nodes.push(node);
+                            }
+                        }
+                        let mut dofs = Vec::with_capacity(nodes.len() * mesh.dim);
+                        for node in nodes {
+                            for component in 0..mesh.dim {
+                                dofs.push(node * mesh.dim + component);
+                            }
+                        }
+                        dofs
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tangent_pattern = build_free_dof_pattern_with_extra_blocks(
+            dof_map.n_free,
+            workspace.cells().iter().map(|cell| cell.dofs.as_slice()),
+            contact_dof_blocks.iter().map(|dofs| dofs.as_slice()),
+            &dof_map.free_index,
+        )?;
 
         let nodal_forces: Vec<NodalForce> = cfg
             .nodal_forces
@@ -509,6 +697,7 @@ impl<'a> Workspace<'a> {
             workspace,
             boundary_topology,
             material,
+            contact_model,
             strain_dim,
             dof_map,
             tangent_pattern,
@@ -571,19 +760,108 @@ impl<'a> Workspace<'a> {
         need_tangent: bool,
         need_stress: bool,
     ) -> Result<Evaluation, FemError> {
-        match &self.material {
-            NonlinearMaterial::J2(material) => {
-                self.evaluate_j2(material, u, committed, need_tangent, need_stress)
-            }
+        let mut evaluation = match &self.material {
+            NonlinearMaterial::J2(material) => self.evaluate_small_strain(
+                SmallStrainModel::J2(material),
+                u,
+                committed,
+                need_tangent,
+                need_stress,
+            )?,
+            NonlinearMaterial::Linear(material) => self.evaluate_small_strain(
+                SmallStrainModel::Linear(material),
+                u,
+                committed,
+                need_tangent,
+                need_stress,
+            )?,
             NonlinearMaterial::NeoHookean(material) => {
-                self.evaluate_neo_hookean(material, u, need_tangent, need_stress)
+                self.evaluate_neo_hookean(material, u, need_tangent, need_stress)?
             }
+        };
+        if let Some(model) = &self.contact_model {
+            // Contact is an active-set normal penalty regularization evaluated
+            // fresh from the current displacement at every Newton/contact
+            // iteration. It is separate from Dirichlet free-DOF elimination and
+            // stores no contact history.
+            let contribution = model.evaluate(u)?;
+            for (destination, value) in evaluation.f_int.iter_mut().zip(&contribution.residual) {
+                *destination += *value;
+            }
+            if let Some(tangent) = evaluation.tangent.as_mut() {
+                self.accumulate_contact_tangent(tangent, &contribution)?;
+            }
+            evaluation.contact = Some(contribution.diagnostics);
         }
+        Ok(evaluation)
     }
 
-    fn evaluate_j2(
+    /// Add active contact tangent entries (slave/master node pairs) into the
+    /// free-DOF lower-triangle CSR matrix using the structural slots created
+    /// for the contact constraints.
+    fn accumulate_contact_tangent(
         &self,
-        material: &J2Plasticity,
+        tangent: &mut LowerCsrMatrix,
+        contribution: &ContactContribution,
+    ) -> Result<(), FemError> {
+        let dim = self.mesh.dim;
+        // Multiple constraints can share master-facet nodes, while
+        // `contribution.tangent` already holds their summed dense tangent.
+        // Collect each unordered global DOF pair touched by any active contact
+        // block once (deterministic sorted order) so shared entries are added
+        // exactly once.
+        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for contact in &contribution.diagnostics.contacts {
+            if !contact.active {
+                continue;
+            }
+            let mut nodes = Vec::with_capacity(1 + contact.master_nodes.len());
+            nodes.push(contact.slave_node);
+            for &node in &contact.master_nodes {
+                if !nodes.contains(&node) {
+                    nodes.push(node);
+                }
+            }
+            let mut dofs = Vec::with_capacity(nodes.len() * dim);
+            for node in nodes {
+                for component in 0..dim {
+                    dofs.push(node * dim + component);
+                }
+            }
+            for (index_a, &global_a) in dofs.iter().enumerate() {
+                for &global_b in &dofs[index_a..] {
+                    pairs.insert((global_a.min(global_b), global_a.max(global_b)));
+                }
+            }
+        }
+        for (global_a, global_b) in pairs {
+            let free_a = self.dof_map.free_index.get(global_a).copied().flatten();
+            let free_b = self.dof_map.free_index.get(global_b).copied().flatten();
+            let (Some(free_a), Some(free_b)) = (free_a, free_b) else {
+                continue;
+            };
+            let (row, col) = if free_a >= free_b {
+                (free_a, free_b)
+            } else {
+                (free_b, free_a)
+            };
+            let value = contribution.tangent[(global_a, global_b)];
+            if value == 0.0 {
+                continue;
+            }
+            let position = tangent.lookup(row, col).ok_or_else(|| {
+                FemError::SolverFailed(format!(
+                    "missing contact tangent pattern entry ({row}, {col})"
+                ))
+            })?;
+            tangent.values_mut()[position] += value;
+        }
+        Ok(())
+    }
+
+    fn evaluate_small_strain(
+        &self,
+        model: SmallStrainModel<'_>,
         u: &[f64],
         committed: &[J2State],
         need_tangent: bool,
@@ -592,8 +870,13 @@ impl<'a> Workspace<'a> {
         let n_total = self.dof_map.n_total;
         let n = self.strain_dim;
         let n_gp = self.workspace.n_gp();
+        let is_j2 = model.is_j2();
         let mut f_int = vec![0.0_f64; n_total];
-        let mut trial_states = vec![J2State::default(); n_gp];
+        let mut trial_states = if is_j2 {
+            vec![J2State::default(); n_gp]
+        } else {
+            Vec::new()
+        };
         let mut gp_stress_3d = if need_stress {
             vec![[0.0_f64; MAX_STRAIN_DIM]; n_gp]
         } else {
@@ -602,6 +885,7 @@ impl<'a> Workspace<'a> {
         let mut tangent = need_tangent.then(|| self.tangent_pattern.zeros_matrix());
         let cells = self.workspace.cells();
         let max_edof = self.workspace.max_edof();
+        let default_state = J2State::default();
 
         process_ordered(
             cells,
@@ -613,7 +897,11 @@ impl<'a> Workspace<'a> {
                     let ndof = cell.dofs.len();
                     let mut local_f = vec![0.0_f64; ndof];
                     let mut local_tangent = need_tangent.then(|| vec![0.0_f64; ndof * ndof]);
-                    let mut local_states = Vec::with_capacity(cell.gauss.len());
+                    let mut local_states = if is_j2 {
+                        Vec::with_capacity(cell.gauss.len())
+                    } else {
+                        Vec::new()
+                    };
                     let mut local_stress = if need_stress {
                         Vec::with_capacity(cell.gauss.len())
                     } else {
@@ -631,18 +919,24 @@ impl<'a> Workspace<'a> {
                             }
                             *strain_value = sum;
                         }
-                        let point = material
-                            .update(&strain[..n], &committed[gp_index])
-                            .map_err(|err| err.with_element_id(cell.cell_id))?;
-                        local_states.push(point.state);
+                        let committed_state = if is_j2 {
+                            &committed[gp_index]
+                        } else {
+                            &default_state
+                        };
+                        let point =
+                            model.evaluate_point(&strain[..n], committed_state, cell.cell_id)?;
+                        if is_j2 {
+                            local_states.push(point.state);
+                        }
                         if need_stress {
                             local_stress.push(point.stress_3d);
                         }
                         let fac = gp.fac;
                         for (col, local_f_col) in local_f.iter_mut().enumerate().take(ndof) {
                             let mut value = 0.0_f64;
-                            for row in 0..n {
-                                value += gp.b[(row, col)] * point.stress[row];
+                            for (row, &stress) in point.stress.iter().enumerate().take(n) {
+                                value += gp.b[(row, col)] * stress;
                             }
                             *local_f_col += value * fac;
                         }
@@ -705,6 +999,7 @@ impl<'a> Workspace<'a> {
             tangent,
             trial_states,
             gp_stress_3d,
+            contact: None,
         })
     }
 
@@ -858,6 +1153,7 @@ impl<'a> Workspace<'a> {
             tangent,
             trial_states: Vec::new(),
             gp_stress_3d,
+            contact: None,
         })
     }
 
@@ -870,9 +1166,10 @@ impl<'a> Workspace<'a> {
         let mut u_full = vec![0.0_f64; self.dof_map.n_total];
         let mut committed = match self.material {
             NonlinearMaterial::J2(_) => vec![J2State::default(); self.workspace.n_gp()],
-            NonlinearMaterial::NeoHookean(_) => Vec::new(),
+            NonlinearMaterial::NeoHookean(_) | NonlinearMaterial::Linear(_) => Vec::new(),
         };
         let mut load_steps = Vec::new();
+        let mut contact_load_steps = Vec::new();
         let mut n_newton_iterations = 0usize;
         let mut n_cutbacks = 0usize;
         let mut solver = SpdSolver::new();
@@ -906,13 +1203,26 @@ impl<'a> Workspace<'a> {
 
             match self.solve_load_step(&u_full, &committed, target, &nl, &mut solver) {
                 Ok(outcome) => {
-                    n_newton_iterations += outcome.iterations;
-                    last_relative_residual = outcome.summary.relative_residual;
-                    u_full = outcome.u_full;
-                    committed = outcome.trial_states;
+                    let LoadStepOutcome {
+                        u_full: next_u_full,
+                        trial_states: next_committed,
+                        iterations,
+                        summary,
+                        contact,
+                    } = outcome;
+                    n_newton_iterations += iterations;
+                    last_relative_residual = summary.relative_residual;
+                    u_full = next_u_full;
+                    committed = next_committed;
                     lambda = target;
-                    load_steps.push(outcome.summary);
-                    if !step_had_cutback && outcome.iterations <= max_iterations / 2 {
+                    if let Some(diagnostics) = &contact {
+                        contact_load_steps.push(ContactLoadStepSummary {
+                            n_active_contacts: diagnostics.n_active_contacts,
+                            max_penetration: diagnostics.max_penetration,
+                        });
+                    }
+                    load_steps.push(summary);
+                    if !step_had_cutback && iterations <= max_iterations / 2 {
                         increment = (increment * 2.0).min(nl.max_increment);
                     }
                     step_had_cutback = false;
@@ -984,13 +1294,27 @@ impl<'a> Workspace<'a> {
         // With no net external load (e.g. prescribed-displacement patch cases),
         // both f_total and reaction_sum cancel to roundoff; fall back to the
         // internal force magnitude instead of dividing roundoff by roundoff.
-        let denominator = if net_load_scale > 1e-8 * internal_force_norm {
-            net_load_scale
+        // A fully stress-free state (for example opening frictionless contact)
+        // has only elastic-scale roundoff in both terms, so treat it as exactly
+        // equilibrated instead of dividing one roundoff by another.
+        let max_disp_norm = max_displacement_norm(&u_full, dim);
+        let elastic_force_scale =
+            self.material.youngs_modulus() * max_disp_norm * self.workspace.domain_volume().sqrt();
+        let force_scale = f_norm
+            .max(reaction_l1_norm)
+            .max(internal_force_norm)
+            .max(1e-30);
+        let equilibrium_rel_error = if force_scale <= 1e-12 * elastic_force_scale.max(1e-30) {
+            0.0
         } else {
-            net_load_scale.max(0.5 * internal_force_norm)
-        }
-        .max(1e-30);
-        let equilibrium_rel_error = diff_norm / denominator;
+            let denominator = if net_load_scale > 1e-8 * internal_force_norm {
+                net_load_scale
+            } else {
+                net_load_scale.max(0.5 * internal_force_norm)
+            }
+            .max(1e-30);
+            diff_norm / denominator
+        };
         if !equilibrium_rel_error.is_finite() || equilibrium_rel_error > nl.residual_tolerance {
             return Err(FemError::NonlinearSolveFailed {
                 load_factor: 1.0,
@@ -1017,6 +1341,20 @@ impl<'a> Workspace<'a> {
             reaction_sum,
         };
 
+        let contact = match (&self.contact_model, &final_eval.contact) {
+            (Some(model), Some(diagnostics)) => Some(ContactSummary {
+                n_contact_pairs: model.n_contact_pairs(),
+                n_active_contacts: diagnostics.n_active_contacts,
+                max_penetration: diagnostics.max_penetration,
+                load_steps: contact_load_steps,
+            }),
+            _ => None,
+        };
+        let nodal_contact_pressure = final_eval
+            .contact
+            .as_ref()
+            .map(|diagnostics| diagnostics.nodal_contact_pressure.clone());
+
         Ok(NonlinearAnalysisResult {
             report,
             u_full,
@@ -1026,8 +1364,8 @@ impl<'a> Workspace<'a> {
             load_steps,
             n_newton_iterations,
             n_cutbacks,
-            contact: None,
-            nodal_contact_pressure: None,
+            contact,
+            nodal_contact_pressure,
         })
     }
 
@@ -1074,12 +1412,14 @@ impl<'a> Workspace<'a> {
                 trial_states: initial_eval.trial_states,
                 iterations: 0,
                 summary,
+                contact: initial_eval.contact,
             });
         }
 
         let n_total = self.dof_map.n_total;
         let mut iterations = 0usize;
         let mut u_trial = vec![0.0_f64; n_total];
+        let mut last_contact_stable = true;
         while iterations < nl.max_iterations as usize {
             iterations += 1;
             let tangent_eval =
@@ -1089,6 +1429,9 @@ impl<'a> Workspace<'a> {
                         relative_residual,
                         iterations,
                     })?;
+            // Active set at the linearization point; used for the stable-set
+            // convergence check against each trial displacement.
+            let current_active = contact_active_flags(&tangent_eval.contact);
             let residual = self.free_residual(&tangent_eval.f_int, lambda);
             let residual_norm = l2_norm(&residual);
             relative_residual = residual_norm / denominator;
@@ -1134,10 +1477,18 @@ impl<'a> Workspace<'a> {
                     match self.evaluate(&u_trial, committed, false, false) {
                         Ok(trial_eval) => {
                             let trial_residual = self.free_residual(&trial_eval.f_int, lambda);
+                            let trial_active = contact_active_flags(&trial_eval.contact);
+                            let contact_stable = match (&current_active, &trial_active) {
+                                (Some(current), Some(trial)) => current == trial,
+                                (None, None) => true,
+                                _ => false,
+                            };
                             Ok(LineSearchTrial {
                                 u: u_trial.clone(),
                                 trial_states: trial_eval.trial_states,
                                 residual_norm: l2_norm(&trial_residual),
+                                contact_stable,
+                                contact: trial_eval.contact,
                             })
                         }
                         Err(err) => Err(err.to_string()),
@@ -1153,6 +1504,7 @@ impl<'a> Workspace<'a> {
 
             u = trial.u;
             relative_residual = trial.relative_residual;
+            last_contact_stable = trial.contact_stable;
             if trial.converged {
                 let summary = LoadStepSummary {
                     load_factor: lambda,
@@ -1166,15 +1518,24 @@ impl<'a> Workspace<'a> {
                     trial_states: trial.trial_states,
                     iterations,
                     summary,
+                    contact: trial.contact,
                 });
             }
         }
 
-        Err(LoadStepFailure {
-            reason: format!(
+        let reason = if !last_contact_stable && relative_residual <= nl.residual_tolerance {
+            format!(
+                "contact active set did not stabilize within max_iterations = {}",
+                nl.max_iterations
+            )
+        } else {
+            format!(
                 "Newton-Raphson did not converge within max_iterations = {}",
                 nl.max_iterations
-            ),
+            )
+        };
+        Err(LoadStepFailure {
+            reason,
             relative_residual,
             iterations,
         })
@@ -1271,12 +1632,16 @@ mod tests {
                         u: vec![f64::NAN],
                         trial_states: vec![state_with_peeq(99.0)],
                         residual_norm: 0.0,
+                        contact_stable: true,
+                        contact: None,
                     })
                 } else if alpha == 0.25 {
                     Ok(LineSearchTrial {
                         u: vec![1.0e12],
                         trial_states: vec![state_with_peeq(0.25)],
                         residual_norm: 0.0,
+                        contact_stable: true,
+                        contact: None,
                     })
                 } else {
                     panic!("unexpected alpha {alpha}");
@@ -1319,6 +1684,8 @@ mod tests {
                     u: vec![f64::INFINITY],
                     trial_states: vec![state_with_peeq(1.0)],
                     residual_norm: f64::NAN,
+                    contact_stable: true,
+                    contact: None,
                 })
             },
             l2_norm,
@@ -1488,6 +1855,8 @@ mod tests {
                         u,
                         trial_states: Vec::new(),
                         residual_norm: 0.0,
+                        contact_stable: true,
+                        contact: None,
                     }),
                     Err(err) => Err(err.to_string()),
                 }

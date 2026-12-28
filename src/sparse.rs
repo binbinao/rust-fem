@@ -336,34 +336,79 @@ pub fn build_free_dof_pattern<'a, I>(
 where
     I: IntoIterator<Item = &'a [usize]>,
 {
+    build_free_dof_pattern_with_extra_blocks(
+        n_free,
+        cell_dofs,
+        std::iter::empty::<&'a [usize]>(),
+        free_index,
+    )
+}
+
+fn local_free_map(
+    dofs: &[usize],
+    free_index: &[Option<usize>],
+) -> Result<Vec<Option<usize>>, FemError> {
+    let mut local_free = Vec::with_capacity(dofs.len());
+    for &global in dofs {
+        let free = *free_index.get(global).ok_or_else(|| {
+            FemError::SolverFailed(format!(
+                "global DOF {global} out of bounds for free index map of length {}",
+                free_index.len()
+            ))
+        })?;
+        local_free.push(free);
+    }
+    Ok(local_free)
+}
+
+fn add_local_block_entries(
+    builder: &mut LowerCsrPatternBuilder,
+    local_free: &[Option<usize>],
+) -> Result<(), FemError> {
+    for &row in local_free {
+        let Some(row) = row else {
+            continue;
+        };
+        for &col in local_free {
+            let Some(col) = col else {
+                continue;
+            };
+            if row >= col {
+                builder.add_entry(row, col)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Build a free-DOF lower-triangle pattern with additional non-element DOF
+/// blocks (for example NTS contact slave/master facet couplings).
+///
+/// `extra_dof_blocks` yields slices of global DOFs whose pairwise free-DOF
+/// entries are added to the pattern; no per-element scatter map is produced for
+/// them. Callers can then look up `(free_row, free_col)` entries directly when
+/// adding the extra block contribution.
+pub fn build_free_dof_pattern_with_extra_blocks<'a, I, J>(
+    n_free: usize,
+    cell_dofs: I,
+    extra_dof_blocks: J,
+    free_index: &[Option<usize>],
+) -> Result<FreeDofPattern, FemError>
+where
+    I: IntoIterator<Item = &'a [usize]>,
+    J: IntoIterator<Item = &'a [usize]>,
+{
     let mut builder = LowerCsrPatternBuilder::new(n_free);
     let mut cell_local_free: Vec<Vec<Option<usize>>> = Vec::new();
 
     for dofs in cell_dofs {
-        let mut local_free = Vec::with_capacity(dofs.len());
-        for &global in dofs {
-            let free = *free_index.get(global).ok_or_else(|| {
-                FemError::SolverFailed(format!(
-                    "global DOF {global} out of bounds for free index map of length {}",
-                    free_index.len()
-                ))
-            })?;
-            local_free.push(free);
-        }
-        for &row in &local_free {
-            let Some(row) = row else {
-                continue;
-            };
-            for &col in &local_free {
-                let Some(col) = col else {
-                    continue;
-                };
-                if row >= col {
-                    builder.add_entry(row, col)?;
-                }
-            }
-        }
+        let local_free = local_free_map(dofs, free_index)?;
+        add_local_block_entries(&mut builder, &local_free)?;
         cell_local_free.push(local_free);
+    }
+    for dofs in extra_dof_blocks {
+        let local_free = local_free_map(dofs, free_index)?;
+        add_local_block_entries(&mut builder, &local_free)?;
     }
 
     let pattern = Arc::new(builder.build());
