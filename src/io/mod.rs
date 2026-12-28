@@ -6,5 +6,7 @@ pub mod vtu;
 pub use config::{
     CaseConfig, DirichletSpec, MaterialSpec, NodalForceSpec, NonlinearConfig, SurfaceTractionSpec,
 };
-pub use result::{write_json_result, write_vtu_result};
-pub use vtu::write_vtu;
+pub use result::{
+    write_json_result, write_nonlinear_json_result, write_nonlinear_vtu_result, write_vtu_result,
+};
+pub use vtu::{write_vtu, write_vtu_with_fields};

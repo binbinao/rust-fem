@@ -82,6 +82,10 @@ pub(crate) fn solve_diagnostic(error: &FemError) -> Diagnostic {
             "SOLVE_FAILED",
             Some("Check Material, units, Mesh quality, and supports."),
         ),
+        FemError::NonlinearSolveFailed { .. } => (
+            "SOLVE_NONLINEAR_FAILED",
+            Some("Check nonlinear solver settings, loading path, and supports."),
+        ),
         FemError::Config(_) => ("SOLVE_CONFIG_ERROR", None),
         FemError::Io(_) => ("SOLVE_IO_ERROR", None),
     };

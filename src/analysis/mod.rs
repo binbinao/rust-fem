@@ -10,6 +10,11 @@ use crate::io::{write_json_result, write_vtu_result};
 use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
 
+mod nonlinear;
+pub use nonlinear::{
+    LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
+};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisReport {
     pub n_nodes: usize,

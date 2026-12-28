@@ -41,7 +41,7 @@ pub struct SurfaceTraction {
     pub traction: [f64; 3],
 }
 
-fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), FemError> {
+pub(crate) fn validate_vector_3d(vec: &[f64; 3], dim: usize, label: &str) -> Result<(), FemError> {
     if vec.iter().any(|v| !v.is_finite()) {
         return Err(FemError::Config(format!(
             "{label} components must be finite"
@@ -138,7 +138,7 @@ pub(crate) fn boundary_face_point(
     }
 }
 
-fn integrate_surface_traction(
+pub(crate) fn integrate_surface_traction(
     mesh: &Mesh,
     st: &SurfaceTraction,
     f_ext: &mut [f64],
