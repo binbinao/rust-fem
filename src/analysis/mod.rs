@@ -11,8 +11,12 @@ use crate::material::{ElasticityKind, LinearElastic, von_mises_stress};
 use crate::mesh::{CellType, Mesh};
 
 mod nonlinear;
+mod phase_field;
 pub use nonlinear::{
     LoadStepSummary, NonlinearAnalysisResult, NonlinearCliReport, NonlinearStaticAnalysis,
+};
+pub use phase_field::{
+    PhaseFieldAnalysisResult, PhaseFieldLoadStepSummary, PhaseFieldStaticAnalysis,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

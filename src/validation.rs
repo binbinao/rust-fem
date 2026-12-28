@@ -319,7 +319,10 @@ fn validate_nonlinear_config(cfg: &CaseConfig, issues: &mut Vec<ValidationIssue>
     }
 }
 
-fn resolve_fracture_group_nodes(mesh: &Mesh, name: &str) -> Result<BTreeSet<usize>, String> {
+pub(crate) fn resolve_fracture_group_nodes(
+    mesh: &Mesh,
+    name: &str,
+) -> Result<BTreeSet<usize>, String> {
     if name.trim().is_empty() {
         return Err("group name must not be empty".to_string());
     }
