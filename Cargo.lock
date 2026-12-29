@@ -3284,7 +3284,6 @@ dependencies = [
 
 [[package]]
 name = "rust-fem"
-version = "0.7.1"
 version = "0.7.2"
 dependencies = [
  "approx 0.7.2",
@@ -3298,7 +3297,6 @@ dependencies = [
 
 [[package]]
 name = "rust-fem-gui"
-version = "0.7.1"
 version = "0.7.2"
 dependencies = [
  "approx 0.7.2",
