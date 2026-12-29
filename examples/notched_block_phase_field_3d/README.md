@@ -39,13 +39,13 @@ The CLI prints a phase-field `AnalysisReport` JSON summary to stdout, including 
   "n_elements": 128,
   "n_total_dof": 675,
   "n_free_dof": 495,
-  "relative_residual": 4.189478384510923e-16,
-  "equilibrium_rel_error": 4.784706844812227e-16,
+  "relative_residual": 4.448088433238221e-16,
+  "equilibrium_rel_error": 2.2544347459027414e-15,
   "max_displacement_norm": 0.0015714082364454306,
   "reaction_sum": [
-    2.4424906541753444e-15,
-    -1.1102230246251565e-16,
-    -1.0658141036401503e-14
+    6.661338147750939e-16,
+    -6.661338147750939e-16,
+    -5.1514348342607263e-14
   ],
   "n_load_steps": 4,
   "n_staggers": 19,
@@ -57,32 +57,32 @@ The CLI prints a phase-field `AnalysisReport` JSON summary to stdout, including 
       "load_factor": 0.25,
       "staggers": 4,
       "max_damage": 1.0,
-      "relative_residual": 4.191246019602387e-16,
-      "displacement_increment_norm": 4.859914235856129e-10,
+      "relative_residual": 3.702585234373092e-16,
+      "displacement_increment_norm": 4.859914236484403e-10,
       "max_displacement_norm": 0.0003931548107738014
     },
     {
       "load_factor": 0.5,
       "staggers": 4,
       "max_damage": 1.0,
-      "relative_residual": 5.039045789987839e-16,
-      "displacement_increment_norm": 2.094208614592083e-9,
+      "relative_residual": 4.0271933375711167e-16,
+      "displacement_increment_norm": 2.094208614576204e-9,
       "max_displacement_norm": 0.0007861760688457827
     },
     {
       "load_factor": 0.75,
       "staggers": 5,
       "max_damage": 1.0,
-      "relative_residual": 3.9879725327010277e-16,
-      "displacement_increment_norm": 1.4231687894322325e-9,
+      "relative_residual": 3.708649857577108e-16,
+      "displacement_increment_norm": 1.423168789203584e-9,
       "max_displacement_norm": 0.001178949430641231
     },
     {
       "load_factor": 1.0,
       "staggers": 6,
       "max_damage": 1.0,
-      "relative_residual": 4.189478384510923e-16,
-      "displacement_increment_norm": 1.4316219163230423e-9,
+      "relative_residual": 4.448088433238221e-16,
+      "displacement_increment_norm": 1.4316219163517579e-9,
       "max_displacement_norm": 0.0015714082364454306
     }
   ]
@@ -91,9 +91,9 @@ The CLI prints a phase-field `AnalysisReport` JSON summary to stdout, including 
 
 Physical checks from the actual run:
 
-- The adaptive solver reaches load factor 1.0 in 4 load steps (`0.25`, `0.5`, `0.75`, `1.0`) with 19 total staggers and 0 cutbacks; every step relative residual is below `1e-8`, and the final global equilibrium relative error is `4.785e-16`.
+- The adaptive solver reaches load factor 1.0 in 4 load steps (`0.25`, `0.5`, `0.75`, `1.0`) with 19 total staggers and 0 cutbacks; every step relative residual is below `1e-8`, and the final global equilibrium relative error is `2.254e-15`.
 - The top face prescribed axial displacement reaches `u_z = 0.0015` and the maximum displacement norm is `0.0015714082364454306`.
-- The 15 nodes on the internal crack surface (`x <= 0.25`, `z = 0.25`) stay fixed at `Damage = 1.0`. Damage localizes on the notch plane ahead of the tip: maximum damage in the tip window `x ∈ (0.25, 0.38]` on `z = 0.25` is `0.2869408640`, while the far-field (`x > 0.75`) reaches `0.1056642768`; the minimum nodal damage is `0.10033707983891556` and `max_damage` is `1.0`.
+- The 15 nodes on the internal crack surface (`x <= 0.25`, `z = 0.25`) stay fixed at `Damage = 1.0`. Damage localizes on the notch plane ahead of the tip: maximum damage in the tip window `x ∈ (0.25, 0.38]` on `z = 0.25` is `0.2869408640`, while the far-field (`x > 0.75`) reaches `0.1056642768`; the minimum nodal damage is `0.1003370798389156` and `max_damage` is `1.0`.
 - The top-face axial reaction sum is `+183.3929285` and the bottom-face sum is `-183.3929285` (balanced; global `reaction_sum` is zero within round-off in all three components). The VTU `NodalVonMises` ranges from `78.10448464711568` to `535.5710865971977`.
 - `notched_block_phase_field_out.vtu` contains `Displacement`, `NodalVonMises`, and `Damage` (and no `History` array); `notched_block_phase_field_out.json` contains `u_full`, `reaction_sum`, `n_free_dof`, and `nodal_damage`.
 

@@ -39,12 +39,12 @@ The CLI prints a phase-field `AnalysisReport` JSON summary to stdout, including 
   "n_elements": 200,
   "n_total_dof": 462,
   "n_free_dof": 419,
-  "relative_residual": 2.7078630045249835e-15,
-  "equilibrium_rel_error": 2.3382310692807627e-15,
-  "max_displacement_norm": 0.0024585530546017134,
+  "relative_residual": 2.439342365603756e-15,
+  "equilibrium_rel_error": 4.893909203239794e-16,
+  "max_displacement_norm": 0.0024585530546017264,
   "reaction_sum": [
-    -1.4224732503009818e-15,
-    -1.5276668818842154e-13,
+    -2.498001805406602e-16,
+    3.197442310920451e-14,
     0.0
   ],
   "n_load_steps": 4,
@@ -57,33 +57,33 @@ The CLI prints a phase-field `AnalysisReport` JSON summary to stdout, including 
       "load_factor": 0.25,
       "staggers": 6,
       "max_damage": 1.0,
-      "relative_residual": 2.4804247744253603e-15,
-      "displacement_increment_norm": 3.790128932337767e-10,
-      "max_displacement_norm": 0.0006305781222721613
+      "relative_residual": 2.3281642139156673e-15,
+      "displacement_increment_norm": 3.7901289303877714e-10,
+      "max_displacement_norm": 0.0006305781222721612
     },
     {
       "load_factor": 0.5,
       "staggers": 7,
       "max_damage": 1.0,
-      "relative_residual": 2.3930331813630743e-15,
-      "displacement_increment_norm": 4.772198910830523e-9,
-      "max_displacement_norm": 0.001255703545657302
+      "relative_residual": 2.2020185297627573e-15,
+      "displacement_increment_norm": 4.772198909499935e-9,
+      "max_displacement_norm": 0.0012557035456573018
     },
     {
       "load_factor": 0.75,
       "staggers": 11,
       "max_damage": 1.0,
-      "relative_residual": 2.3998525595264528e-15,
-      "displacement_increment_norm": 3.0530021175861207e-9,
+      "relative_residual": 2.5677495751000095e-15,
+      "displacement_increment_norm": 3.0530021172022022e-9,
       "max_displacement_norm": 0.0018688212924925108
     },
     {
       "load_factor": 1.0,
       "staggers": 18,
       "max_damage": 1.0,
-      "relative_residual": 2.7078630045249835e-15,
-      "displacement_increment_norm": 6.5913285121810085e-9,
-      "max_displacement_norm": 0.0024585530546017134
+      "relative_residual": 2.439342365603756e-15,
+      "displacement_increment_norm": 6.5913284627435004e-9,
+      "max_displacement_norm": 0.0024585530546017264
     }
   ]
 }
@@ -91,10 +91,10 @@ The CLI prints a phase-field `AnalysisReport` JSON summary to stdout, including 
 
 Physical checks from the actual run:
 
-- The adaptive solver reaches load factor 1.0 in 4 load steps (`0.25`, `0.5`, `0.75`, `1.0`) with 42 total staggers and 0 cutbacks; every step relative residual is below `1e-8`, and the final global equilibrium relative error is `2.338e-15`.
-- The top edge prescribed displacement is fully reached (`u_y = 0.002` on the top edge) and the maximum displacement norm is `0.0024585530546017134`.
-- The initial crack curve nodes (6 nodes, `x <= 0.25` at `y = 0.25`) stay fixed at `Damage = 1.0`. On the mid-plane ligament ahead of the crack tip the damage localizes: maximum damage at `x = 0.30` is `0.5433581755`, while the far field (`x > 0.75`) reaches `0.2702477742`; the minimum nodal damage is `0.05687376631963241` and `max_damage` is `1.0`.
-- The top-edge vertical reaction sum is `+396.4269266` and the bottom-edge sum is `-396.4269266` (balanced; global `reaction_sum` is zero within round-off). The VTU `NodalVonMises` ranges from `101.2408432298315` to `460.6072988545695`.
+- The adaptive solver reaches load factor 1.0 in 4 load steps (`0.25`, `0.5`, `0.75`, `1.0`) with 42 total staggers and 0 cutbacks; every step relative residual is below `1e-8`, and the final global equilibrium relative error is `4.894e-16`.
+- The top edge prescribed displacement is fully reached (`u_y = 0.002` on the top edge) and the maximum displacement norm is `0.0024585530546017264`.
+- The initial crack curve nodes (6 nodes, `x <= 0.25` at `y = 0.25`) stay fixed at `Damage = 1.0`. On the mid-plane ligament ahead of the crack tip the damage localizes: maximum damage at `x = 0.30` is `0.5433581755`, while the far field (`x > 0.75`) reaches `0.2702477742`; the minimum nodal damage is `0.05687376631964122` and `max_damage` is `1.0`.
+- The top-edge vertical reaction sum is `+396.4269266` and the bottom-edge sum is `-396.4269266` (balanced; global `reaction_sum` is zero within round-off). The VTU `NodalVonMises` ranges from `101.2408432298314` to `460.6072988545673`.
 - `sent_phase_field_out.vtu` contains `Displacement`, `NodalVonMises`, and `Damage` (and no `History` array); `sent_phase_field_out.json` contains `u_full`, `reaction_sum`, `n_free_dof`, and `nodal_damage`.
 
 Open `sent_phase_field_out.vtu` in ParaView and color by `Damage` to inspect the localization ahead of the initial crack tip, or by `Displacement` / `NodalVonMises` to inspect the final state.

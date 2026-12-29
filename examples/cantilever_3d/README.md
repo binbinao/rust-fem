@@ -25,6 +25,8 @@ The CLI prints an `AnalysisReport` JSON summary and writes `examples/cantilever_
   "n_elements": 192,
   "n_total_dof": 975,
   "n_free_dof": 900,
+  "relative_residual": 1.1540655041030058e-12,
+  "equilibrium_rel_error": 2.791667365837373e-14,
   "max_displacement_norm": 1.2599193556146232e-3,
   "reaction_sum": [-8.614733815193176e-9, 1000000.0000000189, -1.8575519789010286e-8]
 }
