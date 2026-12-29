@@ -98,18 +98,11 @@ impl RecentStore {
 
     /// Persist the recent list as pretty JSON, creating the parent directory.
     pub fn save(&self, paths: &[PathBuf]) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let strings: Vec<String> = paths
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let mut json = serde_json::to_vec_pretty(&strings).map_err(io::Error::other)?;
-        json.push(b'\n');
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, json)?;
-        fs::rename(&temporary, &self.path)
+        crate::project_io::write_json_atomic(&self.path, &strings)
     }
 
     /// Record `path` at the front of `paths` and persist the updated list.

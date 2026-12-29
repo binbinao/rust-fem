@@ -67,13 +67,6 @@ impl PreferencesStore {
 
     /// Persist preferences as pretty JSON, creating the parent directory as needed.
     pub fn save(&self, preferences: &Preferences) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut json = serde_json::to_vec_pretty(preferences).map_err(io::Error::other)?;
-        json.push(b'\n');
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, json)?;
-        fs::rename(&temporary, &self.path)
+        crate::project_io::write_json_atomic(&self.path, preferences)
     }
 }

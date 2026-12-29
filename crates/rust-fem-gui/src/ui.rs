@@ -716,29 +716,6 @@ fn physical_dimension_title(dimension: usize) -> String {
     strings::physical_dimension_title(dimension)
 }
 
-struct PhysicalGroupRow {
-    index: usize,
-    dimension: usize,
-    tag: i32,
-    raw_name: Option<String>,
-    descriptor: String,
-    label: String,
-}
-
-fn physical_group_rows(app: &AppState) -> Vec<PhysicalGroupRow> {
-    app.group_descriptors()
-        .iter()
-        .map(|info| PhysicalGroupRow {
-            index: info.index,
-            dimension: info.dimension,
-            tag: info.tag,
-            raw_name: info.raw_name.clone(),
-            descriptor: info.descriptor.clone(),
-            label: info.display_label.clone(),
-        })
-        .collect()
-}
-
 fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection: bool) {
     if app.project().is_none() {
         ui.label(strings::NO_ANALYSIS_CASE_OPEN);
@@ -759,7 +736,7 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
             .unwrap_or(0);
         ui.label(strings::outline_nodes(nodes));
         ui.label(strings::outline_domain_elements(domain_elements));
-        let rows = physical_group_rows(app);
+        let rows = app.group_descriptors().to_vec();
         let reveal_dimension = if reveal_selection {
             match app.selection {
                 TreeSelection::PhysicalGroup(index) => rows
@@ -796,7 +773,7 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                     ui.label(strings::NO_PHYSICAL_GROUPS);
                     return;
                 }
-                let visible: Vec<&PhysicalGroupRow> = rows
+                let visible: Vec<&geometry_descriptor::GroupDescriptor> = rows
                     .iter()
                     .filter(|row| {
                         geometry_descriptor::matches_group_filter_parts(
@@ -817,7 +794,7 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                 dimensions.dedup();
                 for dimension in dimensions {
                     let title = physical_dimension_title(dimension);
-                    let groups: Vec<&PhysicalGroupRow> = visible
+                    let groups: Vec<&geometry_descriptor::GroupDescriptor> = visible
                         .iter()
                         .copied()
                         .filter(|row| row.dimension == dimension)
@@ -835,7 +812,8 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                                 let incompatible = pick_dimension
                                     .is_some_and(|required| required != row.dimension);
                                 if incompatible {
-                                    let label = strings::physical_group_unavailable(&row.label);
+                                    let label =
+                                        strings::physical_group_unavailable(&row.display_label);
                                     ui.add_enabled_ui(false, |ui| {
                                         components::selectable_label(ui, false, &label)
                                     })
@@ -845,7 +823,7 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                                     ));
                                     validation_marker(app, ui, selection);
                                 } else {
-                                    tree_row(app, ui, selection, &row.label);
+                                    tree_row(app, ui, selection, &row.display_label);
                                     validation_marker(app, ui, selection);
                                 }
                             }
@@ -1163,11 +1141,10 @@ fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
         ui.label(strings::PHYSICAL_GROUP_UNAVAILABLE);
         return;
     };
-    let descriptor = app
-        .group_descriptors()
-        .get(index)
-        .map(|info| info.descriptor.clone())
-        .unwrap_or_else(|| geometry_descriptor::geometry_descriptor(mesh, index));
+    let descriptor =
+        geometry_descriptor::descriptor_or_compute(mesh, app.group_descriptors(), index)
+            .map(|info| info.descriptor)
+            .unwrap_or_default();
     ui.label(strings::physical_group_name_label(&group_display_name(
         group,
     )));
