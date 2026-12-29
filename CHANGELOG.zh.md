@@ -2,6 +2,18 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.5.1 - 2026-12-29
+
+### 文档
+- 将 Phase 2–4 示例的 README 与中文操作说明中的 CLI/VTU/JSON 预期输出同步为当前求解器结果（J2 塑性悬臂梁 36 次 Newton 迭代、超弹性与相场载荷步残差、损伤/应力核对值）。
+- 补全 `cantilever_3d` README 预期报告中的残差字段。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo` 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.5.1 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新构建**：`CFBundleVersion = 20261229.002815`；`rust-fem-prepost_0.5.1_aarch64.dmg` SHA-256 为 `2a94f5f492d14c4982d26cbed029921af3f941ab4dfba1d12f98873f9d0f24ba`。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.5.0 - 2026-12-28
 
 ### 新功能

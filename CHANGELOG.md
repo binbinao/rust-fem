@@ -2,6 +2,18 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.5.1 - 2026-12-29
+
+### Documentation
+- Synchronized the expected CLI/VTU/JSON results in the Phase 2–4 example READMEs and Chinese operation guides with the current solver output (J2 plastic cantilever 36 Newton iterations, hyperelastic and phase-field load-step residuals, damage/stress checks).
+- Completed the `cantilever_3d` README expected report with residual fields.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo` generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.5.1 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261229.002815`; `rust-fem-prepost_0.5.1_aarch64.dmg` SHA-256 `2a94f5f492d14c4982d26cbed029921af3f941ab4dfba1d12f98873f9d0f24ba`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.5.0 - 2026-12-28
 
 ### Features
