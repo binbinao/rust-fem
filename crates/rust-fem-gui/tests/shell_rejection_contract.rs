@@ -244,7 +244,7 @@ fn opening_shell_cases_shows_cli_diagnostic_and_preserves_current_project() {
         assert_eq!(state.material_editor().youngs_modulus_text(), youngs_before);
         assert_eq!(state.material_editor().poisson_ratio_text(), poisson_before);
 
-        let message = last_error_containing(&state, "desktop GUI");
+        let message = last_error_containing(&state, "桌面 GUI");
         assert!(
             message.contains("shell") && message.contains("Shell"),
             "{label}: diagnostic should identify shell rejection, got: {message}"
@@ -257,16 +257,18 @@ fn opening_shell_cases_shows_cli_diagnostic_and_preserves_current_project() {
 
     let mut harness = ui_harness(state);
     harness.run();
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("use the rust-fem CLI")
+            .query_all_by_label_contains("使用 rust-fem CLI")
             .next()
             .is_some(),
-        "rejection diagnostic should be visible in the Diagnostics / Log panel"
+        "rejection diagnostic should be visible in the Diagnostics Drawer"
     );
     assert!(
         harness
-            .query_all_by_label_contains("shell configuration")
+            .query_all_by_label_contains("桌面 GUI 不支持壳（shell）配置")
             .next()
             .is_some()
     );
@@ -287,7 +289,7 @@ fn opening_shell_case_without_project_keeps_none_and_reports_diagnostic() {
     assert!(state.project().is_none());
     assert!(!state.is_loading_mesh());
     assert_eq!(snapshot_dir(&dir), disk_before);
-    let message = last_error_containing(&state, "desktop GUI");
+    let message = last_error_containing(&state, "桌面 GUI");
     assert!(message.contains("rust-fem CLI"), "got: {message}");
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -331,7 +333,7 @@ fn request_open_shell_case_with_dirty_project_rejects_before_prompt_or_save() {
         "current project must not be saved while rejecting the target case"
     );
     assert_eq!(snapshot_dir(&shell_dir), shell_disk_before);
-    let message = last_error_containing(&state, "desktop GUI");
+    let message = last_error_containing(&state, "桌面 GUI");
     assert!(message.contains("rust-fem CLI"), "got: {message}");
 
     let _ = std::fs::remove_dir_all(&dir);

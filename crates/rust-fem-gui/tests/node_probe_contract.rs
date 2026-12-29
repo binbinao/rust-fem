@@ -261,24 +261,24 @@ fn node_probe_2d_ui_click_legend_extrema_blank_clear_and_stale() {
     harness.run();
     for label in [
         "Node Probe".to_string(),
-        format!("Node {picked_node} (0-based)"),
+        format!("节点 {picked_node} (0-based)"),
         format!(
-            "Coordinates: X = {}, Y = {}",
+            "坐标: X = {}, Y = {}",
             format_result_value(probe.coordinates[0]),
             format_result_value(probe.coordinates[1])
         ),
         format!(
-            "Displacement: X = {}, Y = {}",
+            "位移: X = {}, Y = {}",
             format_result_value(probe.displacement[0]),
             format_result_value(probe.displacement[1])
         ),
         format!(
-            "Reaction: X = {}, Y = {}",
+            "反力: X = {}, Y = {}",
             format_result_value(probe.reaction[0]),
             format_result_value(probe.reaction[1])
         ),
         format!(
-            "Current field (Displacement Magnitude): {} m",
+            "当前字段 (位移幅值): {} m",
             format_result_value(probe.current_value)
         ),
     ] {
@@ -287,14 +287,14 @@ fn node_probe_2d_ui_click_legend_extrema_blank_clear_and_stale() {
             "expected 2D probe label '{label}'"
         );
     }
-    for label in ["Displacement magnitude:", "Nodal von Mises:"] {
+    for label in ["位移幅值:", "Nodal von Mises:"] {
         assert!(
             harness.query_all_by_label_contains(label).next().is_some(),
             "expected probe label containing '{label}'"
         );
     }
-    let max_label = format!("Max node: {max_node} (0-based)");
-    let min_label = format!("Min node: {min_node} (0-based)");
+    let max_label = format!("Max 节点: {max_node} (0-based)");
+    let min_label = format!("Min 节点: {min_node} (0-based)");
     assert!(harness.query_all_by_label(&max_label).next().is_some());
     assert!(harness.query_all_by_label(&min_label).next().is_some());
     harness.get_by_label(&max_label).click();
@@ -314,7 +314,7 @@ fn node_probe_2d_ui_click_legend_extrema_blank_clear_and_stale() {
     );
     assert!(
         harness
-            .query_all_by_label_contains(&format!("Node {max_node} (0-based)"))
+            .query_all_by_label_contains(&format!("节点 {max_node} (0-based)"))
             .next()
             .is_some()
     );
@@ -328,13 +328,13 @@ fn node_probe_2d_ui_click_legend_extrema_blank_clear_and_stale() {
     assert_abs_diff_eq!(ux_probe.current_value, ux[max_node], epsilon = 1e-15);
     assert!(
         harness
-            .query_all_by_label_contains("Current field (Ux):")
+            .query_all_by_label_contains("当前字段 (Ux):")
             .next()
             .is_some()
     );
 
     let (ux_min_node, ux_max_node) = harness.state().result_extrema().unwrap();
-    let ux_min_label = format!("Min node: {ux_min_node} (0-based)");
+    let ux_min_label = format!("Min 节点: {ux_min_node} (0-based)");
     harness.get_by_label(&ux_min_label).click();
     harness.run();
     assert_eq!(harness.state().result_probe_node(), Some(ux_min_node));
@@ -361,7 +361,7 @@ fn node_probe_2d_ui_click_legend_extrema_blank_clear_and_stale() {
     );
     assert!(
         harness
-            .query_all_by_label(&format!("Max node: {ux_max_node} (0-based)"))
+            .query_all_by_label(&format!("Max 节点: {ux_max_node} (0-based)"))
             .next()
             .is_some()
     );
@@ -397,7 +397,7 @@ fn node_probe_2d_ui_click_legend_extrema_blank_clear_and_stale() {
     assert_eq!(harness.state().viewport_highlight(), Highlight::None);
     assert!(
         harness
-            .query_all_by_label_contains("Max node:")
+            .query_all_by_label_contains("Max 节点:")
             .next()
             .is_none()
     );
@@ -475,13 +475,13 @@ fn node_probe_3d_shows_xyz_and_uz_current_field() {
     harness.run();
     for label in [
         "Node Probe",
-        "Node 0 (0-based)",
-        "Coordinates: X = 0, Y = 0, Z = 0",
-        "Displacement: X = 1.000000e-3, Y = 2.000000e-3, Z = 3.000000e-3",
-        "Displacement magnitude:",
+        "节点 0 (0-based)",
+        "坐标: X = 0, Y = 0, Z = 0",
+        "位移: X = 1.000000e-3, Y = 2.000000e-3, Z = 3.000000e-3",
+        "位移幅值:",
         "Nodal von Mises: 0 Pa",
-        "Reaction: X = 0, Y = 0, Z = 0",
-        "Current field (Uz): 3.000000e-3 m",
+        "反力: X = 0, Y = 0, Z = 0",
+        "当前字段 (Uz): 3.000000e-3 m",
     ] {
         assert!(
             harness.query_all_by_label_contains(label).next().is_some(),

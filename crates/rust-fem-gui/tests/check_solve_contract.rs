@@ -161,6 +161,10 @@ fn check_model_reports_all_validation_issues_and_clicking_jumps_to_target() {
     assert!(!check.accesskit_node().is_disabled());
     check.click();
     harness.run();
+    // The Diagnostics Drawer stays collapsed until the user expands it.
+    assert!(!harness.state().diagnostics_expanded());
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
 
     assert!(harness.state().can_check_model());
     assert!(!harness.state().validation_issues().is_empty());
@@ -205,15 +209,10 @@ fn check_model_reports_all_validation_issues_and_clicking_jumps_to_target() {
             .next()
             .is_some()
     );
+    assert!(harness.query_all_by_label_contains("个校验问题").count() >= 2);
     assert!(
         harness
-            .query_all_by_label_contains("validation issue(s)")
-            .count()
-            >= 2
-    );
-    assert!(
-        harness
-            .query_all_by_label_contains("Validation: 2 issue(s)")
+            .query_all_by_label_contains("校验: 2 个问题")
             .next()
             .is_some()
     );
@@ -277,7 +276,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
     assert!(harness.state().can_solve());
     assert!(
         harness
-            .query_all_by_label_contains("Check passed")
+            .query_all_by_label_contains("Check Model 通过")
             .next()
             .is_some()
     );
@@ -290,6 +289,8 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
             .is_none()
     );
 
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.run();
     let solve = harness.get_by_label("Solve");
     assert!(!solve.accesskit_node().is_disabled());
     solve.click();
@@ -308,7 +309,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
     assert!(result.report.max_displacement_norm > 0.0);
     assert!(
         harness
-            .query_all_by_label_contains("Analysis Result ready")
+            .query_all_by_label_contains("Analysis Result 已就绪")
             .next()
             .is_some()
     );
@@ -334,7 +335,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
     assert!(!harness.state().project().unwrap().result_stale());
     assert!(
         harness
-            .query_all_by_label_contains("No Analysis Result")
+            .query_all_by_label_contains("暂无 Analysis Result")
             .next()
             .is_some()
     );
@@ -349,6 +350,8 @@ fn solve_blocks_on_validation_errors_without_submitting_a_job() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
 
@@ -392,6 +395,8 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
     harness.run();
 
     // Static validation passes; the solver fails on missing constraints.
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
     harness.run();
@@ -416,6 +421,8 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
             && diagnostic.code.as_deref() == Some("SOLVE_MISSING_CONSTRAINT")
             && diagnostic.message.contains("—")
     }));
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
     assert!(
         harness
             .query_all_by_label_contains("SOLVE_MISSING_CONSTRAINT")
@@ -424,7 +431,7 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
     );
     assert!(
         harness
-            .query_all_by_label_contains("No Analysis Result")
+            .query_all_by_label_contains("暂无 Analysis Result")
             .next()
             .is_some()
     );
@@ -438,6 +445,8 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
     harness.run();
@@ -466,12 +475,14 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     assert!(harness.state().validation_report().is_none());
     assert!(
         harness
-            .query_all_by_label_contains("Model changed — re-run Solve")
+            .query_all_by_label_contains("模型已更改 — 请重新 Solve")
             .next()
             .is_some()
     );
 
     // Solve again, then edit a load and verify stale is set again.
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
     harness.run();
@@ -497,7 +508,7 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     assert!(harness.state().project().unwrap().result_stale());
     assert!(
         harness
-            .query_all_by_label_contains("Model changed — re-run Solve")
+            .query_all_by_label_contains("模型已更改 — 请重新 Solve")
             .next()
             .is_some()
     );
@@ -512,36 +523,44 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.step();
     harness.step();
     assert_eq!(submitted.load(Ordering::SeqCst), 1);
     assert!(harness.state().is_solving());
-    assert_eq!(
-        harness.state().solve_stage(),
-        Some("Solving linear system…")
-    );
-    assert!(harness.query_all_by_label("Solving…").next().is_some());
+    assert_eq!(harness.state().solve_stage(), Some("正在求解线性系统…"));
+    assert!(harness.query_all_by_label("正在求解…").next().is_some());
     assert!(
         harness
-            .query_all_by_label_contains("Solving linear system…")
+            .query_all_by_label_contains("正在求解线性系统…")
             .next()
             .is_some()
     );
-    for label in [
-        "Check Model",
-        "Solve",
-        "Save",
-        "Save As",
-        "Import Mesh",
-        "Generate Mesh",
-    ] {
+    for label in ["Check Model", "Solve", "保存"] {
         let node = harness.get_by_label(label);
         assert!(
             node.accesskit_node().is_disabled(),
             "{label} should be disabled while Solving"
         );
     }
+    // Step navigation stays free while Solving and mesh actions remain disabled.
+    harness.get_by_label("流程步骤 Mesh").click();
+    harness.step();
+    assert_eq!(
+        harness.state().workflow_step(),
+        rust_fem_gui::workflow::WorkflowStep::Mesh
+    );
+    for label in ["导入 Mesh", "生成 Mesh"] {
+        let node = harness.get_by_label(label);
+        assert!(
+            node.accesskit_node().is_disabled(),
+            "{label} should be disabled while Solving"
+        );
+    }
+    harness.get_by_label("流程步骤 Solve").click();
+    harness.step();
     assert!(harness.query_by_label("Cancel Solve").is_none());
     assert!(
         harness
@@ -579,7 +598,7 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
     // Inspector fields are disabled while solving.
     harness.state_mut().select(TreeSelection::Material);
     harness.step();
-    let e_field = harness.get_by_label("Young's modulus (Pa)");
+    let e_field = harness.get_by_label("杨氏模量 (Pa)");
     assert!(e_field.accesskit_node().is_disabled());
     let _ = std::fs::remove_dir_all(&dir);
 }

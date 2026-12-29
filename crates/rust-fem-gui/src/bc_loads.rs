@@ -10,6 +10,8 @@ use rust_fem::mesh::PhysicalGroup;
 use rust_fem::validation::{ValidationCode, ValidationIssue, ValidationTarget, validate_bc_loads};
 
 use crate::app::{AppState, TreeSelection};
+use crate::geometry_descriptor;
+use crate::ui::strings;
 use crate::viewport::Highlight;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +42,6 @@ pub fn physical_group_key(group: &PhysicalGroup, all_groups: &[PhysicalGroup]) -
         return group.tag.to_string();
     }
     format!("dim {}:tag {}", group.dimension, group.tag)
-}
-
-pub fn physical_group_label(group: &PhysicalGroup) -> String {
-    let name = group.name.as_deref().unwrap_or("(unnamed)").to_string();
-    format!("dim {} · tag {} · {}", group.dimension, group.tag, name)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -153,9 +150,9 @@ fn parse_optional_f64(text: &str) -> Result<Option<f64>, &'static str> {
     }
     let value = trimmed
         .parse::<f64>()
-        .map_err(|_| "Value must be a number")?;
+        .map_err(|_| strings::ERR_VALUE_NOT_NUMBER)?;
     if !value.is_finite() {
-        return Err("Value must be finite");
+        return Err(strings::ERR_VALUE_NOT_FINITE);
     }
     Ok(Some(value))
 }
@@ -165,9 +162,11 @@ fn parse_component_text(text: &str) -> Result<f64, &'static str> {
     if trimmed.is_empty() {
         return Ok(0.0);
     }
-    let value = trimmed.parse::<f64>().map_err(|_| "Must be a number")?;
+    let value = trimmed
+        .parse::<f64>()
+        .map_err(|_| strings::ERR_MUST_BE_NUMBER)?;
     if !value.is_finite() {
-        return Err("Must be a finite number");
+        return Err(strings::ERR_MUST_BE_FINITE_NUMBER);
     }
     Ok(value)
 }
@@ -180,17 +179,17 @@ fn parse_optional_usize(text: &str) -> Result<Option<usize>, &'static str> {
     trimmed
         .parse::<usize>()
         .map(Some)
-        .map_err(|_| "Node must be a non-negative integer")
+        .map_err(|_| strings::ERR_NODE_NON_NEGATIVE_INTEGER)
 }
 
 fn parse_required_usize(text: &str) -> Result<usize, &'static str> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Err("Node is required");
+        return Err(strings::ERR_NODE_REQUIRED);
     }
     trimmed
         .parse::<usize>()
-        .map_err(|_| "Node must be a non-negative integer")
+        .map_err(|_| strings::ERR_NODE_NON_NEGATIVE_INTEGER)
 }
 
 fn dirichlet_draft(index: usize, spec: &DirichletSpec) -> DirichletDraft {
@@ -251,7 +250,7 @@ fn axis_label(component: usize) -> String {
 
 fn components_label(components: &[usize]) -> String {
     if components.is_empty() {
-        return "(none)".into();
+        return strings::ERR_NO_COMPONENTS.into();
     }
     components
         .iter()
@@ -373,6 +372,7 @@ impl AppState {
             return Vec::new();
         };
         let max_dim = mesh.dim.saturating_sub(1);
+        let cached_descriptors = self.group_descriptors();
         let mut choices: Vec<PhysicalGroupChoice> = mesh
             .physical_groups
             .iter()
@@ -384,13 +384,19 @@ impl AppState {
                     group.dimension < mesh.dim
                 }
             })
-            .map(|(index, group)| PhysicalGroupChoice {
-                index,
-                dimension: group.dimension,
-                tag: group.tag,
-                name: group.name.clone(),
-                key: physical_group_key(group, &mesh.physical_groups),
-                label: physical_group_label(group),
+            .map(|(index, group)| {
+                let label =
+                    geometry_descriptor::descriptor_or_compute(mesh, cached_descriptors, index)
+                        .map(|info| info.display_label)
+                        .unwrap_or_default();
+                PhysicalGroupChoice {
+                    index,
+                    dimension: group.dimension,
+                    tag: group.tag,
+                    name: group.name.clone(),
+                    key: physical_group_key(group, &mesh.physical_groups),
+                    label,
+                }
             })
             .collect();
         choices.sort_by_key(|choice| {
@@ -561,6 +567,9 @@ impl AppState {
     pub fn set_dirichlet_use_node(&mut self, index: usize, use_node: bool) {
         if self.is_solving() {
             return;
+        }
+        if use_node && self.is_picking_target() {
+            self.cancel_target_pick();
         }
         let default_group = self
             .dirichlet_group_choices()
@@ -1097,9 +1106,9 @@ impl AppState {
         };
         let target = match (&spec.group, spec.node) {
             (Some(group), None) => group.clone(),
-            (None, Some(node)) => format!("node {node}"),
-            (Some(group), Some(node)) => format!("{group} + node {node}"),
-            (None, None) => "(no target)".into(),
+            (None, Some(node)) => format!("节点 {node}"),
+            (Some(group), Some(node)) => format!("{group} + 节点 {node}"),
+            (None, None) => strings::ERR_NO_TARGET.into(),
         };
         format!(
             "{target} · {} · {}",
@@ -1117,7 +1126,7 @@ impl AppState {
             return "Surface Traction".into();
         };
         let group = if spec.group.is_empty() {
-            "(no group)"
+            strings::ERR_NO_GROUP
         } else {
             spec.group.as_str()
         };
@@ -1136,7 +1145,7 @@ impl AppState {
             return "Nodal Force".into();
         };
         format!(
-            "node {} · [{}, {}, {}]",
+            "节点 {} · [{}, {}, {}]",
             spec.node, spec.force[0], spec.force[1], spec.force[2]
         )
     }
@@ -1421,6 +1430,7 @@ mod tests {
             config,
             mesh: Some(mesh),
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: false,
             analysis_result: None,
             result_stale: false,
@@ -1464,6 +1474,7 @@ mod tests {
             config,
             mesh: Some(mesh),
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: false,
             analysis_result: Some(dummy_result()),
             result_stale: false,
@@ -1512,6 +1523,7 @@ mod tests {
             config,
             mesh: Some(mesh),
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: false,
             analysis_result: Some(dummy_result()),
             result_stale: false,

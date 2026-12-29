@@ -19,6 +19,14 @@ out-dir = "../../dist"
 target-triple = "aarch64-apple-darwin"
 formats = ["app", "dmg"]
 icons = ["../../assets/icons/icon.icns"]
+resources = [
+  { src = "../../examples/cantilever_q4", target = "examples/cantilever_q4" },
+  { src = "../../examples/stp_plate_2d", target = "examples/stp_plate_2d" },
+  { src = "../../examples/stp_box_3d", target = "examples/stp_box_3d" },
+  { src = "../../assets/fonts/NotoSansSC-VF.ttf", target = "assets/fonts/NotoSansSC-VF.ttf" },
+  { src = "../../assets/fonts/OFL.txt", target = "assets/fonts/OFL.txt" },
+  { src = "../../NOTICE", target = "NOTICE" },
+]
 before-packaging-command = "MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p rust-fem-gui --target aarch64-apple-darwin"
 
 [package.metadata.packager.macos]
@@ -32,6 +40,7 @@ egui = "0.38.1"
 parry3d-f64 = { version = "0.31.1", default-features = false, features = ["dim3", "f64", "alloc", "std"] }
 rfd = { version = "0.18.0", default-features = false }
 rust-fem = { path = "../.." }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [dev-dependencies]

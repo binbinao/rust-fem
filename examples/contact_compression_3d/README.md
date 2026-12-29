@@ -155,7 +155,7 @@ The run reproduces the uniform penalty contact patch solution:
 Contact analyses are CLI-only. Opening `examples/contact_compression_3d/case.json` in the desktop GUI (`rust-fem Pre-Post`) is safely rejected before changing the current project or writing files, with a diagnostic such as:
 
 ```text
-failed to open Analysis Case 'examples/contact_compression_3d/case.json': contact configuration is not supported by the desktop GUI — contact analyses only support the rust-fem CLI; use the rust-fem CLI to run this Analysis Case
+打开 Analysis Case 'examples/contact_compression_3d/case.json' 失败：桌面 GUI 不支持接触（contact）配置 — 接触分析仅支持 rust-fem CLI；请使用 rust-fem CLI 运行此 Analysis Case
 ```
 
 Use the CLI command above to run this case.

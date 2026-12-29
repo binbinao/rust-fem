@@ -217,7 +217,7 @@ fn opening_contact_cases_shows_cli_diagnostic_and_preserves_current_project() {
 
         let message = last_error_containing(&state, "contact");
         assert!(
-            message.contains("desktop GUI"),
+            message.contains("桌面 GUI"),
             "{label}: diagnostic should identify GUI rejection, got: {message}"
         );
         assert!(
@@ -228,19 +228,21 @@ fn opening_contact_cases_shows_cli_diagnostic_and_preserves_current_project() {
 
     let mut harness = ui_harness(state);
     harness.run();
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("use the rust-fem CLI")
+            .query_all_by_label_contains("使用 rust-fem CLI")
             .next()
             .is_some(),
-        "rejection diagnostic should be visible in the Diagnostics / Log panel"
+        "rejection diagnostic should be visible in the Diagnostics Drawer"
     );
     assert!(
         harness
             .query_all_by_label_contains("contact")
             .next()
             .is_some(),
-        "contact rejection should be visible in the Diagnostics / Log panel"
+        "contact rejection should be visible in the Diagnostics Drawer"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

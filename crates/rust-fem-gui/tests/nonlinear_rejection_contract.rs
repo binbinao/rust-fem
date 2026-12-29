@@ -254,7 +254,7 @@ fn opening_nonlinear_cases_shows_cli_diagnostic_and_preserves_current_project() 
 
         let message = last_error_containing(&state, model);
         assert!(
-            message.contains("nonlinear"),
+            message.contains("非线性"),
             "{label}: diagnostic should identify nonlinear rejection, got: {message}"
         );
         assert!(
@@ -265,12 +265,14 @@ fn opening_nonlinear_cases_shows_cli_diagnostic_and_preserves_current_project() 
 
     let mut harness = ui_harness(state);
     harness.run();
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("use the rust-fem CLI")
+            .query_all_by_label_contains("使用 rust-fem CLI")
             .next()
             .is_some(),
-        "rejection diagnostic should be visible in the Diagnostics / Log panel"
+        "rejection diagnostic should be visible in the Diagnostics Drawer"
     );
     assert!(
         harness

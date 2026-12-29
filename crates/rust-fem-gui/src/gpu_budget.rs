@@ -21,14 +21,14 @@ pub(crate) fn large_mesh_warnings(
     let mut warnings = Vec::new();
     if domain_cell_count > LARGE_DOMAIN_ELEMENT_LIMIT {
         warnings.push(format!(
-            "Large mesh: {domain_cell_count} domain elements exceeds the {LARGE_DOMAIN_ELEMENT_LIMIT} soft limit; rendering continues"
+            "大型 Mesh：{domain_cell_count} 个域单元超过 {LARGE_DOMAIN_ELEMENT_LIMIT} 软限制；继续渲染"
         ));
     }
     let gpu_bytes = estimate_gpu_bytes(node_count, triangle_count);
     if gpu_bytes > LARGE_GPU_DATA_LIMIT_BYTES {
         let mib = gpu_bytes as f64 / (1024.0 * 1024.0);
         warnings.push(format!(
-            "Large mesh: estimated GPU data {mib:.1} MiB exceeds the {} MiB soft limit; rendering continues",
+            "大型 Mesh：预计 GPU 数据 {mib:.1} MiB 超过 {} MiB 软限制；继续渲染",
             LARGE_GPU_DATA_LIMIT_BYTES / (1024 * 1024)
         ));
     }
@@ -44,13 +44,13 @@ mod tests {
         assert!(large_mesh_warnings(LARGE_DOMAIN_ELEMENT_LIMIT, 100, 100).is_empty());
         let domain = large_mesh_warnings(LARGE_DOMAIN_ELEMENT_LIMIT + 1, 100, 100);
         assert_eq!(domain.len(), 1);
-        assert!(domain[0].contains("Large mesh:"));
-        assert!(domain[0].contains("rendering continues"));
+        assert!(domain[0].contains("大型 Mesh："));
+        assert!(domain[0].contains("继续渲染"));
 
         let node_count = (LARGE_GPU_DATA_LIMIT_BYTES as usize / 28) + 1;
         let gpu = large_mesh_warnings(1, node_count, 0);
         assert_eq!(gpu.len(), 1);
-        assert!(gpu[0].contains("estimated GPU data"));
+        assert!(gpu[0].contains("预计 GPU 数据"));
     }
 
     #[test]

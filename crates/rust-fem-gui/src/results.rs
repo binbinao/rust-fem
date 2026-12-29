@@ -7,6 +7,8 @@ use std::sync::Arc;
 use rust_fem::analysis::AnalysisResult;
 use rust_fem::mesh::Mesh;
 
+use crate::ui::strings;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResultField {
     DisplacementMagnitude,
@@ -27,11 +29,11 @@ impl ResultField {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::DisplacementMagnitude => "Displacement Magnitude",
-            Self::Ux => "Ux",
-            Self::Uy => "Uy",
-            Self::Uz => "Uz",
-            Self::NodalVonMises => "Nodal von Mises",
+            Self::DisplacementMagnitude => strings::RESULT_FIELD_DISPLACEMENT_MAGNITUDE,
+            Self::Ux => strings::RESULT_FIELD_UX,
+            Self::Uy => strings::RESULT_FIELD_UY,
+            Self::Uz => strings::RESULT_FIELD_UZ,
+            Self::NodalVonMises => strings::RESULT_FIELD_NODAL_VON_MISES,
         }
     }
 
@@ -72,9 +74,9 @@ impl ScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::True => "True (1.0)",
-            Self::Auto => "Auto",
-            Self::Custom => "Custom",
+            Self::True => strings::SCALE_MODE_TRUE,
+            Self::Auto => strings::SCALE_MODE_AUTO,
+            Self::Custom => strings::SCALE_MODE_CUSTOM,
         }
     }
 }
@@ -91,8 +93,8 @@ impl RangeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::Manual => "Manual",
+            Self::Auto => strings::RANGE_MODE_AUTO,
+            Self::Manual => strings::RANGE_MODE_MANUAL,
         }
     }
 }
@@ -131,67 +133,64 @@ impl ResultDisplayState {
 /// Validate lengths, report counts, and finiteness before accepting/rendering.
 pub fn validate_result(mesh: &Mesh, result: &AnalysisResult) -> Result<(), String> {
     if mesh.dim != 2 && mesh.dim != 3 {
-        return Err(format!(
-            "Mesh dimension {} is not supported by Results",
-            mesh.dim
-        ));
+        return Err(format!("Mesh 维度 {} 不受 Results 支持", mesh.dim));
     }
     let n_nodes = mesh.nodes.len();
     let n_elements = crate::mesh_metrics::domain_cell_count(mesh);
     let dof = n_nodes * mesh.dim;
     if result.report.n_nodes != n_nodes {
         return Err(format!(
-            "AnalysisResult report.n_nodes = {} does not match Mesh nodes {}",
+            "AnalysisResult report.n_nodes = {} 与 Mesh 节点数 {} 不一致",
             result.report.n_nodes, n_nodes
         ));
     }
     if result.report.n_elements != n_elements {
         return Err(format!(
-            "AnalysisResult report.n_elements = {} does not match domain elements {}",
+            "AnalysisResult report.n_elements = {} 与域单元数 {} 不一致",
             result.report.n_elements, n_elements
         ));
     }
     if result.report.n_total_dof != dof {
         return Err(format!(
-            "AnalysisResult report.n_total_dof = {} does not match n_nodes * dim = {}",
+            "AnalysisResult report.n_total_dof = {} 与 n_nodes * dim = {} 不一致",
             result.report.n_total_dof, dof
         ));
     }
     if result.report.n_free_dof > result.report.n_total_dof {
         return Err(format!(
-            "AnalysisResult report.n_free_dof = {} exceeds n_total_dof = {}",
+            "AnalysisResult report.n_free_dof = {} 超过 n_total_dof = {}",
             result.report.n_free_dof, result.report.n_total_dof
         ));
     }
     if result.u_full.len() != dof {
         return Err(format!(
-            "AnalysisResult u_full length {} does not match n_nodes * dim = {}",
+            "AnalysisResult u_full 长度 {} 与 n_nodes * dim = {} 不一致",
             result.u_full.len(),
             dof
         ));
     }
     if !result.u_full.iter().all(|value| value.is_finite()) {
-        return Err("AnalysisResult u_full contains non-finite values".into());
+        return Err("AnalysisResult u_full 包含非有限值".into());
     }
     if result.reaction_forces.len() != dof {
         return Err(format!(
-            "AnalysisResult reaction_forces length {} does not match n_nodes * dim = {}",
+            "AnalysisResult reaction_forces 长度 {} 与 n_nodes * dim = {} 不一致",
             result.reaction_forces.len(),
             dof
         ));
     }
     if !result.reaction_forces.iter().all(|value| value.is_finite()) {
-        return Err("AnalysisResult reaction_forces contains non-finite values".into());
+        return Err("AnalysisResult reaction_forces 包含非有限值".into());
     }
     if result.nodal_von_mises.len() != n_nodes {
         return Err(format!(
-            "AnalysisResult nodal_von_mises length {} does not match Mesh nodes {}",
+            "AnalysisResult nodal_von_mises 长度 {} 与 Mesh 节点数 {} 不一致",
             result.nodal_von_mises.len(),
             n_nodes
         ));
     }
     if !result.nodal_von_mises.iter().all(|value| value.is_finite()) {
-        return Err("AnalysisResult nodal_von_mises contains non-finite values".into());
+        return Err("AnalysisResult nodal_von_mises 包含非有限值".into());
     }
     if !result.report.relative_residual.is_finite()
         || !result.report.equilibrium_rel_error.is_finite()
@@ -202,7 +201,7 @@ pub fn validate_result(mesh: &Mesh, result: &AnalysisResult) -> Result<(), Strin
             .iter()
             .any(|value| !value.is_finite())
     {
-        return Err("AnalysisResult report contains non-finite values".into());
+        return Err("AnalysisResult report 包含非有限值".into());
     }
     Ok(())
 }
@@ -437,16 +436,16 @@ pub fn auto_deformation_scale(bbox_diagonal: f64, max_displacement_norm: f64) ->
 pub fn parse_custom_scale(text: &str) -> Result<f64, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Err("Custom scale is required".into());
+        return Err(strings::ERR_CUSTOM_SCALE_REQUIRED.into());
     }
     let value = trimmed
         .parse::<f64>()
-        .map_err(|_| "Custom scale must be a number".to_string())?;
+        .map_err(|_| strings::ERR_CUSTOM_SCALE_NUMBER.to_string())?;
     if !value.is_finite() {
-        return Err("Custom scale must be finite".into());
+        return Err(strings::ERR_CUSTOM_SCALE_FINITE.into());
     }
     if value <= 0.0 {
-        return Err("Custom scale must be greater than 0".into());
+        return Err(strings::ERR_CUSTOM_SCALE_POSITIVE.into());
     }
     Ok(value)
 }
@@ -455,16 +454,16 @@ pub fn parse_manual_range(min_text: &str, max_text: &str) -> Result<[f64; 2], St
     let min = min_text
         .trim()
         .parse::<f64>()
-        .map_err(|_| "Manual min must be a number".to_string())?;
+        .map_err(|_| strings::ERR_MANUAL_MIN_NUMBER.to_string())?;
     let max = max_text
         .trim()
         .parse::<f64>()
-        .map_err(|_| "Manual max must be a number".to_string())?;
+        .map_err(|_| strings::ERR_MANUAL_MAX_NUMBER.to_string())?;
     if !min.is_finite() || !max.is_finite() {
-        return Err("Manual range values must be finite".into());
+        return Err(strings::ERR_MANUAL_RANGE_FINITE.into());
     }
     if min >= max {
-        return Err("Manual min must be less than max".into());
+        return Err(strings::ERR_MANUAL_MIN_LESS_MAX.into());
     }
     Ok([min, max])
 }

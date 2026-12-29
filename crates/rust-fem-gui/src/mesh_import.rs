@@ -36,21 +36,17 @@ pub(crate) struct ImportedMesh {
 }
 
 fn temp_dir(tag: &str) -> Result<TempDir, GmshError> {
-    TempDir::new(tag)
-        .map_err(|error| GmshError::Io(format!("failed to create temporary directory: {error}")))
+    TempDir::new(tag).map_err(|error| GmshError::Io(format!("创建临时目录失败: {error}")))
 }
 
 /// Inspect the `$MeshFormat` header without reading the entire mesh file.
 pub(crate) fn detect_msh_format(path: &Path) -> Result<MshFileFormat, GmshError> {
-    let file = File::open(path).map_err(|error| {
-        GmshError::Io(format!("failed to open Mesh '{}': {error}", path.display()))
-    })?;
+    let file = File::open(path)
+        .map_err(|error| GmshError::Io(format!("打开 Mesh '{}' 失败: {error}", path.display())))?;
     let mut prefix = Vec::new();
     file.take(HEADER_PROBE_BYTES)
         .read_to_end(&mut prefix)
-        .map_err(|error| {
-            GmshError::Io(format!("failed to read Mesh '{}': {error}", path.display()))
-        })?;
+        .map_err(|error| GmshError::Io(format!("读取 Mesh '{}' 失败: {error}", path.display())))?;
     let text = String::from_utf8_lossy(&prefix);
     let mut lines = text.lines();
     let mut format_line = None;
@@ -64,29 +60,29 @@ pub(crate) fn detect_msh_format(path: &Path) -> Result<MshFileFormat, GmshError>
             break;
         }
         return Err(GmshError::MeshParse(FemError::GmshParse(format!(
-            "missing $MeshFormat section (found '{trimmed}')"
+            "缺少 $MeshFormat 段（发现 '{trimmed}'）"
         ))));
     }
     let Some(format_line) = format_line else {
         return Err(GmshError::MeshParse(FemError::GmshParse(
-            "missing $MeshFormat section".into(),
+            "缺少 $MeshFormat 段".into(),
         )));
     };
     let parts: Vec<&str> = format_line.split_whitespace().collect();
     if parts.len() < 2 {
         return Err(GmshError::MeshParse(FemError::GmshParse(format!(
-            "malformed $MeshFormat line: '{format_line}'"
+            "格式错误的 $MeshFormat 行: '{format_line}'"
         ))));
     }
     let version_token = parts[0];
     let version: f64 = version_token.parse().map_err(|_| {
         GmshError::MeshParse(FemError::GmshParse(format!(
-            "invalid Gmsh version '{version_token}'"
+            "无效的 Gmsh 版本 '{version_token}'"
         )))
     })?;
     let file_type: u32 = parts[1].parse().map_err(|_| {
         GmshError::MeshParse(FemError::GmshParse(format!(
-            "invalid $MeshFormat file type '{}'",
+            "无效的 $MeshFormat 文件类型 '{}'",
             parts[1]
         )))
     })?;
@@ -104,29 +100,27 @@ pub(crate) fn detect_msh_format(path: &Path) -> Result<MshFileFormat, GmshError>
 /// run during import.
 pub(crate) fn structural_check(mesh: &Mesh) -> Result<(), FemError> {
     if mesh.nodes.is_empty() {
-        return Err(FemError::Mesh("mesh contains no nodes".into()));
+        return Err(FemError::Mesh("Mesh 不包含节点".into()));
     }
     for (index, node) in mesh.nodes.iter().enumerate() {
         if !node.iter().all(|value| value.is_finite()) {
-            return Err(FemError::Mesh(format!(
-                "node {index} has non-finite coordinates"
-            )));
+            return Err(FemError::Mesh(format!("节点 {index} 含非有限坐标")));
         }
     }
     for cell in &mesh.cells {
         if cell.nodes.len() != cell.cell_type.node_count() {
             return Err(FemError::Mesh(format!(
-                "cell {} has {} nodes, expected {} for {:?}",
+                "单元 {} 有 {} 个节点，{:?} 期望 {} 个",
                 cell.id,
                 cell.nodes.len(),
-                cell.cell_type.node_count(),
-                cell.cell_type
+                cell.cell_type,
+                cell.cell_type.node_count()
             )));
         }
         for &node in &cell.nodes {
             if node >= mesh.nodes.len() {
                 return Err(FemError::Mesh(format!(
-                    "cell {} references out-of-range node {node}",
+                    "单元 {} 引用了越界节点 {node}",
                     cell.id
                 )));
             }
@@ -134,10 +128,7 @@ pub(crate) fn structural_check(mesh: &Mesh) -> Result<(), FemError> {
     }
     let domain_cells = mesh.domain_cells().len();
     if domain_cells == 0 {
-        return Err(FemError::Mesh(format!(
-            "mesh has no {}-dimensional domain cells",
-            mesh.dim
-        )));
+        return Err(FemError::Mesh(format!("Mesh 不包含 {}-维域单元", mesh.dim)));
     }
     Ok(())
 }
@@ -167,13 +158,15 @@ fn prepare_mesh(
     }
     if !input.is_file() {
         return Err(GmshError::Io(format!(
-            "Mesh file '{}' does not exist or is not a regular file",
+            "Mesh 文件 '{}' 不存在或不是普通文件",
             input.display()
         )));
     }
     match detect_msh_format(input)? {
         MshFileFormat::Gmsh22Ascii => {
-            on_progress(ImportProgress::Stage("Reading Gmsh 2.2 ASCII Mesh…".into()));
+            on_progress(ImportProgress::Stage(
+                "正在读取 Gmsh 2.2 ASCII Mesh…".into(),
+            ));
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
             }
@@ -190,8 +183,8 @@ fn prepare_mesh(
         }
         MshFileFormat::RequiresConversion { version, binary } => {
             on_progress(ImportProgress::Stage(format!(
-                "Converting MSH {version}{} to Gmsh 2.2 ASCII…",
-                if binary { " binary" } else { "" }
+                "正在将 MSH {version}{} 转换为 Gmsh 2.2 ASCII…",
+                if binary { " 二进制" } else { "" }
             )));
             let temp_dir = temp_dir("mesh-import")?;
             let converted_path = temp_dir.path().join("converted.msh");
@@ -205,7 +198,7 @@ fn prepare_mesh(
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
             }
-            on_progress(ImportProgress::Stage("Parsing converted Mesh…".into()));
+            on_progress(ImportProgress::Stage("正在解析转换后的 Mesh…".into()));
             let mesh = parse_2_2_checked(&converted_path)?;
             if is_cancelled() {
                 return Err(GmshError::Cancelled);
@@ -248,7 +241,7 @@ pub(crate) fn import_mesh(
 ) -> Result<ImportedMesh, GmshError> {
     let Some(file_name) = input.file_name() else {
         return Err(GmshError::Io(format!(
-            "Mesh import path '{}' has no file name",
+            "Mesh 导入路径 '{}' 没有文件名",
             input.display()
         )));
     };
@@ -258,7 +251,7 @@ pub(crate) fn import_mesh(
     if is_cancelled() {
         return Err(GmshError::Cancelled);
     }
-    on_progress(ImportProgress::Stage("Saving Mesh to project…".into()));
+    on_progress(ImportProgress::Stage("正在保存 Mesh 到项目…".into()));
     stage_copy(
         &prepared.stage_source,
         project_dir,
@@ -288,19 +281,19 @@ fn stage_copy(
     }
     if target.exists() && !allow_overwrite {
         return Err(GmshError::Io(format!(
-            "Mesh file '{}' already exists; overwrite was not confirmed",
+            "Mesh 文件 '{}' 已存在且未确认覆盖",
             target.display()
         )));
     }
     fs::create_dir_all(project_dir).map_err(|error| {
         GmshError::Io(format!(
-            "failed to create project directory '{}': {error}",
+            "创建项目目录 '{}' 失败: {error}",
             project_dir.display()
         ))
     })?;
     let Some(file_name) = target.file_name() else {
         return Err(GmshError::Io(format!(
-            "Mesh target '{}' has no file name",
+            "Mesh 目标 '{}' 没有文件名",
             target.display()
         )));
     };
@@ -311,7 +304,7 @@ fn stage_copy(
     if let Err(error) = fs::copy(source, &staging) {
         let _ = fs::remove_file(&staging);
         return Err(GmshError::Io(format!(
-            "failed to stage Mesh '{}': {error}",
+            "暂存 Mesh '{}' 失败: {error}",
             target.display()
         )));
     }
@@ -322,7 +315,7 @@ fn stage_copy(
     if let Err(error) = fs::rename(&staging, target) {
         let _ = fs::remove_file(&staging);
         return Err(GmshError::Io(format!(
-            "failed to replace Mesh '{}': {error}",
+            "替换 Mesh '{}' 失败: {error}",
             target.display()
         )));
     }
@@ -460,8 +453,8 @@ $EndElements
             std::fs::read_to_string(project_dir.join("part.msh")).unwrap(),
             SIMPLE_2D_MSH
         );
-        assert!(stages.iter().any(|stage| stage.contains("Reading")));
-        assert!(stages.iter().any(|stage| stage.contains("Saving")));
+        assert!(stages.iter().any(|stage| stage.contains("读取")));
+        assert!(stages.iter().any(|stage| stage.contains("保存")));
         // No staging leftovers.
         assert_eq!(
             std::fs::read_dir(&project_dir).unwrap().count(),
@@ -590,10 +583,7 @@ $EndElements
         let error = structural_check(&mesh).unwrap_err();
         match error {
             FemError::Mesh(message) => {
-                assert!(
-                    message.contains("domain cells"),
-                    "unexpected message: {message}"
-                );
+                assert!(message.contains("域单元"), "unexpected message: {message}");
             }
             other => panic!("expected structural Mesh error, got {other:?}"),
         }

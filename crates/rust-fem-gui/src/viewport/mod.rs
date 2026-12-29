@@ -6,6 +6,7 @@
 //! picking events are returned to `AppState`, which owns selection state.
 
 mod camera;
+mod navigation;
 mod render;
 mod scene;
 
@@ -15,6 +16,7 @@ use rust_fem::mesh::Mesh;
 
 use camera::Camera;
 
+pub use navigation::{Axis, AxisIndicator, ScaleReference, ViewChrome, ViewPreset};
 pub(crate) use render::GpuBufferError;
 pub(crate) use scene::Scene;
 
@@ -161,6 +163,32 @@ impl Viewport {
         std::mem::take(&mut self.fit_requested)
     }
 
+    /// Apply a view-preset orientation without changing the Mesh, scene or
+    /// zoom/target. Presets that do not belong to the current mesh dimension
+    /// are ignored.
+    pub fn apply_preset(&mut self, preset: ViewPreset) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        if !preset.supported_by(scene.dim) {
+            return;
+        }
+        let (yaw, pitch) = preset.yaw_pitch();
+        self.camera.set_view_angles(yaw, pitch);
+    }
+
+    /// Preset matching the current camera orientation, if any.
+    pub fn active_preset(&self) -> Option<ViewPreset> {
+        let scene = self.scene.as_ref()?;
+        navigation::active_preset(scene.dim, &self.camera)
+    }
+
+    /// Pure navigation-chrome state for the current camera and mode.
+    pub fn view_chrome(&self, viewport_size: [f64; 2]) -> Option<ViewChrome> {
+        let scene = self.scene.as_ref()?;
+        Some(ViewChrome::new(scene.dim, &self.camera, viewport_size))
+    }
+
     pub fn fit_view(&mut self, viewport_size: [f64; 2]) {
         let Some(scene) = &self.scene else {
             return;
@@ -208,6 +236,28 @@ impl Viewport {
                 scene::EDGE_PICK_TOLERANCE_PX,
             )
             .map(ViewportEvent::SelectPhysicalGroup)
+    }
+
+    /// Pick only a boundary Physical Group with the requested dimension.
+    ///
+    /// Nodes and incompatible groups are ignored; used by Viewport Target Pick.
+    pub fn pick_group_filtered(
+        &self,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+        dimension: usize,
+    ) -> Option<usize> {
+        if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        scene.pick_group_in_dimension(
+            &self.camera,
+            screen,
+            viewport_size,
+            scene::EDGE_PICK_TOLERANCE_PX,
+            dimension,
+        )
     }
 
     /// Project a 0-based mesh node index to viewport point coordinates.
@@ -478,6 +528,74 @@ mod tests {
             "replacement 3D mesh should use the default perspective orbit view"
         );
         assert!(viewport.project_node(7, [800.0, 600.0]).is_some());
+    }
+
+    #[test]
+    fn presets_are_pure_camera_state_and_report_active_preset() {
+        let mesh = rust_fem::mesh::structured_hex(1, 1, 1, 1.0, 1.0, 1.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        let revision = viewport.revision;
+        viewport.fit_view([800.0, 600.0]);
+        let target = viewport.camera.target;
+        let distance = viewport.camera.distance;
+        assert_eq!(viewport.active_preset(), Some(ViewPreset::Iso));
+
+        for preset in [
+            ViewPreset::Front,
+            ViewPreset::Top,
+            ViewPreset::Right,
+            ViewPreset::Iso,
+        ] {
+            viewport.apply_preset(preset);
+            assert_eq!(viewport.active_preset(), Some(preset));
+            let (yaw, pitch) = preset.yaw_pitch();
+            assert_relative_eq!(viewport.camera.yaw, yaw, epsilon = 1e-12);
+            assert_relative_eq!(viewport.camera.pitch, pitch, epsilon = 1e-12);
+            assert_eq!(viewport.camera.target, target);
+            assert_eq!(viewport.camera.distance, distance);
+            assert_eq!(viewport.revision, revision);
+            assert!(viewport.project_node(0, [800.0, 600.0]).is_some());
+        }
+
+        // 2D-only preset is ignored on a 3D scene.
+        viewport.apply_preset(ViewPreset::Xy);
+        assert_eq!(viewport.active_preset(), Some(ViewPreset::Iso));
+
+        viewport.orbit(13.0, -7.0);
+        assert_eq!(viewport.active_preset(), None);
+        let chrome = viewport.view_chrome([800.0, 600.0]).unwrap();
+        assert_eq!(chrome.dim, 3);
+        assert_eq!(chrome.presets.len(), 4);
+        assert!(chrome.scale.is_none());
+    }
+
+    #[test]
+    fn two_d_viewport_offsets_xy_scale_and_ignores_3d_presets() {
+        let mesh = structured_quad(2, 1, 4.0, 2.0, false);
+        let mut viewport = Viewport::new();
+        viewport.set_mesh(&mesh);
+        viewport.fit_view([800.0, 600.0]);
+        assert_eq!(viewport.active_preset(), Some(ViewPreset::Xy));
+        let chrome = viewport.view_chrome([800.0, 600.0]).unwrap();
+        assert_eq!(chrome.dim, 2);
+        assert_eq!(chrome.visible_axes().len(), 2);
+        assert!(chrome.scale.is_some());
+
+        viewport.apply_preset(ViewPreset::Front);
+        assert_eq!(viewport.active_preset(), Some(ViewPreset::Xy));
+
+        viewport.orbit(100.0, 40.0);
+        assert_eq!(viewport.active_preset(), None);
+        viewport.apply_preset(ViewPreset::Xy);
+        assert_eq!(viewport.active_preset(), Some(ViewPreset::Xy));
+        assert_relative_eq!(viewport.camera.yaw, 0.0, epsilon = 1e-12);
+        assert_relative_eq!(
+            viewport.camera.pitch,
+            std::f64::consts::FRAC_PI_2,
+            epsilon = 1e-12
+        );
+        assert!(viewport.view_chrome([800.0, 600.0]).is_some());
     }
 
     #[test]

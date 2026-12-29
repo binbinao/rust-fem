@@ -56,16 +56,16 @@ impl GpuBufferError {
                 required_bytes,
                 limit_bytes,
             } => format!(
-                "Viewport GPU buffer '{resource}' requires {required_bytes} bytes, exceeding limit {limit_bytes} bytes"
+                "视口 GPU 缓冲 '{resource}' 需要 {required_bytes} 字节，超过限制 {limit_bytes} 字节"
             ),
-            Self::TooFewVertexBuffers { required, limit } => format!(
-                "Viewport GPU pipelines require {required} vertex buffers, but device limit is {limit}"
-            ),
+            Self::TooFewVertexBuffers { required, limit } => {
+                format!("视口 GPU 管线需要 {required} 个顶点缓冲，但设备限制为 {limit}")
+            }
             Self::InvalidData { resource, detail } => {
-                format!("Viewport GPU buffer '{resource}' is invalid: {detail}")
+                format!("视口 GPU 缓冲 '{resource}' 无效: {detail}")
             }
             Self::AllocationFailed { resource, bytes } => {
-                format!("Viewport GPU allocation failed for '{resource}' ({bytes} bytes)")
+                format!("视口 GPU 分配失败：'{resource}'（{bytes} 字节）")
             }
         }
     }
@@ -92,7 +92,7 @@ fn index_chunk_capacity(chunk_limit_bytes: u64) -> Result<usize, GpuBufferError>
     let capacity = capacity - (capacity % 3);
     if capacity < 3 {
         return Err(GpuBufferError::BufferLimit {
-            resource: "triangle indices",
+            resource: "三角索引",
             required_bytes: 3 * std::mem::size_of::<u32>() as u64,
             limit_bytes: chunk_limit_bytes,
         });
@@ -104,7 +104,7 @@ fn node_chunk_capacity(chunk_limit_bytes: u64, with_result: bool) -> Result<usiz
     let position_capacity = chunk_limit_bytes / std::mem::size_of::<[f32; 3]>() as u64;
     if position_capacity < 3 {
         return Err(GpuBufferError::BufferLimit {
-            resource: "positions",
+            resource: "位置",
             required_bytes: 3 * std::mem::size_of::<[f32; 3]>() as u64,
             limit_bytes: chunk_limit_bytes,
         });
@@ -115,14 +115,14 @@ fn node_chunk_capacity(chunk_limit_bytes: u64, with_result: bool) -> Result<usiz
         let displacement_capacity = chunk_limit_bytes / std::mem::size_of::<[f32; 3]>() as u64;
         if scalar_capacity == 0 {
             return Err(GpuBufferError::BufferLimit {
-                resource: "result scalars",
+                resource: "结果标量",
                 required_bytes: std::mem::size_of::<f32>() as u64,
                 limit_bytes: chunk_limit_bytes,
             });
         }
         if displacement_capacity == 0 {
             return Err(GpuBufferError::BufferLimit {
-                resource: "result displacements",
+                resource: "结果位移",
                 required_bytes: std::mem::size_of::<[f32; 3]>() as u64,
                 limit_bytes: chunk_limit_bytes,
             });
@@ -170,8 +170,8 @@ fn plan_gpu_upload_with_chunk_limit(
     }
     if !index_count.is_multiple_of(3) {
         return Err(GpuBufferError::InvalidData {
-            resource: "triangle indices",
-            detail: "index count must be divisible by 3",
+            resource: "三角索引",
+            detail: "索引数量必须能被 3 整除",
         });
     }
     let chunk_limit_bytes = chunk_limit_bytes.min(max_buffer_size);
@@ -900,8 +900,8 @@ impl ViewportGpu {
                     || result.scalar_values.len() != node_count
                 {
                     return Err(GpuBufferError::InvalidData {
-                        resource: "result buffers",
-                        detail: "displacement/scalar lengths must match node count",
+                        resource: "结果缓冲",
+                        detail: "位移/标量长度必须与节点数一致",
                     });
                 }
                 if !result.displacement.is_empty() {
@@ -988,8 +988,8 @@ impl ViewportGpu {
             let node_count = frame.scene.positions.len();
             if result.displacement.len() != node_count || result.scalar_values.len() != node_count {
                 return Err(GpuBufferError::InvalidData {
-                    resource: "result buffers",
-                    detail: "displacement/scalar lengths must match node count",
+                    resource: "结果缓冲",
+                    detail: "位移/标量长度必须与节点数一致",
                 });
             }
             let displacement_key = (frame.revision, result.result_revision);
@@ -1226,8 +1226,8 @@ fn build_chunked_batches(
             || result.scalar_values.len() != frame.scene.positions.len())
     {
         return Err(GpuBufferError::InvalidData {
-            resource: "result buffers",
-            detail: "displacement/scalar lengths must match node count",
+            resource: "结果缓冲",
+            detail: "位移/标量长度必须与节点数一致",
         });
     }
     let node_capacity = node_chunk_capacity(chunk_limit_bytes, with_result)?;
@@ -1525,7 +1525,7 @@ mod tests {
 
         let too_small = plan_gpu_upload(1, 3, true, 8, 8).unwrap_err();
         assert_eq!(too_small.code(), "GPU_BUFFER_LIMIT");
-        assert!(too_small.message().contains("positions"));
+        assert!(too_small.message().contains("位置"));
         let no_slots = plan_gpu_upload(1, 3, true, u64::MAX, 2).unwrap_err();
         assert_eq!(no_slots.code(), "GPU_VERTEX_BUFFER_LIMIT");
         let bad_indices = plan_gpu_upload(1, 4, false, u64::MAX, 8).unwrap_err();
