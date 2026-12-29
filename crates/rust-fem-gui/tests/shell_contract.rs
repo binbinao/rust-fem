@@ -106,10 +106,22 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
         );
     }
     assert!(harness.query_by_label("Diagnostics / Log").is_some());
-    for label in ["New Analysis Case", "Open Analysis Case", "Save"] {
+    assert!(harness.query_by_label("Save").is_some());
+    // Secondary file actions live in the File menu rather than the top chrome.
+    harness.get_by_label("File").click();
+    harness.run();
+    for label in [
+        "New Analysis Case",
+        "Open Analysis Case",
+        "Save",
+        "Save As",
+        "Import Mesh…",
+        "Generate Mesh…",
+        "Quit",
+    ] {
         assert!(
-            harness.query_by_label(label).is_some(),
-            "expected toolbar/menu label '{label}'"
+            harness.query_all_by_label(label).next().is_some(),
+            "expected File menu label '{label}'"
         );
     }
     assert_eq!(harness.state().project().map(|p| p.case_path()), None);

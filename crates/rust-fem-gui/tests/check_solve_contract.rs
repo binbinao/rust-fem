@@ -290,6 +290,8 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
             .is_none()
     );
 
+    harness.get_by_label("Workflow step Solve").click();
+    harness.run();
     let solve = harness.get_by_label("Solve");
     assert!(!solve.accesskit_node().is_disabled());
     solve.click();
@@ -349,6 +351,8 @@ fn solve_blocks_on_validation_errors_without_submitting_a_job() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("Workflow step Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
 
@@ -392,6 +396,8 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
     harness.run();
 
     // Static validation passes; the solver fails on missing constraints.
+    harness.get_by_label("Workflow step Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
     harness.run();
@@ -438,6 +444,8 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("Workflow step Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
     harness.run();
@@ -472,6 +480,8 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     );
 
     // Solve again, then edit a load and verify stale is set again.
+    harness.get_by_label("Workflow step Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
     harness.run();
@@ -512,6 +522,8 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("Workflow step Solve").click();
+    harness.run();
     harness.get_by_label("Solve").click();
     harness.step();
     harness.step();
@@ -528,20 +540,29 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
             .next()
             .is_some()
     );
-    for label in [
-        "Check Model",
-        "Solve",
-        "Save",
-        "Save As",
-        "Import Mesh",
-        "Generate Mesh",
-    ] {
+    for label in ["Check Model", "Solve", "Save"] {
         let node = harness.get_by_label(label);
         assert!(
             node.accesskit_node().is_disabled(),
             "{label} should be disabled while Solving"
         );
     }
+    // Step navigation stays free while Solving and mesh actions remain disabled.
+    harness.get_by_label("Workflow step Mesh").click();
+    harness.step();
+    assert_eq!(
+        harness.state().workflow_step(),
+        rust_fem_gui::workflow::WorkflowStep::Mesh
+    );
+    for label in ["Import Mesh", "Generate Mesh"] {
+        let node = harness.get_by_label(label);
+        assert!(
+            node.accesskit_node().is_disabled(),
+            "{label} should be disabled while Solving"
+        );
+    }
+    harness.get_by_label("Workflow step Solve").click();
+    harness.step();
     assert!(harness.query_by_label("Cancel Solve").is_none());
     assert!(
         harness

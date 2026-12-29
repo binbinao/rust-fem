@@ -17,6 +17,7 @@ use crate::diagnostics;
 use crate::fonts;
 use crate::results::{RangeMode, ResultField, ScaleMode, contour_color, format_result_value};
 use crate::theme;
+use crate::workflow::{BlockerAction, StepBlockerKind, StepStatus, WorkflowStep};
 
 enum MaterialTextField {
     YoungsModulus,
@@ -52,7 +53,8 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     handle_shortcuts(app, ui);
 
     top_menu(app, ui);
-    top_toolbar(app, ui);
+    app_bar(app, ui);
+    step_action_bar(app, ui);
     bottom_diagnostics(app, ui);
     left_tree(app, ui);
     right_inspector(app, ui);
@@ -190,155 +192,352 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
         });
 }
 
-fn top_toolbar(app: &mut AppState, ui: &mut egui::Ui) {
-    egui::Panel::top("toolbar").resizable(false).show(ui, |ui| {
+fn app_bar(app: &mut AppState, ui: &mut egui::Ui) {
+    let tokens = theme::tokens(ui.ctx());
+    egui::Panel::top("app_bar").resizable(false).show(ui, |ui| {
+        ui.add_space(tokens.spacing.xs);
+        let available = ui.available_width();
         ui.horizontal(|ui| {
-            let editing_hint = "Wait for Solve to finish";
-            if ui
-                .add_enabled(!app.is_solving(), Button::new("New Analysis Case"))
-                .on_disabled_hover_text(editing_hint)
-                .clicked()
-                && let Some(path) = pick_new_case_path()
-            {
-                app.request_new_case(path);
-            }
-            if ui
-                .add_enabled(!app.is_solving(), Button::new("Open Analysis Case"))
-                .on_disabled_hover_text(editing_hint)
-                .clicked()
-                && let Some(path) = pick_open_case_path()
-            {
-                app.request_open_case(path);
-            }
-            let save_hint = if app.is_solving() {
-                "Wait for Solve to finish"
-            } else {
-                "Save requires a loaded Mesh and a valid Material"
-            };
-            if ui
-                .add_enabled(app.can_save(), Button::new("Save"))
-                .on_disabled_hover_text(save_hint)
-                .clicked()
-            {
-                let _ = app.save();
-            }
-            if ui
-                .add_enabled(!app.is_solving(), Button::new("Save As"))
-                .on_disabled_hover_text(editing_hint)
-                .clicked()
-                && let Some(path) = pick_save_as_path(app)
-            {
-                let _ = app.save_as(path);
-            }
-            let import_hint = import_mesh_disabled_hint(app);
-            if ui
-                .add_enabled(app_can_start_mesh_job(app), Button::new("Import Mesh"))
-                .on_disabled_hover_text(import_hint)
-                .clicked()
-                && let Some(path) = pick_import_mesh_path()
-            {
-                app.request_import_mesh(path);
-            }
-            let generate_hint = generate_mesh_disabled_hint(app);
-            if ui
-                .add_enabled(app_can_start_mesh_job(app), Button::new("Generate Mesh"))
-                .on_disabled_hover_text(generate_hint)
-                .clicked()
-            {
-                app.open_generate_dialog();
-            }
-            ui.separator();
-            let check_hint = app
-                .workflow_blocker()
-                .unwrap_or("Run full static model validation");
-            if ui
-                .add_enabled(app.can_check_model(), Button::new("Check Model"))
-                .on_disabled_hover_text(check_hint)
-                .clicked()
-            {
-                app.check_model();
-            }
-            let solve_hint = app
-                .workflow_blocker()
-                .unwrap_or("Validate, then solve in the background");
-            if ui
-                .add_enabled(app.can_solve(), Button::new("Solve"))
-                .on_disabled_hover_text(solve_hint)
-                .clicked()
-            {
-                app.solve();
-            }
-            ui.separator();
-            if app.is_solving() {
-                ui.spinner();
-                ui.label("Solving…");
-                if let Some(stage) = app.solve_stage() {
-                    ui.label(stage);
-                }
-            }
-            if app.is_loading_mesh() {
-                ui.spinner();
-                ui.label(if app.is_cancelling_mesh_load() {
-                    "Cancelling Mesh load…"
-                } else {
-                    "Loading Mesh…"
-                });
-                if let Some(stage) = app.open_mesh_stage() {
-                    ui.label(stage);
-                }
-                let cancel_enabled = !app.is_cancelling_mesh_load();
-                if ui
-                    .add_enabled(cancel_enabled, Button::new("Cancel Load"))
-                    .clicked()
-                {
-                    app.cancel_mesh_load();
-                }
-            }
-            if let Some(task) = app.mesh_task_state() {
-                ui.spinner();
-                let (running, cancelling, cancel_label) = match task.kind() {
-                    crate::app::MeshJobKind::Import => (
-                        "Importing Mesh…",
-                        "Cancelling Mesh import…",
-                        "Cancel Import",
-                    ),
-                    crate::app::MeshJobKind::Generate => (
-                        "Generating Mesh…",
-                        "Cancelling Mesh generation…",
-                        "Cancel Generate",
-                    ),
-                };
-                ui.label(if task.is_cancelling() {
-                    cancelling
-                } else {
-                    running
-                });
-                ui.label(task.stage());
-                let cancel_enabled = !task.is_cancelling();
-                if ui
-                    .add_enabled(cancel_enabled, Button::new(cancel_label))
-                    .clicked()
-                {
-                    app.cancel_mesh_job();
-                }
-            }
-            if let Some(project) = app.project() {
-                let name = project
-                    .case_path()
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "case.json".to_string());
-                let state = if project.is_dirty() {
-                    "Unsaved"
-                } else {
-                    "Saved"
-                };
-                ui.label(format!("Analysis Case: {name} · {state}"));
-            } else {
-                ui.label("No Analysis Case open");
-            }
+            ui.allocate_ui_with_layout(
+                egui::vec2(available * 0.27, 28.0),
+                Layout::left_to_right(Align::Center),
+                |ui| app_bar_identity(app, ui),
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(available * 0.45, 28.0),
+                Layout::left_to_right(Align::Center),
+                |ui| workflow_stepper(app, ui),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                theme_toggle(app, ui);
+                app_bar_save(app, ui);
+                app_bar_progress(app, ui);
+            });
         });
+        ui.add_space(tokens.spacing.xs);
     });
+}
+
+fn app_bar_identity(app: &AppState, ui: &mut egui::Ui) {
+    if let Some(project) = app.project() {
+        let name = project
+            .case_path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "case.json".to_string());
+        ui.label(RichText::new(format!("Analysis Case: {name}")).strong());
+        let (text, tone) = if project.is_dirty() {
+            ("Unsaved", components::Tone::Warning)
+        } else {
+            ("Saved", components::Tone::Success)
+        };
+        components::badge(ui, text, tone);
+    } else {
+        ui.label(RichText::new("No Analysis Case").weak());
+    }
+}
+
+fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
+    let tokens = theme::tokens(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
+        for (index, step) in WorkflowStep::ALL.into_iter().enumerate() {
+            if index > 0 {
+                ui.label(RichText::new("→").color(tokens.colors.muted));
+            }
+            let current = app.workflow_step() == step;
+            let status = app.stepper_status(step);
+            let blocker = app.step_blocker(step);
+            let label = step.label();
+            let accessible = format!("Workflow step {label}");
+            let text_color = if current {
+                tokens.colors.on_accent
+            } else {
+                tokens.colors.text
+            };
+            let fill = if current {
+                tokens.colors.accent
+            } else {
+                tokens.colors.surface
+            };
+            let stroke_color = if current {
+                tokens.colors.accent
+            } else {
+                tokens.colors.border
+            };
+            let response = ui
+                .add(
+                    Button::new(RichText::new(label).color(text_color))
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(tokens.border_width, stroke_color))
+                        .corner_radius(egui::CornerRadius::same(
+                            tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+                        ))
+                        .selected(current),
+                )
+                .on_hover_text(match &blocker {
+                    Some(blocker) => {
+                        format!("{label}: {} — {}", status.label(), blocker.message)
+                    }
+                    None => format!("{label}: {}", status.label()),
+                });
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, current, accessible.as_str())
+            });
+            if response.clicked() {
+                app.select_workflow_step(step);
+            }
+            let status_color = match status {
+                StepStatus::Complete => tokens.colors.success,
+                StepStatus::Running | StepStatus::Active => tokens.colors.accent,
+                StepStatus::Blocked => tokens.colors.error,
+                StepStatus::Stale | StepStatus::Ready => tokens.colors.warning,
+                StepStatus::Pending => tokens.colors.muted,
+            };
+            let status_text = status.label();
+            let status_label = format!("{label}: {status_text}");
+            let status_response = ui.label(RichText::new(status_text).small().color(status_color));
+            status_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, true, status_label.as_str())
+            });
+        }
+    });
+}
+
+fn app_bar_save(app: &mut AppState, ui: &mut egui::Ui) {
+    let hint = if app.is_solving() {
+        "Wait for Solve to finish"
+    } else {
+        "Save requires a loaded Mesh and a valid Material"
+    };
+    let enabled = app.can_save();
+    let response = ui
+        .add_enabled_ui(enabled, |ui| components::primary_button(ui, "Save"))
+        .inner
+        .on_disabled_hover_text(hint);
+    if response.clicked() {
+        let _ = app.save();
+    }
+}
+
+fn theme_toggle(app: &mut AppState, ui: &mut egui::Ui) {
+    let label = format!("Theme: {}", app.theme_preference().label());
+    let response = components::secondary_button(ui, &label)
+        .on_hover_text("Switch theme: Dark → Light → System");
+    if response.clicked() {
+        app.cycle_theme();
+    }
+}
+
+fn app_bar_progress(app: &mut AppState, ui: &mut egui::Ui) {
+    let on_mesh_step = app.workflow_step() == WorkflowStep::Mesh;
+    if app.is_solving() {
+        ui.spinner();
+        let text = match app.solve_stage() {
+            Some(stage) => format!("Solve: {stage}"),
+            None => "Solve: running".to_string(),
+        };
+        ui.label(text);
+    }
+    if app.is_loading_mesh() {
+        ui.spinner();
+        let text = match app.open_mesh_stage() {
+            Some(stage) => format!("Mesh: {stage}"),
+            None => "Mesh: loading".to_string(),
+        };
+        ui.label(text);
+        if !on_mesh_step {
+            let cancel_enabled = !app.is_cancelling_mesh_load();
+            let response = ui
+                .add_enabled(cancel_enabled, Button::new("Cancel Load"))
+                .on_disabled_hover_text("Cancelling Mesh load…");
+            if response.clicked() {
+                app.cancel_mesh_load();
+            }
+        }
+    }
+    let task_info = app.mesh_task_state().map(|task| {
+        let (cancelling, cancel_label) = match task.kind() {
+            crate::app::MeshJobKind::Import => ("Cancelling Mesh import…", "Cancel Import"),
+            crate::app::MeshJobKind::Generate => ("Cancelling Mesh generation…", "Cancel Generate"),
+        };
+        (
+            task.kind(),
+            task.stage().to_string(),
+            task.is_cancelling(),
+            cancelling,
+            cancel_label,
+        )
+    });
+    if let Some((kind, stage, cancelling, cancel_text, cancel_label)) = task_info {
+        ui.spinner();
+        let operation = match kind {
+            crate::app::MeshJobKind::Import => "Import",
+            crate::app::MeshJobKind::Generate => "Generate",
+        };
+        ui.label(format!("Mesh {operation}: {stage}"));
+        if !on_mesh_step {
+            let response = ui
+                .add_enabled(!cancelling, Button::new(cancel_label))
+                .on_disabled_hover_text(cancel_text);
+            if response.clicked() {
+                app.cancel_mesh_job();
+            }
+        }
+        if cancelling {
+            ui.label(cancel_text);
+        }
+    }
+}
+
+fn step_action_bar(app: &mut AppState, ui: &mut egui::Ui) {
+    let tokens = theme::tokens(ui.ctx());
+    let step = app.workflow_step();
+    egui::Panel::top("step_action_bar")
+        .resizable(false)
+        .show(ui, |ui| {
+            ui.add_space(tokens.spacing.xs);
+            ui.horizontal(|ui| {
+                components::section_heading(ui, &format!("{} Step", step.label()));
+                ui.separator();
+                match step {
+                    WorkflowStep::Mesh => mesh_step_actions(app, ui),
+                    WorkflowStep::Setup => setup_step_actions(app, ui),
+                    WorkflowStep::Solve => solve_step_actions(app, ui),
+                    WorkflowStep::Results => {
+                        ui.label(
+                            RichText::new("Review the Analysis Result in the Inspector.").weak(),
+                        );
+                    }
+                }
+            });
+            ui.add_space(tokens.spacing.xs);
+        });
+}
+
+fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
+    let can_start = app_can_start_mesh_job(app);
+    let generate_hint = generate_mesh_disabled_hint(app);
+    let import_hint = import_mesh_disabled_hint(app);
+    let generate = ui
+        .add_enabled_ui(can_start, |ui| {
+            components::primary_button(ui, "Generate Mesh")
+        })
+        .inner
+        .on_disabled_hover_text(generate_hint);
+    if generate.clicked() {
+        app.open_generate_dialog();
+    }
+    let import = ui
+        .add_enabled_ui(can_start, |ui| {
+            components::secondary_button(ui, "Import Mesh")
+        })
+        .inner
+        .on_disabled_hover_text(import_hint);
+    if import.clicked()
+        && let Some(path) = pick_import_mesh_path()
+    {
+        app.request_import_mesh(path);
+    }
+
+    if app.is_loading_mesh() {
+        ui.spinner();
+        ui.label(if app.is_cancelling_mesh_load() {
+            "Cancelling Mesh load…"
+        } else {
+            "Loading Mesh…"
+        });
+        if let Some(stage) = app.open_mesh_stage() {
+            let stage = stage.to_string();
+            ui.label(stage);
+        }
+        let cancel_enabled = !app.is_cancelling_mesh_load();
+        let cancel = ui
+            .add_enabled(cancel_enabled, Button::new("Cancel Load"))
+            .on_disabled_hover_text("Cancelling Mesh load…");
+        if cancel.clicked() {
+            app.cancel_mesh_load();
+        }
+    }
+    let task_info = app.mesh_task_state().map(|task| {
+        let (running, cancelling, cancel_label) = match task.kind() {
+            crate::app::MeshJobKind::Import => (
+                "Importing Mesh…",
+                "Cancelling Mesh import…",
+                "Cancel Import",
+            ),
+            crate::app::MeshJobKind::Generate => (
+                "Generating Mesh…",
+                "Cancelling Mesh generation…",
+                "Cancel Generate",
+            ),
+        };
+        (
+            task.stage().to_string(),
+            task.is_cancelling(),
+            running,
+            cancelling,
+            cancel_label,
+        )
+    });
+    if let Some((stage, cancelling, running, cancelling_text, cancel_label)) = task_info {
+        ui.spinner();
+        ui.label(if cancelling { cancelling_text } else { running });
+        ui.label(stage);
+        let cancel = ui
+            .add_enabled(!cancelling, Button::new(cancel_label))
+            .on_disabled_hover_text(cancelling_text);
+        if cancel.clicked() {
+            app.cancel_mesh_job();
+        }
+    }
+}
+
+fn setup_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
+    let hint = app
+        .workflow_blocker()
+        .unwrap_or("Run full static model validation");
+    let check = ui
+        .add_enabled_ui(app.can_check_model(), |ui| {
+            components::primary_button(ui, "Check Model")
+        })
+        .inner
+        .on_disabled_hover_text(hint);
+    if check.clicked() {
+        app.check_model();
+    }
+}
+
+fn solve_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
+    let blocker = app.workflow_blocker();
+    let solve_hint = blocker.unwrap_or("Validate, then solve in the background");
+    let check_hint = blocker.unwrap_or("Run full static model validation");
+    let solve = ui
+        .add_enabled_ui(app.can_solve(), |ui| {
+            components::primary_button(ui, "Solve")
+        })
+        .inner
+        .on_disabled_hover_text(solve_hint);
+    if solve.clicked() {
+        app.solve();
+    }
+    let check = ui
+        .add_enabled_ui(app.can_check_model(), |ui| {
+            components::secondary_button(ui, "Check Model")
+        })
+        .inner
+        .on_disabled_hover_text(check_hint);
+    if check.clicked() {
+        app.check_model();
+    }
+    if app.is_solving() {
+        ui.spinner();
+        ui.label("Solving…");
+        if let Some(stage) = app.solve_stage() {
+            let stage = stage.to_string();
+            ui.label(stage);
+        }
+    }
 }
 
 fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
@@ -556,6 +755,13 @@ fn validation_marker(app: &AppState, ui: &mut egui::Ui, selection: TreeSelection
     }
 }
 
+fn inspector_heading(ui: &mut egui::Ui, text: &str) {
+    let response = ui.label(RichText::new(text).heading());
+    let accessible = format!("{text} Inspector");
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str()));
+}
+
 fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     egui::Panel::right("inspector")
         .resizable(true)
@@ -583,7 +789,7 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
-    ui.label(RichText::new("Mesh").heading());
+    inspector_heading(ui, "Mesh");
     let Some(project) = app.project() else {
         return;
     };
@@ -672,7 +878,7 @@ fn node_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
 }
 
 fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
-    ui.label(RichText::new("Material").heading());
+    inspector_heading(ui, "Material");
     let mesh_dim = app.mesh_dim();
     match mesh_dim {
         Some(dim) => {
@@ -1034,7 +1240,7 @@ fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
 }
 
 fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
-    ui.label(RichText::new("Results").heading());
+    inspector_heading(ui, "Results");
     let Some(_project) = app.project() else {
         ui.label("No Analysis Case");
         return;
@@ -1436,8 +1642,59 @@ fn selection_summary(app: &AppState) -> String {
     }
 }
 
+fn context_banner(app: &mut AppState, ui: &mut egui::Ui) {
+    let Some(blocker) = app.context_blocker() else {
+        return;
+    };
+    let tone = if blocker.kind.is_running() {
+        components::Tone::Info
+    } else if matches!(
+        blocker.kind,
+        StepBlockerKind::ResultStale | StepBlockerKind::ResultMissing
+    ) {
+        components::Tone::Warning
+    } else {
+        components::Tone::Error
+    };
+    let mut activate = false;
+    let mut open_case = false;
+    components::banner_with(ui, tone, |ui| {
+        let tokens = theme::tokens(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("[{}]", tone.label()))
+                    .small()
+                    .strong()
+                    .color(tokens.colors.text),
+            );
+            ui.label(
+                RichText::new(&blocker.message)
+                    .strong()
+                    .color(tokens.colors.text),
+            );
+            let response = components::secondary_button(ui, blocker.action_label);
+            if response.clicked() {
+                match blocker.action {
+                    BlockerAction::OpenAnalysisCase => open_case = true,
+                    BlockerAction::GoToStep(_) | BlockerAction::FocusSelection(_) => {
+                        activate = true;
+                    }
+                }
+            }
+        });
+    });
+    if open_case {
+        if let Some(path) = pick_open_case_path() {
+            app.request_open_case(path);
+        }
+    } else if activate {
+        app.activate_blocker(&blocker);
+    }
+}
+
 fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
+        context_banner(app, ui);
         let Some(mesh_dim) = app.mesh_dim() else {
             ui.centered_and_justified(|ui| {
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {

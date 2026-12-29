@@ -31,6 +31,7 @@ use crate::results::{
 };
 use crate::theme::ThemePreference;
 use crate::viewport::{GpuBufferError, Highlight, Viewport, ViewportEvent};
+pub use crate::workflow::{BlockerAction, StepBlocker, StepBlockerKind, StepStatus, WorkflowStep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeSelection {
@@ -287,6 +288,7 @@ struct PendingOpen {
     job_id: u64,
     case_path: PathBuf,
     config: CaseConfig,
+    start_step_revision: u64,
 }
 
 enum OpenMeshOutcome {
@@ -361,6 +363,7 @@ struct PendingMeshJob {
     kind: MeshJobKind,
     input: PathBuf,
     target: PathBuf,
+    start_step_revision: u64,
 }
 
 /// Progress shown while a background Solve job is running.
@@ -378,6 +381,7 @@ impl SolveTaskState {
 struct PendingSolveJob {
     job_id: u64,
     case_path: PathBuf,
+    start_step_revision: u64,
 }
 
 pub struct AppState {
@@ -387,6 +391,8 @@ pub struct AppState {
     pub(crate) bc_draft: Option<BcFormDraft>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_expanded: bool,
+    pub(crate) workflow_step: WorkflowStep,
+    step_revision: u64,
     pub(crate) theme_preference: ThemePreference,
     preferences_store: Option<PreferencesStore>,
     pub(crate) dirty_prompt: Option<PendingAction>,
@@ -467,6 +473,8 @@ impl AppState {
             bc_draft: None,
             diagnostics: Vec::new(),
             diagnostics_expanded: true,
+            workflow_step: WorkflowStep::Mesh,
+            step_revision: 0,
             theme_preference: preferences.theme,
             preferences_store,
             dirty_prompt: None,
@@ -945,6 +953,322 @@ impl AppState {
         self.workflow_blocker().is_none()
     }
 
+    /// Current Workflow Step selected in the App Bar stepper.
+    pub fn workflow_step(&self) -> WorkflowStep {
+        self.workflow_step
+    }
+
+    /// Alias for the current Workflow Step.
+    pub fn current_step(&self) -> WorkflowStep {
+        self.workflow_step
+    }
+
+    /// Manually navigate to a Workflow Step; navigation never locks out.
+    pub fn select_workflow_step(&mut self, step: WorkflowStep) {
+        self.workflow_step = step;
+        self.step_revision = self.step_revision.wrapping_add(1);
+        match step {
+            WorkflowStep::Mesh => self.select(TreeSelection::Mesh),
+            WorkflowStep::Setup => self.select(TreeSelection::Material),
+            WorkflowStep::Solve => {
+                if matches!(
+                    self.selection,
+                    TreeSelection::Mesh
+                        | TreeSelection::Results
+                        | TreeSelection::PhysicalGroup(_)
+                        | TreeSelection::Node(_)
+                ) {
+                    self.select(TreeSelection::Material);
+                }
+            }
+            WorkflowStep::Results => self.select(TreeSelection::Results),
+        }
+    }
+
+    /// Alias kept for callers that describe step selection as setting the step.
+    pub fn set_workflow_step(&mut self, step: WorkflowStep) {
+        self.select_workflow_step(step);
+    }
+
+    fn auto_advance_step(&mut self, step: WorkflowStep) {
+        self.workflow_step = step;
+        self.step_revision = self.step_revision.wrapping_add(1);
+        if step == WorkflowStep::Results {
+            self.select(TreeSelection::Results);
+        }
+    }
+
+    fn mesh_task_blocker(&self, step: WorkflowStep) -> Option<StepBlocker> {
+        if !(self.is_loading_mesh() || self.is_mesh_job_running()) {
+            return None;
+        }
+        Some(StepBlocker {
+            step,
+            kind: StepBlockerKind::MeshJobRunning,
+            message: "Wait for the current Mesh operation to finish".to_string(),
+            action_label: "View Mesh Progress",
+            action: BlockerAction::GoToStep(WorkflowStep::Mesh),
+        })
+    }
+
+    fn setup_upstream_blocker(&self, step: WorkflowStep) -> Option<StepBlocker> {
+        if let Some(blocker) = self.mesh_task_blocker(step) {
+            return Some(blocker);
+        }
+        let project = self.project.as_ref()?;
+        if project.mesh.is_none() {
+            return Some(StepBlocker {
+                step,
+                kind: StepBlockerKind::MeshMissing,
+                message: "Load or generate a Mesh first".to_string(),
+                action_label: "Go to Mesh",
+                action: BlockerAction::GoToStep(WorkflowStep::Mesh),
+            });
+        }
+        if !self.material_editor.defined() {
+            return Some(StepBlocker {
+                step,
+                kind: StepBlockerKind::MaterialUndefined,
+                message: "Define Material before Check Model / Solve".to_string(),
+                action_label: "Edit Material",
+                action: BlockerAction::FocusSelection(TreeSelection::Material),
+            });
+        }
+        if !self.material_errors().is_empty() {
+            return Some(StepBlocker {
+                step,
+                kind: StepBlockerKind::MaterialInvalid,
+                message: "Fix Material errors before Check Model / Solve".to_string(),
+                action_label: "Edit Material",
+                action: BlockerAction::FocusSelection(TreeSelection::Material),
+            });
+        }
+        if self.has_bc_parse_errors() {
+            let selection = self
+                .first_bc_input_error_selection()
+                .unwrap_or(TreeSelection::Material);
+            return Some(StepBlocker {
+                step,
+                kind: StepBlockerKind::BcLoadInputError,
+                message: "Fix Boundary Conditions/Loads input errors first".to_string(),
+                action_label: "Fix Inputs",
+                action: BlockerAction::FocusSelection(selection),
+            });
+        }
+        None
+    }
+
+    fn first_bc_input_error_selection(&self) -> Option<TreeSelection> {
+        let project = self.project.as_ref()?;
+        for index in 0..project.config.dirichlet.len() {
+            if !self.dirichlet_errors(index).is_empty() {
+                return Some(TreeSelection::Dirichlet(index));
+            }
+        }
+        for index in 0..project.config.surface_tractions.len() {
+            if !self.surface_traction_errors(index).is_empty() {
+                return Some(TreeSelection::SurfaceTraction(index));
+            }
+        }
+        for index in 0..project.config.nodal_forces.len() {
+            if !self.nodal_force_errors(index).is_empty() {
+                return Some(TreeSelection::NodalForce(index));
+            }
+        }
+        if !self.body_force_errors().is_empty() {
+            return Some(TreeSelection::BodyForce);
+        }
+        None
+    }
+
+    fn validation_blocker(&self, step: WorkflowStep) -> Option<StepBlocker> {
+        let issues = self.last_validation.as_ref()?;
+        if issues.is_empty() {
+            return None;
+        }
+        let project = self.project.as_ref()?;
+        let first = &issues[0];
+        let selection = diagnostics::target_selection(
+            project.mesh.as_ref(),
+            Some(&project.config),
+            &first.target,
+        );
+        let (action, action_label) = match selection {
+            Some(selection) => (
+                BlockerAction::FocusSelection(selection),
+                "Fix Validation Issue",
+            ),
+            None => (BlockerAction::GoToStep(WorkflowStep::Solve), "View Solve"),
+        };
+        Some(StepBlocker {
+            step,
+            kind: StepBlockerKind::ValidationFailed,
+            message: format!(
+                "Check Model failed — {} validation issue(s): {}",
+                issues.len(),
+                first.message
+            ),
+            action_label,
+            action,
+        })
+    }
+
+    /// Derive the highest-priority Step Blocker for one Workflow Step.
+    pub fn step_blocker(&self, step: WorkflowStep) -> Option<StepBlocker> {
+        if let Some(blocker) = self.mesh_task_blocker(step) {
+            return Some(blocker);
+        }
+        let Some(project) = self.project.as_ref() else {
+            return Some(StepBlocker {
+                step,
+                kind: StepBlockerKind::NoProject,
+                message: "Open or create an Analysis Case first".to_string(),
+                action_label: "Open Analysis Case",
+                action: BlockerAction::OpenAnalysisCase,
+            });
+        };
+        match step {
+            WorkflowStep::Mesh => {
+                if project.mesh.is_none() {
+                    Some(StepBlocker {
+                        step,
+                        kind: StepBlockerKind::MeshMissing,
+                        message: "Load or generate a Mesh first".to_string(),
+                        action_label: "Go to Mesh",
+                        action: BlockerAction::GoToStep(WorkflowStep::Mesh),
+                    })
+                } else {
+                    None
+                }
+            }
+            WorkflowStep::Setup => self.setup_upstream_blocker(step),
+            WorkflowStep::Solve => {
+                if let Some(blocker) = self.setup_upstream_blocker(step) {
+                    return Some(blocker);
+                }
+                if self.is_solving() {
+                    return Some(StepBlocker {
+                        step,
+                        kind: StepBlockerKind::SolveRunning,
+                        message: "Solving is in progress".to_string(),
+                        action_label: "View Solve Progress",
+                        action: BlockerAction::GoToStep(WorkflowStep::Solve),
+                    });
+                }
+                self.validation_blocker(step)
+            }
+            WorkflowStep::Results => {
+                if self.is_solving() {
+                    return Some(StepBlocker {
+                        step,
+                        kind: StepBlockerKind::SolveRunning,
+                        message: "Solving is in progress".to_string(),
+                        action_label: "View Solve Progress",
+                        action: BlockerAction::GoToStep(WorkflowStep::Solve),
+                    });
+                }
+                if let Some(blocker) = self.setup_upstream_blocker(step) {
+                    return Some(blocker);
+                }
+                if let Some(blocker) = self.validation_blocker(step) {
+                    return Some(blocker);
+                }
+                if project.analysis_result.is_some() {
+                    None
+                } else if project.result_stale {
+                    Some(StepBlocker {
+                        step,
+                        kind: StepBlockerKind::ResultStale,
+                        message: "Analysis Result is stale — re-run Solve".to_string(),
+                        action_label: "Re-run Solve",
+                        action: BlockerAction::GoToStep(WorkflowStep::Solve),
+                    })
+                } else {
+                    Some(StepBlocker {
+                        step,
+                        kind: StepBlockerKind::ResultMissing,
+                        message: "Run Solve to generate an Analysis Result".to_string(),
+                        action_label: "Go to Solve",
+                        action: BlockerAction::GoToStep(WorkflowStep::Solve),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Derived factual status for a Workflow Step.
+    pub fn step_status(&self, step: WorkflowStep) -> StepStatus {
+        if self.project.is_none() && !self.is_loading_mesh() && !self.is_mesh_job_running() {
+            return StepStatus::Pending;
+        }
+        if let Some(blocker) = self.step_blocker(step) {
+            return match blocker.kind {
+                StepBlockerKind::MeshJobRunning | StepBlockerKind::SolveRunning => {
+                    StepStatus::Running
+                }
+                StepBlockerKind::ResultStale => StepStatus::Stale,
+                _ => StepStatus::Blocked,
+            };
+        }
+        match step {
+            WorkflowStep::Mesh | WorkflowStep::Setup => StepStatus::Complete,
+            WorkflowStep::Solve => {
+                if self
+                    .project
+                    .as_ref()
+                    .is_some_and(|project| project.analysis_result.is_some())
+                {
+                    StepStatus::Complete
+                } else {
+                    StepStatus::Ready
+                }
+            }
+            WorkflowStep::Results => StepStatus::Complete,
+        }
+    }
+
+    /// Factual derived status, named after the Workflow Step model.
+    pub fn workflow_step_status(&self, step: WorkflowStep) -> StepStatus {
+        self.step_status(step)
+    }
+
+    /// Status shown by the stepper UI: the current ready/complete step is Active.
+    pub fn stepper_status(&self, step: WorkflowStep) -> StepStatus {
+        let status = self.step_status(step);
+        if self.workflow_step == step && matches!(status, StepStatus::Ready | StepStatus::Complete)
+        {
+            StepStatus::Active
+        } else {
+            status
+        }
+    }
+
+    /// Highest-priority Step Blocker across the Workflow Steps.
+    pub fn context_blocker(&self) -> Option<StepBlocker> {
+        WorkflowStep::ALL
+            .into_iter()
+            .find_map(|step| self.step_blocker(step))
+    }
+
+    /// Apply a Step Blocker's target action. Returns `false` when the action
+    /// requires a native file dialog (`OpenAnalysisCase`) and must be handled by
+    /// the UI layer.
+    pub fn activate_blocker(&mut self, blocker: &StepBlocker) -> bool {
+        match blocker.action {
+            BlockerAction::OpenAnalysisCase => false,
+            BlockerAction::GoToStep(step) => {
+                self.select_workflow_step(step);
+                true
+            }
+            BlockerAction::FocusSelection(selection) => {
+                self.workflow_step = step_for_selection(selection);
+                self.step_revision = self.step_revision.wrapping_add(1);
+                self.select(selection);
+                true
+            }
+        }
+    }
+
     fn synced_workflow_inputs(&self) -> Option<(Mesh, CaseConfig, PathBuf)> {
         let project = self.project.as_ref()?;
         let mesh = project.mesh.clone()?;
@@ -1056,7 +1380,11 @@ impl AppState {
             };
             Box::new(outcome) as crate::jobs::JobPayload
         });
-        self.pending_solve_job = Some(PendingSolveJob { job_id, case_path });
+        self.pending_solve_job = Some(PendingSolveJob {
+            job_id,
+            case_path,
+            start_step_revision: self.step_revision,
+        });
         self.solve_task_state = Some(SolveTaskState {
             stage: "Solving linear system…".into(),
         });
@@ -1347,6 +1675,7 @@ impl AppState {
                 let Some(pending) = self.pending_solve_job.take() else {
                     return;
                 };
+                let start_step_revision = pending.start_step_revision;
                 self.solve_task_state = None;
                 let (result, prepared_cache) = match payload.downcast::<PreparedSolveOutcome>() {
                     Ok(outcome) => {
@@ -1381,6 +1710,9 @@ impl AppState {
                             self.push_info(format!(
                                 "Solve succeeded: max displacement norm {max_displacement:.6e} m"
                             ));
+                            if self.step_revision == start_step_revision {
+                                self.auto_advance_step(WorkflowStep::Results);
+                            }
                         }
                         Err(error) => {
                             if let Some(project) = &mut self.project {
@@ -1634,6 +1966,7 @@ impl AppState {
             kind: MeshJobKind::Import,
             input: input.clone(),
             target,
+            start_step_revision: self.step_revision,
         });
         self.mesh_task_state = Some(MeshTaskState {
             kind: MeshJobKind::Import,
@@ -1697,6 +2030,7 @@ impl AppState {
             kind: MeshJobKind::Generate,
             input: geometry.clone(),
             target,
+            start_step_revision: self.step_revision,
         });
         self.mesh_task_state = Some(MeshTaskState {
             kind: MeshJobKind::Generate,
@@ -1795,6 +2129,8 @@ impl AppState {
             result_stale: false,
         });
         self.material_editor = MaterialEditor::draft();
+        self.workflow_step = WorkflowStep::Mesh;
+        self.step_revision = self.step_revision.wrapping_add(1);
         self.select(TreeSelection::Material);
         self.push_info(format!("New Analysis Case draft: {}", case_path.display()));
     }
@@ -1869,6 +2205,7 @@ impl AppState {
             job_id,
             case_path: case_path.clone(),
             config,
+            start_step_revision: self.step_revision,
         });
         self.open_cancelling = false;
         self.push_info(format!("Opening Analysis Case: {}", case_path.display()));
@@ -1976,6 +2313,7 @@ impl AppState {
     }
 
     fn apply_opened_mesh(&mut self, pending: PendingOpen, prepared: PreparedMesh) {
+        let auto_advance = self.step_revision == pending.start_step_revision;
         let PreparedMesh {
             mesh,
             metrics,
@@ -2030,7 +2368,12 @@ impl AppState {
             result_stale: false,
         });
         self.push_mesh_preparation_warnings(&warnings);
-        self.select(TreeSelection::Mesh);
+        if auto_advance {
+            self.auto_advance_step(WorkflowStep::Setup);
+            self.select(TreeSelection::Material);
+        } else {
+            self.select(TreeSelection::Mesh);
+        }
         self.push_info(format!(
             "Opened Analysis Case: {}",
             pending.case_path.display()
@@ -2103,6 +2446,7 @@ impl AppState {
     }
 
     fn apply_mesh_job_result(&mut self, pending: PendingMeshJob, imported: PreparedImportedMesh) {
+        let auto_advance = self.step_revision == pending.start_step_revision;
         let PreparedImportedMesh {
             prepared,
             relative_mesh_path,
@@ -2170,6 +2514,9 @@ impl AppState {
         self.push_info(format!(
             "Mesh loaded: {node_count} nodes / {element_count} elements — run Check Model"
         ));
+        if auto_advance {
+            self.auto_advance_step(WorkflowStep::Setup);
+        }
     }
 
     pub fn set_youngs_modulus_text(&mut self, text: impl Into<String>) {
@@ -2433,6 +2780,20 @@ fn emit_import_progress(emit: &mut dyn FnMut(JobProgress), event: ImportProgress
     match event {
         ImportProgress::Stage(stage) => emit(JobProgress::Stage(stage)),
         ImportProgress::Log(line) => emit(JobProgress::Log(line)),
+    }
+}
+
+pub(crate) fn step_for_selection(selection: TreeSelection) -> WorkflowStep {
+    match selection {
+        TreeSelection::Mesh | TreeSelection::PhysicalGroup(_) | TreeSelection::Node(_) => {
+            WorkflowStep::Mesh
+        }
+        TreeSelection::Material
+        | TreeSelection::Dirichlet(_)
+        | TreeSelection::SurfaceTraction(_)
+        | TreeSelection::NodalForce(_)
+        | TreeSelection::BodyForce => WorkflowStep::Setup,
+        TreeSelection::Results => WorkflowStep::Results,
     }
 }
 

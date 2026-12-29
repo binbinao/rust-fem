@@ -253,6 +253,8 @@ fn generate_dialog_validates_mesh_size_max_and_shows_errors() {
     let mut harness = ui_harness(state);
     harness.run();
 
+    harness.get_by_label("Workflow step Mesh").click();
+    harness.run();
     harness.get_by_label("Generate Mesh").click();
     harness.run();
     assert!(harness.state().generate_dialog_open());
