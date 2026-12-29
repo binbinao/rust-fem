@@ -161,6 +161,10 @@ fn check_model_reports_all_validation_issues_and_clicking_jumps_to_target() {
     assert!(!check.accesskit_node().is_disabled());
     check.click();
     harness.run();
+    // The Diagnostics Drawer stays collapsed until the user expands it.
+    assert!(!harness.state().diagnostics_expanded());
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
 
     assert!(harness.state().can_check_model());
     assert!(!harness.state().validation_issues().is_empty());
@@ -422,6 +426,8 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
             && diagnostic.code.as_deref() == Some("SOLVE_MISSING_CONSTRAINT")
             && diagnostic.message.contains("—")
     }));
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
     assert!(
         harness
             .query_all_by_label_contains("SOLVE_MISSING_CONSTRAINT")
