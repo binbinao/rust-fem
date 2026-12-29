@@ -21,6 +21,7 @@ pub struct Preferences {
     pub theme: ThemePreference,
     pub outline_collapsed: bool,
     pub inspector_collapsed: bool,
+    pub diagnostics_expanded: bool,
 }
 
 /// `~/Library/Application Support/rust-fem Pre-Post/preferences.json` for a given home directory.

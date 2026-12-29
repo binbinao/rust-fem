@@ -56,6 +56,48 @@ pub enum DiagnosticSeverity {
     Error,
 }
 
+impl DiagnosticSeverity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+}
+
+/// Severity filter for the Diagnostics Drawer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiagnosticFilter {
+    #[default]
+    All,
+    Errors,
+    Warnings,
+    Info,
+}
+
+impl DiagnosticFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::Errors, Self::Warnings, Self::Info];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Errors => "Errors",
+            Self::Warnings => "Warnings",
+            Self::Info => "Info",
+        }
+    }
+
+    pub fn matches(self, severity: DiagnosticSeverity) -> bool {
+        match self {
+            Self::All => true,
+            Self::Errors => severity == DiagnosticSeverity::Error,
+            Self::Warnings => severity == DiagnosticSeverity::Warning,
+            Self::Info => severity == DiagnosticSeverity::Info,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticPhase {
     General,
@@ -474,6 +516,7 @@ pub struct AppState {
     pub(crate) bc_draft: Option<BcFormDraft>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_expanded: bool,
+    diagnostic_filter: DiagnosticFilter,
     pub(crate) workflow_step: WorkflowStep,
     step_revision: u64,
     pub(crate) theme_preference: ThemePreference,
@@ -577,7 +620,8 @@ impl AppState {
             material_editor: MaterialEditor::draft(),
             bc_draft: None,
             diagnostics: Vec::new(),
-            diagnostics_expanded: true,
+            diagnostics_expanded: preferences.diagnostics_expanded,
+            diagnostic_filter: DiagnosticFilter::All,
             workflow_step: WorkflowStep::Mesh,
             step_revision: 0,
             theme_preference: preferences.theme,
@@ -685,6 +729,48 @@ impl AppState {
         }
     }
 
+    /// Whether the bottom Diagnostics Drawer is expanded.
+    pub fn diagnostics_expanded(&self) -> bool {
+        self.diagnostics_expanded
+    }
+
+    /// Expand or collapse the Diagnostics Drawer, persisting the state.
+    pub fn set_diagnostics_expanded(&mut self, expanded: bool) {
+        if self.diagnostics_expanded != expanded {
+            self.diagnostics_expanded = expanded;
+            self.persist_preferences();
+        }
+    }
+
+    /// Toggle the Diagnostics Drawer expanded state.
+    pub fn toggle_diagnostics_expanded(&mut self) {
+        self.set_diagnostics_expanded(!self.diagnostics_expanded);
+    }
+
+    /// Current severity filter applied to the Diagnostics Drawer list.
+    pub fn diagnostic_filter(&self) -> DiagnosticFilter {
+        self.diagnostic_filter
+    }
+
+    /// Change the severity filter applied to the Diagnostics Drawer list.
+    pub fn set_diagnostic_filter(&mut self, filter: DiagnosticFilter) {
+        self.diagnostic_filter = filter;
+    }
+
+    /// Clear user-visible diagnostics without touching validation or blocker state.
+    pub fn clear_diagnostics(&mut self) {
+        self.diagnostics.clear();
+    }
+
+    /// Diagnostics matching the current filter, paired with their original indices.
+    pub fn visible_diagnostics(&self) -> Vec<(usize, &Diagnostic)> {
+        self.diagnostics
+            .iter()
+            .enumerate()
+            .filter(|(_, diagnostic)| self.diagnostic_filter.matches(diagnostic.severity))
+            .collect()
+    }
+
     /// Whether a programmatic selection should reveal its outline item.
     pub(crate) fn outline_scroll_to_selection_pending(&self) -> bool {
         self.outline_scroll_to_selection
@@ -737,6 +823,7 @@ impl AppState {
                     theme: self.theme_preference,
                     outline_collapsed: self.outline_collapsed,
                     inspector_collapsed: self.inspector_collapsed,
+                    diagnostics_expanded: self.diagnostics_expanded,
                 })
                 .err()
                 .map(|error| (store.path().to_path_buf(), error)),
@@ -1878,7 +1965,6 @@ impl AppState {
         };
         if let Some(selection) = selection {
             self.select(selection);
-            self.diagnostics_expanded = true;
         }
     }
 

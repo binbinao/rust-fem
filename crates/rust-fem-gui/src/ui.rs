@@ -1,6 +1,7 @@
 //! egui rendering for the Classic CAE four-zone desktop shell.
 
 pub mod components;
+mod diagnostics_drawer;
 pub mod start_screen;
 pub mod strings;
 
@@ -12,7 +13,6 @@ use crate::app::{
     step_for_selection,
 };
 use crate::bc_loads::PhysicalGroupChoice;
-use crate::diagnostics;
 use crate::fonts;
 use crate::results::{RangeMode, ResultField, ScaleMode, contour_color, format_result_value};
 use crate::theme;
@@ -29,6 +29,9 @@ pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1280.0, 800.0];
 /// Minimum desktop window size baseline (width, height).
 pub const MIN_WINDOW_SIZE: [f32; 2] = [1024.0, 700.0];
 
+/// Collapsed height of the Diagnostics Drawer in logical pixels.
+pub const DIAGNOSTICS_DRAWER_COLLAPSED_HEIGHT: f32 = 32.0;
+
 pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     theme::apply(ui.ctx(), app.theme_preference());
     fonts::install(ui.ctx());
@@ -38,7 +41,7 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     top_menu(app, ui);
     app_bar(app, ui);
     step_action_bar(app, ui);
-    bottom_diagnostics(app, ui);
+    diagnostics_drawer::show(app, ui);
     left_outline(app, ui);
     right_inspector(app, ui);
     central_viewport(app, ui);
@@ -2054,61 +2057,6 @@ fn draw_view_navigation(
     if let Some(preset) = preset_clicked {
         app.viewport_mut().apply_preset(preset);
     }
-}
-
-fn bottom_diagnostics(app: &mut AppState, ui: &mut egui::Ui) {
-    egui::Panel::bottom("diagnostics")
-        .resizable(true)
-        .default_size(130.0)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Diagnostics / Log").clicked() {
-                    app.diagnostics_expanded = !app.diagnostics_expanded;
-                }
-                ui.label(format!("{} entries", app.diagnostics.len()));
-                ui.label(if app.diagnostics_expanded {
-                    "[expanded]"
-                } else {
-                    "[collapsed]"
-                });
-            });
-            if app.diagnostics_expanded {
-                egui::ScrollArea::vertical()
-                    .max_height(90.0)
-                    .show(ui, |ui| {
-                        if app.diagnostics.is_empty() {
-                            ui.label("No diagnostics yet.");
-                        }
-                        let rows: Vec<(usize, String, bool, Option<String>)> = app
-                            .diagnostics
-                            .iter()
-                            .enumerate()
-                            .map(|(index, diagnostic)| {
-                                (
-                                    index,
-                                    diagnostics::format_diagnostic(diagnostic),
-                                    diagnostic.target.is_some(),
-                                    diagnostic.detail.as_ref().map(diagnostics::format_detail),
-                                )
-                            })
-                            .collect();
-                        for (index, text, clickable, detail) in rows.into_iter().rev() {
-                            let response = if clickable {
-                                ui.selectable_label(false, text)
-                            } else {
-                                ui.label(text)
-                            };
-                            let response = match detail {
-                                Some(detail) => response.on_hover_text(detail),
-                                None => response,
-                            };
-                            if clickable && response.clicked() {
-                                app.focus_diagnostic(index);
-                            }
-                        }
-                    });
-            }
-        });
 }
 
 fn selection_summary(app: &AppState) -> String {

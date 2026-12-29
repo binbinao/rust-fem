@@ -402,7 +402,7 @@ fn app_ui_applies_selected_theme_and_still_renders_existing_shell() {
         "Analysis",
         "Results",
         "Inspector",
-        "Diagnostics / Log",
+        "Diagnostics Drawer",
     ] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
