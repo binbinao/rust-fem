@@ -1,5 +1,7 @@
 //! egui rendering for the Classic CAE four-zone desktop shell.
 
+pub mod components;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,9 +14,9 @@ use crate::app::{
 };
 use crate::bc_loads::PhysicalGroupChoice;
 use crate::diagnostics;
+use crate::fonts;
 use crate::results::{RangeMode, ResultField, ScaleMode, contour_color, format_result_value};
-
-const ERROR_COLOR: Color32 = Color32::from_rgb(220, 80, 80);
+use crate::theme;
 
 enum MaterialTextField {
     YoungsModulus,
@@ -44,6 +46,8 @@ fn material_text_field(
 }
 
 pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
+    theme::apply(ui.ctx(), app.theme_preference());
+    fonts::install(ui.ctx());
     app.poll_jobs();
     handle_shortcuts(app, ui);
 
@@ -343,7 +347,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
         .default_size(250.0)
         .show(ui, |ui| {
             ui.add_space(4.0);
-            ui.heading("Model");
+            components::section_heading(ui, "Model");
             if app.project.is_some() {
                 tree_row(app, ui, TreeSelection::Mesh, "Mesh");
                 validation_marker(app, ui, TreeSelection::Mesh);
@@ -382,10 +386,11 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 }
                 tree_row(app, ui, TreeSelection::Material, "Material");
                 validation_marker(app, ui, TreeSelection::Material);
+                let tokens = theme::tokens(ui.ctx());
                 let material_warning = if !app.material_editor.defined() {
-                    Some(("Material undefined", Color32::from_rgb(220, 160, 40)))
+                    Some(("Material undefined", tokens.colors.warning))
                 } else if !app.material_errors().is_empty() {
-                    Some(("Material invalid", Color32::from_rgb(220, 80, 80)))
+                    Some(("Material invalid", tokens.colors.error))
                 } else {
                     None
                 };
@@ -468,7 +473,7 @@ fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
             }
 
             ui.separator();
-            ui.heading("Analysis");
+            components::section_heading(ui, "Analysis");
             if let Some(project) = app.project() {
                 if app.is_loading_mesh() {
                     ui.label("Loading Mesh…");
@@ -547,7 +552,7 @@ fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, lab
 fn validation_marker(app: &AppState, ui: &mut egui::Ui, selection: TreeSelection) {
     let count = app.validation_issue_count(selection);
     if count > 0 {
-        ui.colored_label(ERROR_COLOR, format!("{count} validation issue(s)"));
+        components::error_text(ui, &format!("{count} validation issue(s)"));
     }
 }
 
@@ -695,7 +700,7 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         );
     }
     if let Some(error) = &errors.youngs_modulus {
-        ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+        components::error_text(ui, error);
     }
 
     {
@@ -709,7 +714,7 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         );
     }
     if let Some(error) = &errors.poisson_ratio {
-        ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+        components::error_text(ui, error);
     }
 
     let allowed = mesh_dim.map(allowed_material_kinds).unwrap_or(&[]);
@@ -731,7 +736,7 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         }
     }
     if let Some(error) = &errors.kind {
-        ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+        components::error_text(ui, error);
     }
 
     if changed {
@@ -769,7 +774,7 @@ fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         }
     }
     for error in app.body_force_errors() {
-        ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+        components::error_text(ui, &error);
     }
     if changed {
         ui.ctx().request_repaint();
@@ -778,7 +783,7 @@ fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 
 fn form_error(ui: &mut egui::Ui, error: &Option<String>) {
     if let Some(error) = error {
-        ui.colored_label(ERROR_COLOR, error);
+        components::error_text(ui, error);
     }
 }
 
@@ -895,7 +900,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     }
     form_error(ui, &errors.value);
     for error in &errors.other {
-        ui.colored_label(ERROR_COLOR, error);
+        components::error_text(ui, error);
     }
 
     ui.separator();
@@ -966,7 +971,7 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
     }
     form_error(ui, &errors.vector);
     for error in &errors.other {
-        ui.colored_label(ERROR_COLOR, error);
+        components::error_text(ui, error);
     }
 
     ui.separator();
@@ -1019,7 +1024,7 @@ fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     }
     form_error(ui, &errors.vector);
     for error in &errors.other {
-        ui.colored_label(ERROR_COLOR, error);
+        components::error_text(ui, error);
     }
 
     ui.separator();
@@ -1105,7 +1110,7 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 ui.ctx().request_repaint();
             }
             if let Some(error) = app.custom_scale_error() {
-                ui.colored_label(ERROR_COLOR, error);
+                components::error_text(ui, &error);
             }
         }
         match app.effective_deformation_scale() {
@@ -1155,7 +1160,7 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 app.reset_result_range_auto();
             }
             if let Some(error) = app.result_range_error() {
-                ui.colored_label(ERROR_COLOR, error);
+                components::error_text(ui, &error);
             }
         }
         if let Some(range) = app.active_color_range() {
@@ -1283,9 +1288,10 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(rect.min.x + 12.0, rect.max.y - 112.0))
         .show(ui.ctx(), |ui| {
+            let tokens = theme::tokens(ui.ctx());
             egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(16, 20, 26, 220))
-                .inner_margin(8.0)
+                .fill(tokens.colors.elevated)
+                .inner_margin(tokens.spacing.sm)
                 .corner_radius(4.0)
                 .show(ui, |ui| {
                     ui.label(format!("{} [{}]", field.label(), field.unit()));
@@ -1496,7 +1502,7 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
             }
         }
 
-        let background = Color32::from_rgb(22, 26, 32);
+        let background = theme::tokens(ui.ctx()).colors.background;
         ui.painter().rect_filled(rect, 0.0, background);
         let highlight = app.viewport_highlight();
         app.viewport().paint(ui, rect, highlight);
@@ -1574,7 +1580,7 @@ fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
             app.set_generate_max_size_text(text);
         }
         if let Some(error) = app.generate_max_size_error() {
-            ui.colored_label(Color32::from_rgb(220, 80, 80), error);
+            components::error_text(ui, &error);
         }
         ui.label("Only a global maximum element size is supported.");
         ui.label("IGES/IGS is not supported (Gmsh/OCC imports it as surface-only geometry).");

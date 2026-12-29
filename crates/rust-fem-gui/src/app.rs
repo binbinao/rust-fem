@@ -23,11 +23,13 @@ use crate::mesh_generate;
 use crate::mesh_import::{self, ImportProgress};
 use crate::mesh_metrics::{self, MeshMetrics};
 use crate::mesh_prepare::{self, PreparedMesh};
+use crate::preferences::{Preferences, PreferencesStore};
 use crate::project_io;
 use crate::results::{
     RangeMode, ResultCache, ResultDisplayState, ResultField, ResultProbe, ScaleMode,
     effective_scale, parse_custom_scale, parse_manual_range, validate_result,
 };
+use crate::theme::ThemePreference;
 use crate::viewport::{GpuBufferError, Highlight, Viewport, ViewportEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,6 +387,8 @@ pub struct AppState {
     pub(crate) bc_draft: Option<BcFormDraft>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_expanded: bool,
+    pub(crate) theme_preference: ThemePreference,
+    preferences_store: Option<PreferencesStore>,
     pub(crate) dirty_prompt: Option<PendingAction>,
     pub(crate) last_validation: Option<Vec<ValidationIssue>>,
     pub(crate) result_display: ResultDisplayState,
@@ -418,7 +422,17 @@ impl Default for AppState {
 
 impl AppState {
     pub fn new() -> Self {
-        Self::with_job_runner_and_gmsh(Box::new(ThreadJobRunner), GmshConfig::from_env())
+        let store = PreferencesStore::at_default_path();
+        let preferences = store
+            .as_ref()
+            .map(PreferencesStore::load)
+            .unwrap_or_default();
+        Self::with_runner_gmsh_and_preferences(
+            Box::new(ThreadJobRunner),
+            GmshConfig::from_env(),
+            preferences,
+            store,
+        )
     }
 
     pub fn with_job_runner(runner: Box<dyn JobRunner>) -> Self {
@@ -426,6 +440,26 @@ impl AppState {
     }
 
     pub fn with_job_runner_and_gmsh(runner: Box<dyn JobRunner>, gmsh_config: GmshConfig) -> Self {
+        Self::with_runner_gmsh_and_preferences(runner, gmsh_config, Preferences::default(), None)
+    }
+
+    /// Construct an `AppState` whose preferences load from and persist to `path`.
+    pub fn with_job_runner_and_gmsh_and_preferences_path(
+        runner: Box<dyn JobRunner>,
+        gmsh_config: GmshConfig,
+        path: impl Into<PathBuf>,
+    ) -> Self {
+        let store = PreferencesStore::new(path);
+        let preferences = store.load();
+        Self::with_runner_gmsh_and_preferences(runner, gmsh_config, preferences, Some(store))
+    }
+
+    fn with_runner_gmsh_and_preferences(
+        runner: Box<dyn JobRunner>,
+        gmsh_config: GmshConfig,
+        preferences: Preferences,
+        preferences_store: Option<PreferencesStore>,
+    ) -> Self {
         Self {
             project: None,
             selection: TreeSelection::Mesh,
@@ -433,6 +467,8 @@ impl AppState {
             bc_draft: None,
             diagnostics: Vec::new(),
             diagnostics_expanded: true,
+            theme_preference: preferences.theme,
+            preferences_store,
             dirty_prompt: None,
             last_validation: None,
             result_display: ResultDisplayState::new(2),
@@ -456,6 +492,46 @@ impl AppState {
             open_cancelling: false,
             close_approved: false,
             should_close: false,
+        }
+    }
+
+    pub fn theme_preference(&self) -> ThemePreference {
+        self.theme_preference
+    }
+
+    /// Update the theme preference and persist it when a preferences path is configured.
+    pub fn set_theme_preference(&mut self, preference: ThemePreference) {
+        self.theme_preference = preference;
+        self.persist_preferences();
+    }
+
+    /// Cycle Dark -> Light -> System and persist the new preference.
+    pub fn cycle_theme(&mut self) {
+        self.set_theme_preference(self.theme_preference.next());
+    }
+
+    pub fn preferences_path(&self) -> Option<&Path> {
+        self.preferences_store.as_ref().map(PreferencesStore::path)
+    }
+
+    fn persist_preferences(&mut self) {
+        let error = match self.preferences_store.as_ref() {
+            Some(store) => store
+                .save(&Preferences {
+                    theme: self.theme_preference,
+                })
+                .err()
+                .map(|error| (store.path().to_path_buf(), error)),
+            None => None,
+        };
+        if let Some((path, error)) = error {
+            self.push_diagnostic(
+                DiagnosticSeverity::Warning,
+                format!(
+                    "Failed to save preferences to '{}': {error}",
+                    path.display()
+                ),
+            );
         }
     }
 
