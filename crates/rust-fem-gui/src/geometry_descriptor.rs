@@ -139,30 +139,45 @@ pub struct GroupDescriptor {
     pub display_label: String,
 }
 
+/// Build the read-only display data for one Physical Group.
+pub fn group_descriptor(mesh: &Mesh, group_index: usize) -> Option<GroupDescriptor> {
+    let group = mesh.physical_groups.get(group_index)?;
+    let descriptor = geometry_descriptor(mesh, group_index);
+    let raw_display = group.name.as_deref().unwrap_or(strings::GROUP_UNNAMED);
+    let detail_label = format!("{raw_display} · {descriptor}");
+    let display_label = format!(
+        "{detail_label} (dim {}, tag {})",
+        group.dimension, group.tag
+    );
+    Some(GroupDescriptor {
+        index: group_index,
+        dimension: group.dimension,
+        tag: group.tag,
+        raw_name: group.name.clone(),
+        descriptor,
+        detail_label,
+        display_label,
+    })
+}
+
+/// Return the cached descriptor when present, otherwise compute the same
+/// descriptor for `group_index` from the Mesh.
+pub fn descriptor_or_compute(
+    mesh: &Mesh,
+    cached: &[GroupDescriptor],
+    group_index: usize,
+) -> Option<GroupDescriptor> {
+    cached
+        .get(group_index)
+        .cloned()
+        .or_else(|| group_descriptor(mesh, group_index))
+}
+
 /// Compute descriptors for every Physical Group once, for caching beside a
 /// read-only Mesh snapshot.
 pub fn describe_mesh_groups(mesh: &Mesh) -> Vec<GroupDescriptor> {
-    mesh.physical_groups
-        .iter()
-        .enumerate()
-        .map(|(index, group)| {
-            let descriptor = geometry_descriptor(mesh, index);
-            let raw_display = group.name.as_deref().unwrap_or(strings::GROUP_UNNAMED);
-            let detail_label = format!("{raw_display} · {descriptor}");
-            let display_label = format!(
-                "{detail_label} (dim {}, tag {})",
-                group.dimension, group.tag
-            );
-            GroupDescriptor {
-                index,
-                dimension: group.dimension,
-                tag: group.tag,
-                raw_name: group.name.clone(),
-                descriptor,
-                detail_label,
-                display_label,
-            }
-        })
+    (0..mesh.physical_groups.len())
+        .filter_map(|index| group_descriptor(mesh, index))
         .collect()
 }
 
@@ -253,21 +268,17 @@ pub fn group_raw_name(mesh: &Mesh, group_index: usize) -> String {
 
 /// `{raw name} · {descriptor}` used by the Mesh Inspector summary.
 pub fn group_detail_label(mesh: &Mesh, group_index: usize) -> String {
-    let descriptor = geometry_descriptor(mesh, group_index);
-    format!("{} · {descriptor}", group_raw_name(mesh, group_index))
+    match group_descriptor(mesh, group_index) {
+        Some(info) => info.detail_label,
+        None => format!("{} · ", group_raw_name(mesh, group_index)),
+    }
 }
 
 /// `{raw name} · {descriptor} (dim D, tag T)` used by outline and selectors.
 pub fn group_display_label(mesh: &Mesh, group_index: usize) -> String {
-    let Some(group) = mesh.physical_groups.get(group_index) else {
-        return strings::GROUP_MISSING.into();
-    };
-    format!(
-        "{} (dim {}, tag {})",
-        group_detail_label(mesh, group_index),
-        group.dimension,
-        group.tag
-    )
+    group_descriptor(mesh, group_index)
+        .map(|info| info.display_label)
+        .unwrap_or_else(|| strings::GROUP_MISSING.into())
 }
 
 /// Case-insensitive Physical Group filter over raw name, descriptor,

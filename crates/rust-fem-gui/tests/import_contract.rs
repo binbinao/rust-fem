@@ -833,7 +833,7 @@ fn real_gmsh_converts_4_2_msh_and_imports() {
     assert!(project.join("lame_4_2.msh").exists());
     assert!(diagnostics_contain(
         &state,
-        "Mesh loaded: 9801 nodes / 9600 elements — run Check Model"
+        "Mesh 已加载：9801 个节点 / 9600 个单元 — 请运行 Check Model"
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }

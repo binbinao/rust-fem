@@ -20,7 +20,6 @@ pub struct PhysicalGroupChoice {
     pub dimension: usize,
     pub tag: i32,
     pub name: Option<String>,
-    pub descriptor: String,
     pub key: String,
     pub label: String,
 }
@@ -43,14 +42,6 @@ pub fn physical_group_key(group: &PhysicalGroup, all_groups: &[PhysicalGroup]) -
         return group.tag.to_string();
     }
     format!("dim {}:tag {}", group.dimension, group.tag)
-}
-
-pub fn physical_group_label(group: &PhysicalGroup, descriptor: &str) -> String {
-    let name = group.name.as_deref().unwrap_or(strings::GROUP_UNNAMED);
-    format!(
-        "{name} · {descriptor} (dim {}, tag {})",
-        group.dimension, group.tag
-    )
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -394,14 +385,10 @@ impl AppState {
                 }
             })
             .map(|(index, group)| {
-                let (descriptor, label) = cached_descriptors.get(index).map_or_else(
-                    || {
-                        let descriptor = geometry_descriptor::geometry_descriptor(mesh, index);
-                        let label = physical_group_label(group, &descriptor);
-                        (descriptor, label)
-                    },
-                    |info| (info.descriptor.clone(), info.display_label.clone()),
-                );
+                let label =
+                    geometry_descriptor::descriptor_or_compute(mesh, cached_descriptors, index)
+                        .map(|info| info.display_label)
+                        .unwrap_or_default();
                 PhysicalGroupChoice {
                     index,
                     dimension: group.dimension,
@@ -409,7 +396,6 @@ impl AppState {
                     name: group.name.clone(),
                     key: physical_group_key(group, &mesh.physical_groups),
                     label,
-                    descriptor,
                 }
             })
             .collect();

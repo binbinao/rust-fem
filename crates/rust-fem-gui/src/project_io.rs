@@ -1,11 +1,27 @@
 //! File persistence boundary for the GUI's Analysis Case and Mesh loading.
 
+use std::fs;
+use std::io;
 use std::path::Path;
 
 use rust_fem::error::FemError;
 use rust_fem::io::CaseConfig;
 use rust_fem::material::{ElasticityKind, MaterialModel};
 use rust_fem::mesh::{Mesh, read_gmsh_22};
+use serde::Serialize;
+
+/// Persist `value` as pretty JSON with a trailing newline, creating parent
+/// directories and replacing `path` atomically through a temporary file.
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    json.push(b'\n');
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, json)?;
+    fs::rename(&temporary, path)
+}
 
 fn unsupported_config_message(config: &CaseConfig, path: &Path) -> Option<String> {
     if config.contact.is_some() {

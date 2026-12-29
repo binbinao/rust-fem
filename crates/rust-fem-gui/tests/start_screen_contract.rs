@@ -435,6 +435,70 @@ fn open_example_copies_to_user_directory_and_handles_conflicts() {
 
 #[cfg(unix)]
 #[test]
+fn start_from_cad_mesh_validates_inputs_before_closing_modal_or_creating_case() {
+    let dir = temp_dir("start-input-validation");
+    let step = dir.join("plate.stp");
+    std::fs::write(&step, "ISO-10303-21;").unwrap();
+    let invalid_input = dir.join("shape.igs");
+    std::fs::write(&invalid_input, "iges").unwrap();
+    let missing = dir.join("missing.step");
+    let case_path = dir.join("bad/case.json");
+
+    let mut state = state_with_seams(
+        &dir,
+        GmshConfig::without_gmsh(),
+        &example_source_root(),
+        &dir.join("dest"),
+    );
+    state.open_start_cad_mesh_dialog();
+    state.set_start_cad_mesh_case_path_text(case_path.to_string_lossy());
+    state.set_start_cad_mesh_input_path_text(step.to_string_lossy());
+    state.set_start_cad_mesh_size_text("not-a-number");
+    assert!(!state.confirm_start_cad_mesh());
+    assert!(state.start_cad_mesh_dialog_open());
+    assert!(state.project().is_none());
+    assert!(state.start_cad_mesh_error().is_some());
+    assert!(state.diagnostics().iter().any(|diagnostic| {
+        diagnostic.severity == DiagnosticSeverity::Error
+            && diagnostic.phase == DiagnosticPhase::Gmsh
+            && diagnostic.code.as_deref() == Some("GMSH_INVALID_PARAMETER")
+    }));
+
+    state.set_start_cad_mesh_size_text("0");
+    assert!(!state.confirm_start_cad_mesh());
+    assert!(state.start_cad_mesh_dialog_open());
+    assert!(state.project().is_none());
+    let error = state.start_cad_mesh_error().expect("inline error");
+    assert!(error.contains("最大单元尺寸"), "got: {error}");
+
+    state.set_start_cad_mesh_size_text("");
+    state.set_start_cad_mesh_input_path_text(missing.to_string_lossy());
+    assert!(!state.confirm_start_cad_mesh());
+    assert!(state.start_cad_mesh_dialog_open());
+    assert!(state.project().is_none());
+    let error = state.start_cad_mesh_error().expect("inline error");
+    assert!(error.contains("不存在"), "got: {error}");
+    assert!(state.diagnostics().iter().any(|diagnostic| {
+        diagnostic.severity == DiagnosticSeverity::Error
+            && diagnostic.phase == DiagnosticPhase::Gmsh
+            && diagnostic.code.as_deref() == Some("GMSH_IO")
+    }));
+
+    state.set_start_cad_mesh_input_path_text(invalid_input.to_string_lossy());
+    assert!(!state.confirm_start_cad_mesh());
+    assert!(state.start_cad_mesh_dialog_open());
+    assert!(state.project().is_none());
+    assert!(state.start_cad_mesh_error().is_some());
+    assert!(state.diagnostics().iter().any(|diagnostic| {
+        diagnostic.severity == DiagnosticSeverity::Error
+            && diagnostic.phase == DiagnosticPhase::Gmsh
+            && diagnostic.code.as_deref() == Some("GMSH_UNSUPPORTED_GEOMETRY")
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn start_from_cad_and_mesh_guide_case_input_and_step_selection() {
     // CAD input generates a Mesh and lands in Setup with Material selected.
     let dir = temp_dir("start-cad");
@@ -519,16 +583,16 @@ fn start_from_cad_and_mesh_guide_case_input_and_step_selection() {
     assert!(state.start_cad_mesh_error().is_some());
     assert!(state.project().is_none());
 
-    // Unsupported geometry leaves a clean empty project and a structured diagnostic.
+    // Unsupported geometry keeps the modal open with an inline error and no
+    // dirty empty project.
     let invalid_input = dir.join("shape.igs");
     std::fs::write(&invalid_input, "iges").unwrap();
     let case_path = dir.join("bad/case.json");
     state.set_start_cad_mesh_case_path_text(case_path.to_string_lossy());
     state.set_start_cad_mesh_input_path_text(invalid_input.to_string_lossy());
     assert!(!state.confirm_start_cad_mesh());
-    let project = state.project().expect("start should create the draft case");
-    assert!(project.mesh().is_none());
-    assert_eq!(project.case_path(), case_path);
+    assert!(state.start_cad_mesh_dialog_open());
+    assert!(state.project().is_none());
     assert!(state.start_cad_mesh_error().is_some());
     let diagnostic = state
         .diagnostics()

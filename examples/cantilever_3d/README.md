@@ -42,4 +42,4 @@ The committed mesh was generated with Gmsh 5.0 (2.2 ASCII output):
 gmsh -3 -format msh2 -o examples/cantilever_3d/mesh.msh examples/cantilever_3d/mesh.geo
 ```
 
-The geometry uses a transfinite structured grid with physical groups `left` (tag 1), `right` (tag 2), and `domain` (tag 10). In the GUI, open `examples/cantilever_3d/case.json` and use Analysis → Check Model / Solve; the Results view supports 3D `Uz`, deformation scaling, and node probes on the 3D surface.
+The geometry uses a transfinite structured grid with physical groups `left` (tag 1), `right` (tag 2), and `domain` (tag 10). In the GUI, open `examples/cantilever_3d/case.json` and use `分析 → Check Model` / `Solve`; the Results view supports 3D `Uz`, deformation scaling, and node probes on the 3D surface.

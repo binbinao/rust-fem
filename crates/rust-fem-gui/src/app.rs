@@ -178,6 +178,20 @@ impl StartInputKind {
     }
 }
 
+fn parse_mesh_size_text(text: &str) -> Result<Option<f64>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value: f64 = trimmed
+        .parse()
+        .map_err(|_| strings::ERR_MAX_SIZE_NUMBER.to_string())?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err(strings::ERR_MAX_SIZE_POSITIVE.to_string());
+    }
+    Ok(Some(value))
+}
+
 /// Resolution of an `Open Example` conflict when the destination already exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExampleConflictDecision {
@@ -747,10 +761,6 @@ impl AppState {
         self.set_theme_preference(self.theme_preference.next());
     }
 
-    pub fn preferences_path(&self) -> Option<&Path> {
-        self.preferences_store.as_ref().map(PreferencesStore::path)
-    }
-
     /// Whether the left Model Outline panel is collapsed.
     pub fn outline_collapsed(&self) -> bool {
         self.outline_collapsed
@@ -985,18 +995,10 @@ impl AppState {
         &self.gmsh_status
     }
 
-    pub fn gmsh_available(&self) -> bool {
-        self.gmsh_status.is_available()
-    }
-
     // ---- Start Screen: Recent Cases ----
 
     pub fn recent_cases(&self) -> &[PathBuf] {
         &self.recent_cases
-    }
-
-    pub fn recent_store_path(&self) -> Option<&Path> {
-        self.recent_store.as_ref().map(RecentStore::path)
     }
 
     fn persist_recent(&mut self) {
@@ -1062,10 +1064,6 @@ impl AppState {
 
     pub fn bundled_example_dir(&self, name: &str) -> Option<PathBuf> {
         self.examples.dir(name)
-    }
-
-    pub fn examples_source_root(&self) -> &Path {
-        self.examples.root()
     }
 
     pub fn examples_destination_root(&self) -> Option<&Path> {
@@ -1252,13 +1250,17 @@ impl AppState {
         self.start_cad_mesh_error = Some(message.into());
     }
 
+    fn report_start_cad_mesh_error(&mut self, error: GmshError) {
+        self.push_gmsh_error(strings::MSG_START_CAD_FAILED, &error);
+        self.set_start_cad_mesh_error(error.to_string());
+    }
+
     /// Confirm the guided Start from CAD/Mesh modal.
     ///
-    /// A new empty Analysis Case is created from the chosen `case.json` path
-    /// before the existing background Mesh job starts; any validation or job
-    /// failure therefore leaves a clean empty project plus structured
-    /// diagnostics. Returns `true` when a background job or overwrite prompt
-    /// was started.
+    /// All inputs are validated before the modal is closed or a new Analysis
+    /// Case is created, so validation errors stay visible inline and leave no
+    /// dirty empty project behind. Returns `true` when a background job or
+    /// overwrite prompt was started.
     pub fn confirm_start_cad_mesh(&mut self) -> bool {
         let Some(dialog) = self.start_cad_mesh_dialog.clone() else {
             return false;
@@ -1294,47 +1296,96 @@ impl AppState {
             return false;
         }
         let input = PathBuf::from(input_text);
-        let kind = StartInputKind::detect(&input);
-        self.start_cad_mesh_dialog = None;
-        self.new_case_at(&case_path);
-        match kind {
-            Some(StartInputKind::Mesh) => {
-                self.generate_max_size_text.clear();
-                if self.request_import_mesh_with_success(input, Some(StartSuccessTarget::MeshStep))
-                {
-                    true
-                } else {
-                    self.set_start_cad_mesh_error(strings::MSG_START_CAD_IMPORT_NOT_STARTED);
-                    false
+        let Some(kind) = StartInputKind::detect(&input) else {
+            self.report_start_cad_mesh_error(GmshError::UnsupportedGeometry(
+                strings::msg_start_cad_unsupported_input(&input.display().to_string()),
+            ));
+            return false;
+        };
+        if !input.is_file() {
+            let message = match kind {
+                StartInputKind::Mesh => {
+                    strings::msg_mesh_file_missing(&input.display().to_string())
                 }
-            }
-            Some(StartInputKind::Cad) => {
-                self.generate_max_size_text = dialog.mesh_size_text.trim().to_string();
-                if let Err(error) = self.parse_generate_max_size() {
-                    let error = GmshError::InvalidParameter(error);
-                    self.push_gmsh_error(strings::MSG_START_CAD_FAILED, &error);
-                    self.set_start_cad_mesh_error(error.to_string());
+                StartInputKind::Cad => {
+                    strings::msg_geometry_file_missing(&input.display().to_string())
+                }
+            };
+            self.report_start_cad_mesh_error(GmshError::Io(message));
+            return false;
+        }
+        let project_dir = case_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let max_element_size = match kind {
+            StartInputKind::Mesh => {
+                if input.file_name().is_none() {
+                    self.report_start_cad_mesh_error(GmshError::Io(
+                        strings::MSG_CANNOT_IMPORT_NO_FILENAME.to_string(),
+                    ));
                     return false;
                 }
-                if self.request_generate_mesh_with_success(
+                None
+            }
+            StartInputKind::Cad => {
+                let max_element_size = match parse_mesh_size_text(&dialog.mesh_size_text) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.report_start_cad_mesh_error(GmshError::InvalidParameter(error));
+                        return false;
+                    }
+                };
+                if let Err(error) = mesh_generate::generated_mesh_target(&input, &project_dir) {
+                    self.report_start_cad_mesh_error(error);
+                    return false;
+                }
+                max_element_size
+            }
+        };
+        let started = match kind {
+            StartInputKind::Mesh => {
+                self.generate_max_size_text.clear();
+                self.begin_import_mesh(
+                    case_path.clone(),
+                    project_dir,
                     input,
+                    Some(StartSuccessTarget::MeshStep),
+                )
+            }
+            StartInputKind::Cad => {
+                self.generate_max_size_text = dialog.mesh_size_text.trim().to_string();
+                self.begin_generate_mesh(
+                    case_path.clone(),
+                    project_dir,
+                    input,
+                    max_element_size,
                     Some(StartSuccessTarget::CadSetupMaterial),
-                ) {
-                    true
-                } else {
+                )
+            }
+        };
+        if !started {
+            match kind {
+                StartInputKind::Mesh => {
+                    self.set_start_cad_mesh_error(strings::MSG_START_CAD_IMPORT_NOT_STARTED);
+                }
+                StartInputKind::Cad => {
                     self.set_start_cad_mesh_error(strings::MSG_START_CAD_GENERATE_NOT_STARTED);
-                    false
                 }
             }
-            None => {
-                let error = GmshError::UnsupportedGeometry(
-                    strings::msg_start_cad_unsupported_input(&input.display().to_string()),
-                );
-                self.push_gmsh_error(strings::MSG_START_CAD_FAILED, &error);
-                self.set_start_cad_mesh_error(error.to_string());
-                false
-            }
+            return false;
         }
+        self.start_cad_mesh_dialog = None;
+        self.install_new_case_state(case_path.clone());
+        // The Mesh job started before the new case was installed, so align its
+        // auto-advance revision baseline with the installed case.
+        if let Some(pending) = &mut self.pending_mesh_job
+            && pending.case_path == case_path
+        {
+            pending.start_step_revision = self.step_revision;
+        }
+        true
     }
 
     pub fn project(&self) -> Option<&ProjectState> {
@@ -1770,11 +1821,6 @@ impl AppState {
         self.workflow_step
     }
 
-    /// Alias for the current Workflow Step.
-    pub fn current_step(&self) -> WorkflowStep {
-        self.workflow_step
-    }
-
     /// Manually navigate to a Workflow Step; navigation never locks out.
     pub fn select_workflow_step(&mut self, step: WorkflowStep) {
         self.workflow_step = step;
@@ -1785,11 +1831,6 @@ impl AppState {
             WorkflowStep::Solve => self.select(TreeSelection::Solve),
             WorkflowStep::Results => self.select(TreeSelection::Results),
         }
-    }
-
-    /// Alias kept for callers that describe step selection as setting the step.
-    pub fn set_workflow_step(&mut self, step: WorkflowStep) {
-        self.select_workflow_step(step);
     }
 
     fn auto_advance_step(&mut self, step: WorkflowStep) {
@@ -2026,11 +2067,6 @@ impl AppState {
             }
             WorkflowStep::Results => StepStatus::Complete,
         }
-    }
-
-    /// Factual derived status, named after the Workflow Step model.
-    pub fn workflow_step_status(&self, step: WorkflowStep) -> StepStatus {
-        self.step_status(step)
     }
 
     /// Status shown by the stepper UI: the current ready/complete step is Active.
@@ -2281,17 +2317,7 @@ impl AppState {
     }
 
     pub fn parse_generate_max_size(&self) -> Result<Option<f64>, String> {
-        let trimmed = self.generate_max_size_text.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        let value: f64 = trimmed
-            .parse()
-            .map_err(|_| strings::ERR_MAX_SIZE_NUMBER.to_string())?;
-        if !value.is_finite() || value <= 0.0 {
-            return Err(strings::ERR_MAX_SIZE_POSITIVE.to_string());
-        }
-        Ok(Some(value))
+        parse_mesh_size_text(&self.generate_max_size_text)
     }
 
     pub fn generate_max_size_error(&self) -> Option<String> {
@@ -2719,20 +2745,34 @@ impl AppState {
             self.push_error(strings::MSG_CANNOT_IMPORT_MESH_WHILE_GENERATING);
             return false;
         }
-        if self.project.is_none() {
+        let Some(case_path) = self
+            .project
+            .as_ref()
+            .map(|project| project.case_path.clone())
+        else {
             self.push_error(strings::MSG_CANNOT_IMPORT_MESH_NO_CASE);
             return false;
-        }
+        };
         if !input.is_file() {
             let error = GmshError::Io(strings::msg_mesh_file_missing(&input.display().to_string()));
             self.push_gmsh_error("", &error);
             return false;
         }
+        let project_dir = self.project_dir();
+        self.begin_import_mesh(case_path, project_dir, input, start_success)
+    }
+
+    fn begin_import_mesh(
+        &mut self,
+        case_path: PathBuf,
+        project_dir: PathBuf,
+        input: PathBuf,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
             self.push_error(strings::MSG_CANNOT_IMPORT_NO_FILENAME);
             return false;
         };
-        let project_dir = self.project_dir();
         let target = project_dir.join(&file_name);
         if target.exists() && !mesh_import::same_file(&input, &target) {
             self.pending_mesh_overwrite = Some(PendingMeshOverwrite {
@@ -2744,7 +2784,13 @@ impl AppState {
             return true;
         }
         let allow_overwrite = target.exists();
-        self.start_import_mesh(input, project_dir, allow_overwrite, start_success)
+        self.start_import_mesh_job(
+            case_path,
+            project_dir,
+            input,
+            allow_overwrite,
+            start_success,
+        )
     }
 
     /// Request generating a Mesh from STEP/STP, BREP, or `.geo`.
@@ -2777,10 +2823,14 @@ impl AppState {
             self.push_error(strings::MSG_CANNOT_GENERATE_MESH_WHILE_GENERATING);
             return false;
         }
-        if self.project.is_none() {
+        let Some(case_path) = self
+            .project
+            .as_ref()
+            .map(|project| project.case_path.clone())
+        else {
             self.push_error(strings::MSG_CANNOT_GENERATE_MESH_NO_CASE);
             return false;
-        }
+        };
         let max_element_size = match self.parse_generate_max_size() {
             Ok(value) => value,
             Err(error) => {
@@ -2800,6 +2850,23 @@ impl AppState {
             return false;
         }
         let project_dir = self.project_dir();
+        self.begin_generate_mesh(
+            case_path,
+            project_dir,
+            geometry,
+            max_element_size,
+            start_success,
+        )
+    }
+
+    fn begin_generate_mesh(
+        &mut self,
+        case_path: PathBuf,
+        project_dir: PathBuf,
+        geometry: PathBuf,
+        max_element_size: Option<f64>,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let (target, _relative) =
             match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
                 Ok(target) => target,
@@ -2821,9 +2888,10 @@ impl AppState {
             });
             return true;
         }
-        self.start_generate_mesh(
-            geometry,
+        self.start_generate_mesh_job(
+            case_path,
             project_dir,
+            geometry,
             max_element_size,
             false,
             start_success,
@@ -2882,11 +2950,31 @@ impl AppState {
         allow_overwrite: bool,
         start_success: Option<StartSuccessTarget>,
     ) -> bool {
-        let Some(project) = self.project.as_ref() else {
+        let Some(case_path) = self
+            .project
+            .as_ref()
+            .map(|project| project.case_path.clone())
+        else {
             self.push_error(strings::MSG_CANNOT_IMPORT_MESH_NO_CASE);
             return false;
         };
-        let case_path = project.case_path.clone();
+        self.start_import_mesh_job(
+            case_path,
+            project_dir,
+            input,
+            allow_overwrite,
+            start_success,
+        )
+    }
+
+    fn start_import_mesh_job(
+        &mut self,
+        case_path: PathBuf,
+        project_dir: PathBuf,
+        input: PathBuf,
+        allow_overwrite: bool,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
             self.push_error(strings::MSG_CANNOT_IMPORT_NO_FILENAME);
             return false;
@@ -2945,11 +3033,33 @@ impl AppState {
         allow_overwrite: bool,
         start_success: Option<StartSuccessTarget>,
     ) -> bool {
-        let Some(project) = self.project.as_ref() else {
+        let Some(case_path) = self
+            .project
+            .as_ref()
+            .map(|project| project.case_path.clone())
+        else {
             self.push_error(strings::MSG_CANNOT_GENERATE_MESH_NO_CASE);
             return false;
         };
-        let case_path = project.case_path.clone();
+        self.start_generate_mesh_job(
+            case_path,
+            project_dir,
+            geometry,
+            max_element_size,
+            allow_overwrite,
+            start_success,
+        )
+    }
+
+    fn start_generate_mesh_job(
+        &mut self,
+        case_path: PathBuf,
+        project_dir: PathBuf,
+        geometry: PathBuf,
+        max_element_size: Option<f64>,
+        allow_overwrite: bool,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let (target, _relative) =
             match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
                 Ok(target) => target,
@@ -3049,13 +3159,19 @@ impl AppState {
     /// Apply New Analysis Case immediately (dirty confirmation already resolved).
     pub fn new_case_at(&mut self, case_path: impl Into<PathBuf>) {
         let case_path = case_path.into();
-        self.dirty_prompt = None;
-        self.pending_open = None;
         if let Some(pending) = self.pending_mesh_job.take() {
             self.jobs.cancel(pending.job_id);
         }
         self.pending_mesh_overwrite = None;
         self.mesh_task_state = None;
+        self.install_new_case_state(case_path);
+    }
+
+    /// Install a fresh draft Analysis Case without disturbing a Mesh job that
+    /// was already started for its `case_path`.
+    fn install_new_case_state(&mut self, case_path: PathBuf) {
+        self.dirty_prompt = None;
+        self.pending_open = None;
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
         self.open_cancelling = false;

@@ -202,9 +202,11 @@ fn outline_and_selectors_show_descriptors_and_filter_groups() {
             choice.label.contains(" · ") && choice.label.contains("(dim 1, tag ")
         })
     );
-    assert!(dirichlet_choices.iter().any(|choice| {
-        choice.label == "left · 左侧边 (x≈0) (dim 1, tag 1)" && choice.descriptor == "左侧边 (x≈0)"
-    }));
+    assert!(
+        dirichlet_choices
+            .iter()
+            .any(|choice| { choice.label == "left · 左侧边 (x≈0) (dim 1, tag 1)" })
+    );
     let traction_choices = harness.state().surface_traction_group_choices();
     assert_eq!(traction_choices, dirichlet_choices);
 
