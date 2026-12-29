@@ -8,6 +8,8 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 const DEFAULT_FOV_Y: f64 = FRAC_PI_4;
+pub(crate) const ISO_YAW: f64 = -FRAC_PI_4;
+pub(crate) const ISO_PITCH: f64 = 0.55;
 const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
 const ZOOM_RATE: f64 = 0.0015;
 const FIT_MARGIN: f64 = 1.25;
@@ -156,8 +158,8 @@ impl Default for Camera {
         Self {
             target: [0.0; 3],
             distance: 10.0,
-            yaw: -FRAC_PI_4,
-            pitch: 0.55,
+            yaw: ISO_YAW,
+            pitch: ISO_PITCH,
             fov_y: DEFAULT_FOV_Y,
             near: 0.1,
             far: 100.0,
@@ -223,6 +225,15 @@ impl Camera {
             right,
             up,
         }
+    }
+
+    /// Set the orbit angles directly for view-preset navigation.
+    pub fn set_view_angles(&mut self, yaw: f64, pitch: f64) {
+        if !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
+        self.yaw = yaw;
+        self.pitch = pitch.clamp(-FRAC_PI_2, FRAC_PI_2);
     }
 
     pub fn orbit(&mut self, dx_px: f64, dy_px: f64) {
