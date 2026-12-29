@@ -17,9 +17,9 @@ pub(crate) struct PreparedMesh {
 }
 
 pub(crate) fn prepare_mesh_view(mesh: Mesh, on_stage: &mut dyn FnMut(&str)) -> PreparedMesh {
-    on_stage("Computing mesh metrics…");
+    on_stage("正在计算 Mesh 指标…");
     let metrics = mesh_metrics::mesh_metrics(&mesh);
-    on_stage("Building picking index…");
+    on_stage("正在构建拾取索引…");
     let scene = Scene::from_mesh(&mesh);
     let triangle_count = scene.render.triangle_indices.len() / 3;
     let warnings = gpu_budget::large_mesh_warnings(
@@ -46,10 +46,7 @@ mod tests {
         let mesh = structured_quad(2, 2, 2.0, 2.0, false);
         let mut stages = Vec::new();
         let prepared = prepare_mesh_view(mesh, &mut |stage| stages.push(stage.to_string()));
-        assert_eq!(
-            stages,
-            vec!["Computing mesh metrics…", "Building picking index…"]
-        );
+        assert_eq!(stages, vec!["正在计算 Mesh 指标…", "正在构建拾取索引…"]);
         assert_eq!(prepared.metrics.domain_element_count, 4);
         assert_eq!(prepared.mesh.nodes.len(), 9);
         assert!(!prepared.scene.render.positions.is_empty());

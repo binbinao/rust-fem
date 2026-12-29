@@ -107,7 +107,7 @@ fn model_outline_groups_stages_physical_groups_and_collapses() {
     let mut harness = ui_harness(state);
     harness.run();
 
-    for stage in ["Mesh stage", "Setup stage", "Solve stage", "Results stage"] {
+    for stage in ["Mesh 阶段", "Setup 阶段", "Solve 阶段", "Results 阶段"] {
         assert!(
             harness.query_by_label(stage).is_some(),
             "expected stage section '{stage}'"
@@ -115,8 +115,8 @@ fn model_outline_groups_stages_physical_groups_and_collapses() {
     }
     // Physical Groups are grouped by dimension and show raw name + Geometry
     // Descriptor + dim/tag.
-    assert!(harness.query_by_label("Curves (dim 1)").is_some());
-    assert!(harness.query_by_label("Surfaces (dim 2)").is_some());
+    assert!(harness.query_by_label("曲线 (dim 1)").is_some());
+    assert!(harness.query_by_label("曲面 (dim 2)").is_some());
     assert!(
         harness
             .query_by_label("left · 左侧边 (x≈0) (dim 1, tag 1)")
@@ -135,7 +135,7 @@ fn model_outline_groups_stages_physical_groups_and_collapses() {
         "+ Surface Traction",
         "+ Nodal Force",
         "Body Force",
-        "Validation Summary",
+        "校验摘要",
         "Results",
     ] {
         assert!(
@@ -162,51 +162,51 @@ fn model_outline_groups_stages_physical_groups_and_collapses() {
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Setup);
 
     // Step navigation selects the Solve status item and shows its Inspector.
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Solve);
     assert_eq!(harness.state().selection(), TreeSelection::Solve);
-    assert!(harness.query_by_label("Solve Status Inspector").is_some());
+    assert!(harness.query_by_label("Solve 状态 Inspector").is_some());
     assert!(
         harness
-            .query_all_by_label("Check Model: not run")
+            .query_all_by_label("Check Model：未运行")
             .next()
             .is_some()
     );
 
     // Collapsing a stage hides its items and expanding restores them.
-    harness.get_by_label("Solve stage").click_accesskit();
+    harness.get_by_label("Solve 阶段").click_accesskit();
     harness.run();
-    assert!(harness.query_by_label("Validation Summary").is_none());
-    harness.get_by_label("Solve stage").click_accesskit();
+    assert!(harness.query_by_label("校验摘要").is_none());
+    harness.get_by_label("Solve 阶段").click_accesskit();
     harness.run();
-    assert!(harness.query_by_label("Validation Summary").is_some());
+    assert!(harness.query_by_label("校验摘要").is_some());
 
-    harness.get_by_label("Setup stage").click_accesskit();
+    harness.get_by_label("Setup 阶段").click_accesskit();
     harness.run();
     assert!(harness.query_by_label("Material").is_none());
     assert!(harness.query_by_label("+ Dirichlet").is_none());
     // Programmatic/step selection reveals the collapsed stage again.
-    harness.get_by_label("Workflow step Setup").click();
+    harness.get_by_label("流程步骤 Setup").click();
     harness.run();
     assert_eq!(harness.state().selection(), TreeSelection::Material);
     assert!(harness.query_by_label("Material").is_some());
     assert!(harness.query_by_label("+ Dirichlet").is_some());
-    harness.get_by_label("Setup stage").click_accesskit();
+    harness.get_by_label("Setup 阶段").click_accesskit();
     harness.run();
     assert!(harness.query_by_label("Material").is_none());
-    harness.get_by_label("Setup stage").click_accesskit();
+    harness.get_by_label("Setup 阶段").click_accesskit();
     harness.run();
     assert!(harness.query_by_label("Material").is_some());
 
-    harness.get_by_label("Mesh stage").click_accesskit();
+    harness.get_by_label("Mesh 阶段").click_accesskit();
     harness.run();
-    assert!(harness.query_by_label("Curves (dim 1)").is_none());
+    assert!(harness.query_by_label("曲线 (dim 1)").is_none());
     harness
         .state_mut()
         .select(TreeSelection::PhysicalGroup(left_index));
     harness.run();
-    assert!(harness.query_by_label("Curves (dim 1)").is_some());
+    assert!(harness.query_by_label("曲线 (dim 1)").is_some());
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Mesh);
 
     // The Results item may be below the visible fold of the scrollable
@@ -226,23 +226,19 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
     harness.run();
 
     // Material uses sectioned fields with a unit suffix and inline errors.
-    assert!(
-        harness
-            .query_by_label("Material properties section")
-            .is_some()
-    );
-    assert!(harness.query_by_label("Elasticity section").is_some());
-    let e_field = harness.get_by_label("Young's modulus (Pa)");
+    assert!(harness.query_by_label("Material 属性 分区").is_some());
+    assert!(harness.query_by_label("弹性类型 分区").is_some());
+    let e_field = harness.get_by_label("杨氏模量 (Pa)");
     e_field.click();
     e_field.set_text_value_accesskit("0");
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("finite and positive")
+            .query_all_by_label_contains("有限正数")
             .next()
             .is_some()
     );
-    let e_field = harness.get_by_label("Young's modulus (Pa)");
+    let e_field = harness.get_by_label("杨氏模量 (Pa)");
     e_field.click();
     e_field.set_text_value_accesskit("210000000000");
     harness.run();
@@ -252,9 +248,9 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
     harness.get_by_label("Body Force").click();
     harness.run();
     assert_eq!(harness.state().selection(), TreeSelection::BodyForce);
-    assert!(harness.query_by_label("Body Force section").is_some());
-    assert!(harness.query_by_label("Body force X (N/m³)").is_some());
-    assert!(harness.query_by_label("Body force Z (N/m³)").is_none());
+    assert!(harness.query_by_label("Body Force 分区").is_some());
+    assert!(harness.query_by_label("Body Force X (N/m³)").is_some());
+    assert!(harness.query_by_label("Body Force Z (N/m³)").is_none());
     harness.state_mut().select(TreeSelection::Material);
     harness.run();
 
@@ -263,29 +259,29 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
     harness.run();
     let dirichlet_count = harness.state().project().unwrap().config().dirichlet.len();
     assert_eq!(dirichlet_count, 2);
-    assert!(harness.query_by_label("Target section").is_some());
-    assert!(harness.query_by_label("Components section").is_some());
-    assert!(harness.query_by_label("Value section").is_some());
-    assert!(harness.query_by_label("Value (m)").is_some());
+    assert!(harness.query_by_label("目标 分区").is_some());
+    assert!(harness.query_by_label("分量 分区").is_some());
+    assert!(harness.query_by_label("值 分区").is_some());
+    assert!(harness.query_by_label("值 (m)").is_some());
 
-    harness.get_by_label("Delete Boundary Condition").click();
+    harness.get_by_label("删除 Boundary Condition").click();
     harness.run();
     assert_eq!(
         harness.state().project().unwrap().config().dirichlet.len(),
         dirichlet_count
     );
-    assert!(harness.query_by_label("Confirm Delete").is_some());
-    harness.get_by_label("Cancel").click();
+    assert!(harness.query_by_label("确认删除").is_some());
+    harness.get_by_label("取消").click();
     harness.run();
     assert_eq!(
         harness.state().project().unwrap().config().dirichlet.len(),
         dirichlet_count
     );
-    assert!(harness.query_by_label("Confirm Delete").is_none());
+    assert!(harness.query_by_label("确认删除").is_none());
 
-    harness.get_by_label("Delete Boundary Condition").click();
+    harness.get_by_label("删除 Boundary Condition").click();
     harness.run();
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("确认删除").click();
     harness.run();
     assert_eq!(
         harness.state().project().unwrap().config().dirichlet.len(),
@@ -304,9 +300,9 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
         .surface_tractions
         .len();
     assert_eq!(traction_count, 2);
-    assert!(harness.query_by_label("Traction section").is_some());
+    assert!(harness.query_by_label("面力 分区").is_some());
     harness
-        .get_by_label("Delete Surface Traction")
+        .get_by_label("删除 Surface Traction")
         .click_accesskit();
     harness.run();
     assert_eq!(
@@ -319,7 +315,7 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
             .len(),
         traction_count
     );
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("确认删除").click();
     harness.run();
     assert_eq!(
         harness
@@ -343,8 +339,8 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
         .nodal_forces
         .len();
     assert_eq!(nodal_count, 1);
-    assert!(harness.query_by_label("Force section").is_some());
-    harness.get_by_label("Delete Nodal Force").click_accesskit();
+    assert!(harness.query_by_label("力分量 分区").is_some());
+    harness.get_by_label("删除 Nodal Force").click_accesskit();
     harness.run();
     assert_eq!(
         harness
@@ -356,7 +352,7 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
             .len(),
         nodal_count
     );
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("确认删除").click();
     harness.run();
     assert_eq!(
         harness
@@ -391,21 +387,21 @@ fn side_panel_collapse_state_is_resizable_and_persisted() {
     harness.run();
     assert!(harness.query_by_label("Model Outline").is_some());
     assert!(harness.query_by_label("Inspector").is_some());
-    assert!(harness.query_by_label("Collapse Model Outline").is_some());
-    assert!(harness.query_by_label("Collapse Inspector").is_some());
+    assert!(harness.query_by_label("折叠 Model Outline").is_some());
+    assert!(harness.query_by_label("折叠 Inspector").is_some());
 
-    harness.get_by_label("Collapse Model Outline").click();
+    harness.get_by_label("折叠 Model Outline").click();
     harness.run();
-    assert!(harness.query_by_label("Expand Model Outline").is_some());
+    assert!(harness.query_by_label("展开 Model Outline").is_some());
     assert!(harness.query_by_label("Model Outline").is_none());
     assert!(harness.query_by_label("Inspector").is_some());
     let preferences = PreferencesStore::new(&prefs_file).load();
     assert!(preferences.outline_collapsed);
     assert!(!preferences.inspector_collapsed);
 
-    harness.get_by_label("Collapse Inspector").click();
+    harness.get_by_label("折叠 Inspector").click();
     harness.run();
-    assert!(harness.query_by_label("Expand Inspector").is_some());
+    assert!(harness.query_by_label("展开 Inspector").is_some());
     assert!(harness.query_by_label("Inspector").is_none());
     let preferences = PreferencesStore::new(&prefs_file).load();
     assert!(preferences.outline_collapsed);
@@ -415,20 +411,20 @@ fn side_panel_collapse_state_is_resizable_and_persisted() {
     drop(harness);
     let mut reloaded = ui_harness(make_state());
     reloaded.run();
-    assert!(reloaded.query_by_label("Expand Model Outline").is_some());
-    assert!(reloaded.query_by_label("Expand Inspector").is_some());
+    assert!(reloaded.query_by_label("展开 Model Outline").is_some());
+    assert!(reloaded.query_by_label("展开 Inspector").is_some());
     assert!(reloaded.query_by_label("Model Outline").is_none());
     assert!(reloaded.query_by_label("Inspector").is_none());
 
-    reloaded.get_by_label("Expand Model Outline").click();
+    reloaded.get_by_label("展开 Model Outline").click();
     reloaded.run();
     assert!(reloaded.query_by_label("Model Outline").is_some());
-    assert!(reloaded.query_by_label("Expand Inspector").is_some());
+    assert!(reloaded.query_by_label("展开 Inspector").is_some());
     let preferences = PreferencesStore::new(&prefs_file).load();
     assert!(!preferences.outline_collapsed);
     assert!(preferences.inspector_collapsed);
 
-    reloaded.get_by_label("Expand Inspector").click();
+    reloaded.get_by_label("展开 Inspector").click();
     reloaded.run();
     assert!(reloaded.query_by_label("Inspector").is_some());
     let preferences = PreferencesStore::new(&prefs_file).load();

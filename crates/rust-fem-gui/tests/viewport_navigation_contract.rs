@@ -133,20 +133,20 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
         harness.state().viewport().active_preset(),
         Some(ViewPreset::Iso)
     );
-    for label in ["Fit", "Front", "Top", "Right", "Iso"] {
+    for label in ["适配", "前视", "顶视", "右视", "等轴测"] {
         assert_button_accessible(&harness, label);
     }
-    for label in ["X axis view", "Y axis view", "Z axis view"] {
+    for label in ["X 轴视图", "Y 轴视图", "Z 轴视图"] {
         assert_button_accessible(&harness, label);
     }
     assert!(harness.query_by_label("XY").is_none());
-    assert!(harness.query_by_label("Scale").is_none());
+    assert!(harness.query_by_label("比例尺").is_none());
 
     for (label, preset) in [
-        ("Front", ViewPreset::Front),
-        ("Top", ViewPreset::Top),
-        ("Right", ViewPreset::Right),
-        ("Iso", ViewPreset::Iso),
+        ("前视", ViewPreset::Front),
+        ("顶视", ViewPreset::Top),
+        ("右视", ViewPreset::Right),
+        ("等轴测", ViewPreset::Iso),
     ] {
         harness.get_by_role_and_label(Role::Button, label).click();
         harness.run();
@@ -157,7 +157,7 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
         );
     }
 
-    harness.get_by_role_and_label(Role::Button, "Fit").click();
+    harness.get_by_role_and_label(Role::Button, "适配").click();
     harness.run();
     assert_eq!(
         harness.state().viewport().active_preset(),
@@ -165,7 +165,7 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
     );
 
     harness
-        .get_by_role_and_label(Role::Button, "Z axis view")
+        .get_by_role_and_label(Role::Button, "Z 轴视图")
         .click();
     harness.run();
     assert_eq!(
@@ -174,7 +174,7 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
     );
 
     harness
-        .get_by_role_and_label(Role::Button, "X axis view")
+        .get_by_role_and_label(Role::Button, "X 轴视图")
         .click();
     harness.run();
     assert_eq!(
@@ -183,7 +183,7 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
     );
 
     harness
-        .get_by_role_and_label(Role::Button, "Y axis view")
+        .get_by_role_and_label(Role::Button, "Y 轴视图")
         .click();
     harness.run();
     assert_eq!(
@@ -194,7 +194,7 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
     // F still fits the view and preserves the chosen orientation.
     harness.state_mut().viewport_mut().orbit(25.0, -10.0);
     assert_eq!(harness.state().viewport().active_preset(), None);
-    harness.get_by_role_and_label(Role::Button, "Front").click();
+    harness.get_by_role_and_label(Role::Button, "前视").click();
     harness.run();
     let target_after_click = harness
         .state()
@@ -239,11 +239,11 @@ fn two_d_view_shows_xy_controls_axes_and_scale_reference() {
         harness.state().viewport().active_preset(),
         Some(ViewPreset::Xy)
     );
-    assert_button_accessible(&harness, "Fit");
+    assert_button_accessible(&harness, "适配");
     assert_button_accessible(&harness, "XY");
-    assert_button_accessible(&harness, "X axis view");
-    assert_button_accessible(&harness, "Y axis view");
-    for absent in ["Front", "Top", "Right", "Iso", "Z axis view"] {
+    assert_button_accessible(&harness, "X 轴视图");
+    assert_button_accessible(&harness, "Y 轴视图");
+    for absent in ["前视", "顶视", "右视", "等轴测", "Z 轴视图"] {
         assert!(
             harness
                 .query_by_role_and_label(Role::Button, absent)
@@ -251,7 +251,7 @@ fn two_d_view_shows_xy_controls_axes_and_scale_reference() {
             "{absent} should not be offered in 2D"
         );
     }
-    assert!(harness.query_by_label("Scale").is_some());
+    assert!(harness.query_by_label("比例尺").is_some());
     let chrome = harness
         .state()
         .viewport()
@@ -274,7 +274,7 @@ fn two_d_view_shows_xy_controls_axes_and_scale_reference() {
     harness.state_mut().viewport_mut().orbit(80.0, 30.0);
     harness.run();
     harness
-        .get_by_role_and_label(Role::Button, "X axis view")
+        .get_by_role_and_label(Role::Button, "X 轴视图")
         .click();
     harness.run();
     assert_eq!(

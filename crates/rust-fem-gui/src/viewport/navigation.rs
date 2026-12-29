@@ -3,6 +3,7 @@
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use super::camera::{Camera, CameraBasis, ISO_PITCH, ISO_YAW};
+use crate::ui::strings;
 
 /// World coordinate axis shown by the orientation indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,11 +62,11 @@ impl ViewPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Front => "Front",
-            Self::Top => "Top",
-            Self::Right => "Right",
-            Self::Iso => "Iso",
-            Self::Xy => "XY",
+            Self::Front => strings::PRESET_FRONT,
+            Self::Top => strings::PRESET_TOP,
+            Self::Right => strings::PRESET_RIGHT,
+            Self::Iso => strings::PRESET_ISO,
+            Self::Xy => strings::PRESET_XY,
         }
     }
 
@@ -399,10 +400,10 @@ mod tests {
         assert!(!ViewPreset::Xy.supported_by(3));
         assert!(ViewPreset::Front.supported_by(3));
         assert!(!ViewPreset::Front.supported_by(2));
-        assert_eq!(ViewPreset::Front.label(), "Front");
-        assert_eq!(ViewPreset::Top.label(), "Top");
-        assert_eq!(ViewPreset::Right.label(), "Right");
-        assert_eq!(ViewPreset::Iso.label(), "Iso");
+        assert_eq!(ViewPreset::Front.label(), "前视");
+        assert_eq!(ViewPreset::Top.label(), "顶视");
+        assert_eq!(ViewPreset::Right.label(), "右视");
+        assert_eq!(ViewPreset::Iso.label(), "等轴测");
         assert_eq!(ViewPreset::Xy.label(), "XY");
         assert_abs_diff_eq!(ViewPreset::Top.yaw_pitch().1, FRAC_PI_2, epsilon = 1e-12);
         assert_abs_diff_eq!(ViewPreset::Xy.yaw_pitch().1, FRAC_PI_2, epsilon = 1e-12);

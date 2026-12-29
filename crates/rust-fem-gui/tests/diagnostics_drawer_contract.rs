@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use rust_fem_gui::app::{AppState, DiagnosticFilter, TreeSelection};
@@ -197,7 +198,7 @@ fn diagnostics_drawer_defaults_collapsed_and_persists_expanded_state() {
     harness.run();
     assert!(!harness.state().diagnostics_expanded());
     assert!(harness.query_by_label("Diagnostics Drawer").is_some());
-    for label in ["All", "Errors", "Warnings", "Info", "Clear"] {
+    for label in ["全部", "错误", "警告", "信息", "清除"] {
         assert!(
             harness.query_by_label(label).is_none(),
             "'{label}' should not be visible while the drawer is collapsed"
@@ -208,7 +209,7 @@ fn diagnostics_drawer_defaults_collapsed_and_persists_expanded_state() {
     harness.get_by_label("Diagnostics Drawer").click();
     harness.run();
     assert!(harness.state().diagnostics_expanded());
-    for label in ["All", "Errors", "Warnings", "Info", "Clear"] {
+    for label in ["全部", "错误", "警告", "信息", "清除"] {
         assert!(
             harness.query_by_label(label).is_some(),
             "'{label}' should be visible while the drawer is expanded"
@@ -220,13 +221,13 @@ fn diagnostics_drawer_defaults_collapsed_and_persists_expanded_state() {
     let mut reloaded = ui_harness(make_state());
     reloaded.run();
     assert!(reloaded.state().diagnostics_expanded());
-    assert!(reloaded.query_by_label("All").is_some());
+    assert!(reloaded.query_by_label("全部").is_some());
 
     reloaded.get_by_label("Diagnostics Drawer").click();
     reloaded.run();
     assert!(!reloaded.state().diagnostics_expanded());
     assert!(!PreferencesStore::new(&file).load().diagnostics_expanded);
-    assert!(reloaded.query_by_label("All").is_none());
+    assert!(reloaded.query_by_label("全部").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -252,7 +253,7 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("body force z component hidden")
+            .query_by_label_contains("Body Force z 分量已隐藏")
             .is_some()
     );
     assert!(
@@ -262,21 +263,21 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("Opened Analysis Case")
+            .query_by_label_contains("已打开 Analysis Case")
             .is_some()
     );
 
     // Details are expandable and expose structured fields not on the main row.
-    assert!(harness.query_by_label_contains("Phase:").is_none());
+    assert!(harness.query_by_label_contains("阶段: general").is_none());
     harness
-        .query_all_by_label("Details")
+        .query_all_by_label("详情")
         .next()
-        .expect("a Details disclosure per diagnostic")
+        .expect("a 详情 disclosure per diagnostic")
         .click();
     harness.run();
-    assert!(harness.query_by_label_contains("Phase:").is_some());
+    assert!(harness.query_by_label_contains("阶段: general").is_some());
 
-    harness.get_by_label("Errors").click();
+    harness.get_by_role_and_label(Role::Button, "错误").click();
     harness.run();
     assert_eq!(
         harness.state().diagnostic_filter(),
@@ -289,16 +290,16 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("body force z component hidden")
+            .query_by_label_contains("Body Force z 分量已隐藏")
             .is_none()
     );
     assert!(
         harness
-            .query_by_label_contains("Opened Analysis Case")
+            .query_by_label_contains("已打开 Analysis Case")
             .is_none()
     );
 
-    harness.get_by_label("Warnings").click();
+    harness.get_by_role_and_label(Role::Button, "警告").click();
     harness.run();
     assert_eq!(
         harness.state().diagnostic_filter(),
@@ -306,7 +307,7 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("body force z component hidden")
+            .query_by_label_contains("Body Force z 分量已隐藏")
             .is_some()
     );
     assert!(
@@ -316,16 +317,16 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("Opened Analysis Case")
+            .query_by_label_contains("已打开 Analysis Case")
             .is_none()
     );
 
-    harness.get_by_label("Info").click();
+    harness.get_by_role_and_label(Role::Button, "信息").click();
     harness.run();
     assert_eq!(harness.state().diagnostic_filter(), DiagnosticFilter::Info);
     assert!(
         harness
-            .query_by_label_contains("Opened Analysis Case")
+            .query_by_label_contains("已打开 Analysis Case")
             .is_some()
     );
     assert!(
@@ -335,16 +336,16 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("body force z component hidden")
+            .query_by_label_contains("Body Force z 分量已隐藏")
             .is_none()
     );
 
-    harness.get_by_label("All").click();
+    harness.get_by_role_and_label(Role::Button, "全部").click();
     harness.run();
     assert_eq!(harness.state().diagnostic_filter(), DiagnosticFilter::All);
     assert!(
         harness
-            .query_by_label_contains("body force z component hidden")
+            .query_by_label_contains("Body Force z 分量已隐藏")
             .is_some()
     );
     assert!(
@@ -354,12 +355,12 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     );
     assert!(
         harness
-            .query_by_label_contains("Opened Analysis Case")
+            .query_by_label_contains("已打开 Analysis Case")
             .is_some()
     );
 
     // Clearing the visible diagnostics keeps validation and Step Blocker state.
-    harness.get_by_label("Clear").click();
+    harness.get_by_label("清除").click();
     harness.run();
     assert!(harness.state().diagnostics().is_empty());
     assert_eq!(
@@ -369,21 +370,17 @@ fn diagnostics_drawer_filters_details_and_clear_preserve_blockers() {
     assert_eq!(harness.state().context_blocker(), Some(blocker_before));
     assert!(
         harness
-            .query_by_label_contains("Check Model failed")
+            .query_by_label_contains("Check Model 未通过")
             .is_some()
     );
-    assert!(harness.query_by_label("Fix Validation Issue").is_some());
-    assert!(
-        harness
-            .query_by_label_contains("No diagnostics yet.")
-            .is_some()
-    );
+    assert!(harness.query_by_label("修复校验问题").is_some());
+    assert!(harness.query_by_label_contains("暂无诊断。").is_some());
 
     // The context banner still links to the active validation target.
     harness.state_mut().select(TreeSelection::Mesh);
     harness.run();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Mesh);
-    harness.get_by_label("Fix Validation Issue").click();
+    harness.get_by_label("修复校验问题").click();
     harness.run();
     assert_eq!(harness.state().selection(), TreeSelection::Dirichlet(0));
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Setup);
@@ -408,7 +405,7 @@ fn diagnostics_drawer_target_jump_focuses_outline_inspector_and_workflow_step() 
     );
 
     let jump = harness
-        .query_all_by_label("Go to Target")
+        .query_all_by_label("跳转到目标")
         .next()
         .expect("validation diagnostic exposes a target jump");
     jump.click();
@@ -452,27 +449,23 @@ fn job_progress_and_cancel_controls_surface_near_actions_and_app_bar() {
     let mut harness = ui_harness(state);
     harness.step();
     harness.step();
-    assert!(harness.query_by_label("Generating Mesh…").is_some());
+    assert!(harness.query_by_label("正在生成 Mesh…").is_some());
+    assert!(harness.query_by_label("正在启动 Mesh 生成…").is_some());
+    assert!(harness.query_by_label("取消生成").is_some());
     assert!(
         harness
-            .query_by_label("Starting Mesh generation…")
-            .is_some()
-    );
-    assert!(harness.query_by_label("Cancel Generate").is_some());
-    assert!(
-        harness
-            .query_by_label("Mesh Generate: Starting Mesh generation…")
+            .query_by_label("Mesh 生成: 正在启动 Mesh 生成…")
             .is_some(),
         "App Bar shows the running Mesh job stage"
     );
     // Primary chrome remains present while progress is shown.
-    for label in ["Save", "Theme: Dark", "Workflow step Solve"] {
+    for label in ["保存", "主题: 深色", "流程步骤 Solve"] {
         assert!(
             harness.query_by_label(label).is_some(),
             "primary chrome label '{label}' should remain visible"
         );
     }
-    harness.get_by_label("Cancel Generate").click();
+    harness.get_by_label("取消生成").click();
     harness.step();
     harness.step();
     assert!(harness.state().mesh_task_state().unwrap().is_cancelling());
@@ -492,20 +485,18 @@ fn job_progress_and_cancel_controls_surface_near_actions_and_app_bar() {
     let mut harness = ui_harness(state);
     harness.step();
     harness.step();
-    assert!(harness.query_all_by_label("Solving…").next().is_some());
+    assert!(harness.query_all_by_label("正在求解…").next().is_some());
     assert!(
         harness
-            .query_all_by_label_contains("Solving linear system…")
+            .query_all_by_label_contains("正在求解线性系统…")
             .next()
             .is_some()
     );
     assert!(
-        harness
-            .query_by_label("Solve: Solving linear system…")
-            .is_some(),
+        harness.query_by_label("Solve: 正在求解线性系统…").is_some(),
         "App Bar shows the running Solve stage"
     );
-    for label in ["Save", "Theme: Dark", "Workflow step Results"] {
+    for label in ["保存", "主题: 深色", "流程步骤 Results"] {
         assert!(
             harness.query_by_label(label).is_some(),
             "primary chrome label '{label}' should remain visible"

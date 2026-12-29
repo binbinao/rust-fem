@@ -216,7 +216,7 @@ fn opening_phase_field_cases_shows_cli_diagnostic_and_preserves_current_project(
 
         let message = last_error_containing(&state, "Phase-Field Fracture");
         assert!(
-            message.contains("desktop GUI"),
+            message.contains("桌面 GUI"),
             "{label}: diagnostic should identify GUI rejection, got: {message}"
         );
         assert!(
@@ -231,7 +231,7 @@ fn opening_phase_field_cases_shows_cli_diagnostic_and_preserves_current_project(
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("use the rust-fem CLI")
+            .query_all_by_label_contains("使用 rust-fem CLI")
             .next()
             .is_some(),
         "rejection diagnostic should be visible in the Diagnostics Drawer"

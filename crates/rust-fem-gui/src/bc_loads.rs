@@ -11,6 +11,7 @@ use rust_fem::validation::{ValidationCode, ValidationIssue, ValidationTarget, va
 
 use crate::app::{AppState, TreeSelection};
 use crate::geometry_descriptor;
+use crate::ui::strings;
 use crate::viewport::Highlight;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +46,7 @@ pub fn physical_group_key(group: &PhysicalGroup, all_groups: &[PhysicalGroup]) -
 }
 
 pub fn physical_group_label(group: &PhysicalGroup, descriptor: &str) -> String {
-    let name = group.name.as_deref().unwrap_or("(unnamed)");
+    let name = group.name.as_deref().unwrap_or(strings::GROUP_UNNAMED);
     format!(
         "{name} · {descriptor} (dim {}, tag {})",
         group.dimension, group.tag
@@ -158,9 +159,9 @@ fn parse_optional_f64(text: &str) -> Result<Option<f64>, &'static str> {
     }
     let value = trimmed
         .parse::<f64>()
-        .map_err(|_| "Value must be a number")?;
+        .map_err(|_| strings::ERR_VALUE_NOT_NUMBER)?;
     if !value.is_finite() {
-        return Err("Value must be finite");
+        return Err(strings::ERR_VALUE_NOT_FINITE);
     }
     Ok(Some(value))
 }
@@ -170,9 +171,11 @@ fn parse_component_text(text: &str) -> Result<f64, &'static str> {
     if trimmed.is_empty() {
         return Ok(0.0);
     }
-    let value = trimmed.parse::<f64>().map_err(|_| "Must be a number")?;
+    let value = trimmed
+        .parse::<f64>()
+        .map_err(|_| strings::ERR_MUST_BE_NUMBER)?;
     if !value.is_finite() {
-        return Err("Must be a finite number");
+        return Err(strings::ERR_MUST_BE_FINITE_NUMBER);
     }
     Ok(value)
 }
@@ -185,17 +188,17 @@ fn parse_optional_usize(text: &str) -> Result<Option<usize>, &'static str> {
     trimmed
         .parse::<usize>()
         .map(Some)
-        .map_err(|_| "Node must be a non-negative integer")
+        .map_err(|_| strings::ERR_NODE_NON_NEGATIVE_INTEGER)
 }
 
 fn parse_required_usize(text: &str) -> Result<usize, &'static str> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Err("Node is required");
+        return Err(strings::ERR_NODE_REQUIRED);
     }
     trimmed
         .parse::<usize>()
-        .map_err(|_| "Node must be a non-negative integer")
+        .map_err(|_| strings::ERR_NODE_NON_NEGATIVE_INTEGER)
 }
 
 fn dirichlet_draft(index: usize, spec: &DirichletSpec) -> DirichletDraft {
@@ -256,7 +259,7 @@ fn axis_label(component: usize) -> String {
 
 fn components_label(components: &[usize]) -> String {
     if components.is_empty() {
-        return "(none)".into();
+        return strings::ERR_NO_COMPONENTS.into();
     }
     components
         .iter()
@@ -1117,9 +1120,9 @@ impl AppState {
         };
         let target = match (&spec.group, spec.node) {
             (Some(group), None) => group.clone(),
-            (None, Some(node)) => format!("node {node}"),
-            (Some(group), Some(node)) => format!("{group} + node {node}"),
-            (None, None) => "(no target)".into(),
+            (None, Some(node)) => format!("节点 {node}"),
+            (Some(group), Some(node)) => format!("{group} + 节点 {node}"),
+            (None, None) => strings::ERR_NO_TARGET.into(),
         };
         format!(
             "{target} · {} · {}",
@@ -1137,7 +1140,7 @@ impl AppState {
             return "Surface Traction".into();
         };
         let group = if spec.group.is_empty() {
-            "(no group)"
+            strings::ERR_NO_GROUP
         } else {
             spec.group.as_str()
         };
@@ -1156,7 +1159,7 @@ impl AppState {
             return "Nodal Force".into();
         };
         format!(
-            "node {} · [{}, {}, {}]",
+            "节点 {} · [{}, {}, {}]",
             spec.node, spec.force[0], spec.force[1], spec.force[2]
         )
     }

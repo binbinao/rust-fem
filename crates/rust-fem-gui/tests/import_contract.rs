@@ -181,7 +181,7 @@ fn import_2_2_ascii_without_gmsh_updates_project_persistence_and_ui() {
     assert!(state.is_importing_mesh());
     assert_eq!(
         state.import_state().map(|import| import.stage()),
-        Some("Starting Mesh import…")
+        Some("正在启动 Mesh 导入…")
     );
     state.poll_jobs();
     assert!(!state.is_importing_mesh());
@@ -201,7 +201,7 @@ fn import_2_2_ascii_without_gmsh_updates_project_persistence_and_ui() {
     assert!(
         diagnostics_contain(
             &state,
-            "Mesh loaded: 4 nodes / 2 elements — run Check Model"
+            "Mesh 已加载：4 个节点 / 2 个单元 — 请运行 Check Model"
         ),
         "import log should mention counts and Check Model"
     );
@@ -209,7 +209,7 @@ fn import_2_2_ascii_without_gmsh_updates_project_persistence_and_ui() {
         state
             .diagnostics()
             .iter()
-            .any(|d| d.message.contains("Reading Gmsh 2.2 ASCII Mesh"))
+            .any(|d| d.message.contains("正在读取 Gmsh 2.2 ASCII Mesh"))
     );
 
     state.save().unwrap();
@@ -219,22 +219,22 @@ fn import_2_2_ascii_without_gmsh_updates_project_persistence_and_ui() {
 
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_all_by_label("Nodes: 4").next().is_some());
+    assert!(harness.query_all_by_label("节点: 4").next().is_some());
     assert!(
         harness
-            .query_all_by_label_contains("Bounding box diagonal:")
+            .query_all_by_label_contains("包围盒对角线:")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Max element size:")
+            .query_all_by_label_contains("最大单元尺寸:")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Assumes consistent SI units")
+            .query_all_by_label_contains("假定使用一致的 SI 单位")
             .next()
             .is_some()
     );
@@ -312,11 +312,11 @@ fn import_4_x_converts_via_fake_gmsh_and_persists_2_2_mesh() {
     assert!(saved_mesh.contains("2.2 0 8"));
     assert!(saved_mesh.contains("$PhysicalNames"));
     assert!(diagnostics_contain(&state, "fake conversion starting"));
-    assert!(diagnostics_contain(&state, "Using Gmsh 5.0.0-fake"));
-    assert!(diagnostics_contain(&state, "Converted Mesh"));
+    assert!(diagnostics_contain(&state, "使用 Gmsh 5.0.0-fake"));
+    assert!(diagnostics_contain(&state, "已将 Mesh"));
     assert!(diagnostics_contain(
         &state,
-        "Mesh loaded: 4 nodes / 2 elements — run Check Model"
+        "Mesh 已加载：4 个节点 / 2 个单元 — 请运行 Check Model"
     ));
     assert!(
         std::fs::read_dir(&project)
@@ -418,9 +418,9 @@ fn overwrite_prompt_cancel_preserves_old_mesh_and_target_file() {
 
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_by_label("Mesh file already exists").is_some());
-    assert!(harness.query_by_label("Overwrite").is_some());
-    harness.get_by_label("Cancel").click();
+    assert!(harness.query_by_label("Mesh 文件已存在").is_some());
+    assert!(harness.query_by_label("覆盖").is_some());
+    harness.get_by_label("取消").click();
     harness.run();
     assert!(harness.state().mesh_overwrite_prompt().is_none());
     assert_eq!(
@@ -497,8 +497,8 @@ fn overwrite_failure_preserves_existing_target_and_current_mesh() {
         old_target
     );
     let error = last_error(&state);
-    assert!(error.contains("Mesh import failed"), "got: {error}");
-    assert!(error.contains("failed to parse Mesh"), "got: {error}");
+    assert!(error.contains("Mesh 导入失败"), "got: {error}");
+    assert!(error.contains("解析 Mesh 失败"), "got: {error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -523,7 +523,7 @@ fn import_parse_errors_preserve_old_mesh_and_log_error() {
     assert!(!state.is_dirty());
     assert!(!project.join("broken.msh").exists());
     let error = last_error(&state);
-    assert!(error.contains("failed to parse Mesh"), "got: {error}");
+    assert!(error.contains("解析 Mesh 失败"), "got: {error}");
     assert!(error.contains("finite"), "got: {error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -549,7 +549,7 @@ fn missing_gmsh_import_gives_install_guidance_and_preserves_mesh() {
     assert!(!state.is_dirty());
     assert!(!project.join("v42.msh").exists());
     let error = last_error(&state);
-    assert!(error.contains("Gmsh CLI not found"), "got: {error}");
+    assert!(error.contains("未找到 Gmsh CLI"), "got: {error}");
     assert!(error.contains("brew install gmsh"), "got: {error}");
     assert!(error.contains("RUST_FEM_GMSH"), "got: {error}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -622,7 +622,7 @@ exit 7"#,
     assert!(!project.join("v42.msh").exists());
     let error = last_error(&state);
     assert!(error.contains("convert"), "got: {error}");
-    assert!(error.contains("exit code 7"), "got: {error}");
+    assert!(error.contains("退出码 7"), "got: {error}");
     assert!(error.contains("stderr boom"), "got: {error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -651,7 +651,7 @@ fn gmsh_spawn_failure_reports_structured_error() {
     state.poll_jobs();
     assert_eq!(state.project().unwrap().mesh().unwrap().nodes.len(), 85);
     let error = last_error(&state);
-    assert!(error.contains("failed to start Gmsh"), "got: {error}");
+    assert!(error.contains("启动 Gmsh 可执行文件"), "got: {error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -662,12 +662,12 @@ fn import_requires_open_case_and_button_is_disabled_without_project() {
     let input = write_file(&source_dir, "grid.msh", SIMPLE_2D_MSH);
     state.request_import_mesh(&input);
     assert!(state.project().is_none());
-    assert!(last_error(&state).contains("open or create an Analysis Case"));
+    assert!(last_error(&state).contains("请先打开或新建 Analysis Case"));
     let _ = std::fs::remove_dir_all(&source_dir);
 
     let mut harness = ui_harness(state);
     harness.run();
-    let import = harness.get_by_label("Import Mesh");
+    let import = harness.get_by_label("导入 Mesh");
     assert!(import.accesskit_node().is_disabled());
 }
 
@@ -701,15 +701,15 @@ fn open_case_progress_ui_exposes_cancel_load() {
 
     let mut harness = ui_harness(state);
     harness.step();
-    assert!(harness.query_by_label("Loading Mesh…").is_some());
-    assert!(harness.query_by_label("Cancel Load").is_some());
-    harness.get_by_label("Cancel Load").click();
+    assert!(harness.query_by_label("正在加载 Mesh…").is_some());
+    assert!(harness.query_by_label("取消加载").is_some());
+    harness.get_by_label("取消加载").click();
     harness.step();
     assert!(harness.state().is_cancelling_mesh_load());
     harness.step();
-    assert!(harness.query_by_label("Cancelling Mesh load…").is_some());
+    assert!(harness.query_by_label("正在取消 Mesh 加载…").is_some());
     assert!(cancels.lock().unwrap()[0].load(Ordering::Acquire));
-    let cancel = harness.get_by_label("Cancel Load");
+    let cancel = harness.get_by_label("取消加载");
     assert!(cancel.accesskit_node().is_disabled());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -771,21 +771,21 @@ fn import_progress_ui_shows_stage_and_cancel_sets_cancel_flag() {
     assert!(state.is_importing_mesh());
     assert_eq!(
         state.import_state().map(|import| import.stage()),
-        Some("Starting Mesh import…")
+        Some("正在启动 Mesh 导入…")
     );
     assert_eq!(cancels.lock().unwrap().len(), 1);
 
     let mut harness = ui_harness(state);
     harness.step();
-    assert!(harness.query_by_label("Importing Mesh…").is_some());
-    assert!(harness.query_by_label("Starting Mesh import…").is_some());
-    assert!(harness.query_by_label("Cancel Import").is_some());
-    harness.get_by_label("Cancel Import").click();
+    assert!(harness.query_by_label("正在导入 Mesh…").is_some());
+    assert!(harness.query_by_label("正在启动 Mesh 导入…").is_some());
+    assert!(harness.query_by_label("取消导入").is_some());
+    harness.get_by_label("取消导入").click();
     harness.step();
     assert!(harness.state().import_state().unwrap().is_cancelling());
     assert_eq!(
         harness.state().import_state().unwrap().stage(),
-        "Cancelling Mesh import…"
+        "正在取消 Mesh 导入…"
     );
     assert!(cancels.lock().unwrap()[0].load(Ordering::Acquire));
     let _ = std::fs::remove_dir_all(&dir);

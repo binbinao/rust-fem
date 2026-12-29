@@ -9,6 +9,7 @@ use rust_fem::validation::{
 
 use crate::app::{Diagnostic, DiagnosticPhase, DiagnosticSeverity, TreeSelection};
 use crate::gmsh::GmshError;
+use crate::ui::strings;
 
 /// Convert one core validation issue into a structured Validate diagnostic.
 pub(crate) fn validation_diagnostic(issue: &ValidationIssue) -> Diagnostic {
@@ -32,27 +33,13 @@ pub(crate) fn validation_diagnostic(issue: &ValidationIssue) -> Diagnostic {
 
 fn recovery_suggestion(code: ValidationCode) -> Option<&'static str> {
     match code {
-        ValidationCode::MeshInvalidDimension => {
-            Some("Load or generate a 2D/3D Mesh before running analysis.")
-        }
-        ValidationCode::MeshNoDomainCells => {
-            Some("Check the Mesh dimension or regenerate the Mesh.")
-        }
-        ValidationCode::MeshInvalidConnectivity => {
-            Some("Regenerate or re-import the Mesh to repair cell connectivity.")
-        }
-        ValidationCode::MeshNegativeJacobian => {
-            Some("Check geometry/units or regenerate the Mesh.")
-        }
-        ValidationCode::MeshDuplicateDomain => {
-            Some("Remove duplicate domain cells or regenerate the Mesh.")
-        }
-        ValidationCode::MeshDegenerateBoundary => {
-            Some("Check boundary geometry or regenerate the Mesh.")
-        }
-        ValidationCode::DirichletConstraintConflict => {
-            Some("Make duplicate Dirichlet constraints agree.")
-        }
+        ValidationCode::MeshInvalidDimension => Some(strings::SUGGEST_MESH_DIMENSION),
+        ValidationCode::MeshNoDomainCells => Some(strings::SUGGEST_MESH_NO_DOMAIN_CELLS),
+        ValidationCode::MeshInvalidConnectivity => Some(strings::SUGGEST_MESH_CONNECTIVITY),
+        ValidationCode::MeshNegativeJacobian => Some(strings::SUGGEST_MESH_NEGATIVE_JACOBIAN),
+        ValidationCode::MeshDuplicateDomain => Some(strings::SUGGEST_MESH_DUPLICATE_DOMAIN),
+        ValidationCode::MeshDegenerateBoundary => Some(strings::SUGGEST_MESH_DEGENERATE_BOUNDARY),
+        ValidationCode::DirichletConstraintConflict => Some(strings::SUGGEST_DIRICHLET_CONFLICT),
         _ => None,
     }
 }
@@ -64,27 +51,24 @@ pub(crate) fn solve_diagnostic(error: &FemError) -> Diagnostic {
         FemError::GmshParse(_) => ("SOLVE_GMSH_PARSE", None),
         FemError::InvalidMaterial(_) => (
             "SOLVE_INVALID_MATERIAL",
-            Some("Fix Material parameters before solving."),
+            Some(strings::SUGGEST_INVALID_MATERIAL),
         ),
         FemError::NegativeJacobian { .. } => (
             "SOLVE_NEGATIVE_JACOBIAN",
-            Some("Check geometry/units or regenerate the Mesh."),
+            Some(strings::SUGGEST_MESH_NEGATIVE_JACOBIAN),
         ),
         FemError::ConflictingConstraint { .. } => (
             "SOLVE_CONFLICTING_CONSTRAINT",
-            Some("Make duplicate Dirichlet constraints agree."),
+            Some(strings::SUGGEST_SOLVE_CONFLICTING_CONSTRAINT),
         ),
         FemError::MissingConstraint(_) => (
             "SOLVE_MISSING_CONSTRAINT",
-            Some("Add sufficient Boundary Conditions to constrain rigid-body modes."),
+            Some(strings::SUGGEST_MISSING_CONSTRAINT),
         ),
-        FemError::SolverFailed(_) => (
-            "SOLVE_FAILED",
-            Some("Check Material, units, Mesh quality, and supports."),
-        ),
+        FemError::SolverFailed(_) => ("SOLVE_FAILED", Some(strings::SUGGEST_SOLVER_FAILED)),
         FemError::NonlinearSolveFailed { .. } => (
             "SOLVE_NONLINEAR_FAILED",
-            Some("Check nonlinear solver settings, loading path, and supports."),
+            Some(strings::SUGGEST_NONLINEAR_SOLVE_FAILED),
         ),
         FemError::Config(_) => ("SOLVE_CONFIG_ERROR", None),
         FemError::Io(_) => ("SOLVE_IO_ERROR", None),
@@ -255,11 +239,7 @@ pub(crate) fn target_matches_selection(
 
 /// Format a diagnostic row for the Diagnostics Drawer summary line.
 pub(crate) fn format_diagnostic(diagnostic: &Diagnostic) -> String {
-    let level = match diagnostic.severity {
-        DiagnosticSeverity::Info => "INFO",
-        DiagnosticSeverity::Warning => "WARN",
-        DiagnosticSeverity::Error => "ERROR",
-    };
+    let level = diagnostic.severity.label();
     match (&diagnostic.phase, &diagnostic.code) {
         (DiagnosticPhase::General, _) => format!("[{level}] {}", diagnostic.message),
         (phase, Some(code)) => format!(
@@ -286,12 +266,13 @@ pub(crate) fn format_detail(detail: &ValidationDetail) -> String {
         ValidationDetail::DuplicateDomain {
             original_domain_index,
             original_cell_id,
-        } => format!(
-            "duplicate of domain index {original_domain_index} (cell id {original_cell_id})"
-        ),
+        } => strings::format_validation_detail_duplicate(*original_domain_index, *original_cell_id),
         ValidationDetail::ConstraintConflict {
             existing_value,
             new_value,
-        } => format!("existing {existing_value} vs new {new_value}"),
+        } => strings::format_validation_detail_conflict(
+            &existing_value.to_string(),
+            &new_value.to_string(),
+        ),
     }
 }

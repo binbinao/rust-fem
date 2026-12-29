@@ -101,7 +101,7 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
 
     for label in [
         "Model Outline",
-        "Analysis",
+        "分析",
         "Results",
         "Inspector",
         "Start Screen",
@@ -112,18 +112,18 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
         );
     }
     assert!(harness.query_by_label("Diagnostics Drawer").is_some());
-    assert!(harness.query_by_label("Save").is_some());
+    assert!(harness.query_by_label("保存").is_some());
     // Secondary file actions live in the File menu rather than the top chrome.
-    harness.get_by_label("File").click();
+    harness.get_by_label("文件").click();
     harness.run();
     for label in [
-        "New Analysis Case",
-        "Open Analysis Case",
-        "Save",
-        "Save As",
-        "Import Mesh…",
-        "Generate Mesh…",
-        "Quit",
+        "新建 Analysis Case",
+        "打开 Analysis Case",
+        "保存",
+        "另存为",
+        "导入 Mesh…",
+        "生成 Mesh…",
+        "退出",
     ] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
@@ -154,13 +154,13 @@ fn new_case_is_draft_undefined_material_and_blocks_save() {
 
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_by_label("Material undefined").is_some());
+    assert!(harness.query_by_label("Material 未定义").is_some());
     assert!(
         harness
-            .query_by_label("Material undefined — Check Model / Solve blocked")
+            .query_by_label("Material 未定义 — Check Model / Solve 已阻塞")
             .is_some()
     );
-    let save = harness.get_by_label("Save");
+    let save = harness.get_by_label("保存");
     assert!(save.accesskit_node().is_disabled());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -192,11 +192,11 @@ fn open_existing_case_loads_mesh_via_jobs_and_enables_save() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Nodes:")
+            .query_all_by_label_contains("节点:")
             .next()
             .is_some()
     );
-    assert!(harness.query_by_label("Material undefined").is_none());
+    assert!(harness.query_by_label("Material 未定义").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -222,9 +222,11 @@ fn failed_open_preserves_current_project_and_logs_error() {
     let project = state.project().unwrap();
     assert_eq!(project.case_path(), case_path);
     assert_eq!(project.mesh().unwrap().nodes.len(), original_nodes);
-    assert!(state.diagnostics().iter().any(|d| {
-        d.severity == DiagnosticSeverity::Error && d.message.contains("failed to load Mesh")
-    }));
+    assert!(
+        state.diagnostics().iter().any(|d| {
+            d.severity == DiagnosticSeverity::Error && d.message.contains("加载 Mesh")
+        })
+    );
 
     // A missing config file keeps the current project untouched as well.
     state.open_case_at(dir.join("does_not_exist.json"));
@@ -244,11 +246,11 @@ fn material_edit_inline_validation_and_save_via_ui() {
     // Select Material in the tree.
     harness.get_by_label("Material").click();
     harness.run();
-    assert!(harness.query_by_label("Young's modulus (Pa)").is_some());
-    assert!(harness.query_by_label("Poisson's ratio").is_some());
+    assert!(harness.query_by_label("杨氏模量 (Pa)").is_some());
+    assert!(harness.query_by_label("泊松比").is_some());
 
     // Invalid E blocks Save and shows an inline error.
-    let e_field = harness.get_by_label("Young's modulus (Pa)");
+    let e_field = harness.get_by_label("杨氏模量 (Pa)");
     e_field.click();
     e_field.set_text_value_accesskit("0");
     harness.run();
@@ -260,28 +262,24 @@ fn material_edit_inline_validation_and_save_via_ui() {
             .youngs_modulus
             .as_deref()
             .unwrap()
-            .contains("finite and positive")
+            .contains("有限正数")
     );
-    assert!(
-        harness
-            .query_by_label_contains("finite and positive")
-            .is_some()
-    );
-    let save = harness.get_by_label("Save");
+    assert!(harness.query_by_label_contains("有限正数").is_some());
+    let save = harness.get_by_label("保存");
     assert!(save.accesskit_node().is_disabled());
 
     // Valid values enable Save and persist through UI click.
-    let e_field = harness.get_by_label("Young's modulus (Pa)");
+    let e_field = harness.get_by_label("杨氏模量 (Pa)");
     e_field.click();
     e_field.set_text_value_accesskit("210000000000");
     harness.run();
-    let nu_field = harness.get_by_label("Poisson's ratio");
+    let nu_field = harness.get_by_label("泊松比");
     nu_field.click();
     nu_field.set_text_value_accesskit("0.25");
     harness.run();
     assert!(harness.state().material_errors().is_empty());
     assert!(harness.state().can_save());
-    let save = harness.get_by_label("Save");
+    let save = harness.get_by_label("保存");
     assert!(!save.accesskit_node().is_disabled());
     save.click();
     harness.run();
@@ -311,14 +309,14 @@ fn dirty_prompt_supports_cancel_discard_and_close() {
     harness.run();
     harness.state_mut().request_new_case(&new_path);
     harness.run();
-    assert!(harness.query_by_label("Unsaved changes").is_some());
+    assert!(harness.query_by_label("未保存的更改").is_some());
     assert!(matches!(
         harness.state().dirty_prompt(),
         Some(PendingAction::New { path }) if path == &new_path
     ));
 
     // Cancel keeps the project and dirty state.
-    harness.get_by_label("Cancel").click();
+    harness.get_by_label("取消").click();
     harness.run();
     assert!(harness.state().dirty_prompt().is_none());
     assert_eq!(harness.state().project().unwrap().case_path(), case_path);
@@ -328,7 +326,7 @@ fn dirty_prompt_supports_cancel_discard_and_close() {
     // Discard performs the pending New action without writing a file.
     harness.state_mut().request_new_case(&new_path);
     harness.run();
-    harness.get_by_label("Discard").click();
+    harness.get_by_label("放弃").click();
     harness.run();
     assert!(harness.state().dirty_prompt().is_none());
     assert_eq!(harness.state().project().unwrap().case_path(), new_path);
@@ -339,8 +337,8 @@ fn dirty_prompt_supports_cancel_discard_and_close() {
     harness.state_mut().set_youngs_modulus_text("202000000000");
     harness.state_mut().request_close();
     harness.run();
-    assert!(harness.query_by_label("Unsaved changes").is_some());
-    harness.get_by_label("Discard").click();
+    assert!(harness.query_by_label("未保存的更改").is_some());
+    harness.get_by_label("放弃").click();
     harness.run();
     assert!(harness.state().dirty_prompt().is_none());
     assert!(harness.state().close_approved());
@@ -406,9 +404,9 @@ fn material_kind_and_2d_out_of_plane_inputs_follow_mesh_dimension() {
         .state_mut()
         .select(rust_fem_gui::app::TreeSelection::BodyForce);
     harness.run();
-    assert!(harness.query_by_label("Body force X (N/m³)").is_some());
-    assert!(harness.query_by_label("Body force Z (N/m³)").is_none());
-    let x_field = harness.get_by_label("Body force X (N/m³)");
+    assert!(harness.query_by_label("Body Force X (N/m³)").is_some());
+    assert!(harness.query_by_label("Body Force Z (N/m³)").is_none());
+    let x_field = harness.get_by_label("Body Force X (N/m³)");
     x_field.set_value_accesskit(12.5);
     harness.run();
     assert_relative_eq!(
@@ -440,7 +438,7 @@ fn material_kind_and_2d_out_of_plane_inputs_follow_mesh_dimension() {
         .state_mut()
         .select(rust_fem_gui::app::TreeSelection::BodyForce);
     harness_3d.run();
-    assert!(harness_3d.query_by_label("Body force Z (N/m³)").is_some());
+    assert!(harness_3d.query_by_label("Body Force Z (N/m³)").is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir_3d);
@@ -458,12 +456,12 @@ fn dirty_prompt_blocks_open_until_discard_then_reloads_case() {
     harness.run();
     harness.state_mut().request_open_case(&case_path);
     harness.run();
-    assert!(harness.query_by_label("Unsaved changes").is_some());
+    assert!(harness.query_by_label("未保存的更改").is_some());
     assert!(matches!(
         harness.state().dirty_prompt(),
         Some(PendingAction::Open { path }) if path == &case_path
     ));
-    harness.get_by_label("Discard").click();
+    harness.get_by_label("放弃").click();
     harness.run();
     let project = harness.state().project().unwrap();
     assert_eq!(project.case_path(), case_path);
@@ -509,7 +507,7 @@ fn pending_mesh_load_blocks_prompts_until_completed() {
             .diagnostics()
             .iter()
             .any(|d| d.severity == DiagnosticSeverity::Error
-                && d.message.contains("while a Mesh is loading"))
+                && d.message.contains("Mesh 加载或操作进行中"))
     );
 
     state.poll_jobs();
@@ -550,7 +548,7 @@ fn viewport_renders_fit_controls_in_headless_harness() {
 
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_by_label("Fit View").is_some());
+    assert!(harness.query_by_label("适配视图").is_some());
     assert!(
         harness
             .query_all_by_label_contains("2D Mesh")
@@ -559,11 +557,11 @@ fn viewport_renders_fit_controls_in_headless_harness() {
     );
     assert!(
         harness
-            .query_all_by_label_contains("Drag: orbit")
+            .query_all_by_label_contains("拖动: 旋转")
             .next()
             .is_some()
     );
-    harness.get_by_label("Fit View").click();
+    harness.get_by_label("适配视图").click();
     harness.run();
     assert_eq!(harness.state().viewport_highlight(), Highlight::None);
     let _ = std::fs::remove_dir_all(&dir);
@@ -586,13 +584,13 @@ fn viewport_node_pick_updates_selection_and_shows_zero_based_index() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Node index (0-based): 0")
+            .query_all_by_label_contains("节点索引 (0-based): 0")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Selection: Node 0 (0-based)")
+            .query_all_by_label_contains("选择: 节点 0 (0-based)")
             .next()
             .is_some()
     );
@@ -669,7 +667,7 @@ fn viewport_boundary_pick_maps_to_physical_group_and_highlights() {
     );
     assert!(
         harness
-            .query_all_by_label_contains(&format!("Name: {group_name}"))
+            .query_all_by_label_contains(&format!("名称: {group_name}"))
             .next()
             .is_some()
     );
@@ -701,7 +699,7 @@ fn viewport_enters_three_d_case_without_gpu_and_picks_node() {
     );
     assert!(
         harness
-            .query_all_by_label_contains("Node index (0-based): 0")
+            .query_all_by_label_contains("节点索引 (0-based): 0")
             .next()
             .is_some()
     );

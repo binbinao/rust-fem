@@ -128,10 +128,10 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
         .resizable(false)
         .show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    let editing_hint = "Wait for Solve to finish";
+                ui.menu_button(strings::MENU_FILE, |ui| {
+                    let editing_hint = strings::HINT_WAIT_SOLVE;
                     if ui
-                        .add_enabled(!app.is_solving(), Button::new("New Analysis Case"))
+                        .add_enabled(!app.is_solving(), Button::new(strings::NEW_ANALYSIS_CASE))
                         .on_disabled_hover_text(editing_hint)
                         .clicked()
                     {
@@ -141,7 +141,10 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         }
                     }
                     if ui
-                        .add_enabled(!app.is_solving(), Button::new("Open Analysis Case"))
+                        .add_enabled(
+                            !app.is_solving(),
+                            Button::new(strings::OPEN_ANALYSIS_CASE_MENU),
+                        )
                         .on_disabled_hover_text(editing_hint)
                         .clicked()
                     {
@@ -153,7 +156,10 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     ui.separator();
                     let import_hint = import_mesh_disabled_hint(app);
                     if ui
-                        .add_enabled(app_can_start_mesh_job(app), Button::new("Import Mesh…"))
+                        .add_enabled(
+                            app_can_start_mesh_job(app),
+                            Button::new(strings::IMPORT_MESH_MENU),
+                        )
                         .on_disabled_hover_text(import_hint)
                         .clicked()
                     {
@@ -164,7 +170,10 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     }
                     let generate_hint = generate_mesh_disabled_hint(app);
                     if ui
-                        .add_enabled(app_can_start_mesh_job(app), Button::new("Generate Mesh…"))
+                        .add_enabled(
+                            app_can_start_mesh_job(app),
+                            Button::new(strings::GENERATE_MESH_MENU),
+                        )
                         .on_disabled_hover_text(generate_hint)
                         .clicked()
                     {
@@ -173,12 +182,12 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     }
                     ui.separator();
                     let save_hint = if app.is_solving() {
-                        "Wait for Solve to finish"
+                        strings::HINT_WAIT_SOLVE
                     } else {
-                        "Save requires a loaded Mesh and a valid Material"
+                        strings::HINT_SAVE_REQUIRES
                     };
                     if ui
-                        .add_enabled(app.can_save(), Button::new("Save"))
+                        .add_enabled(app.can_save(), Button::new(strings::SAVE_MENU))
                         .on_disabled_hover_text(save_hint)
                         .clicked()
                     {
@@ -186,7 +195,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         let _ = app.save();
                     }
                     if ui
-                        .add_enabled(!app.is_solving(), Button::new("Save As"))
+                        .add_enabled(!app.is_solving(), Button::new(strings::SAVE_AS_MENU))
                         .on_disabled_hover_text(editing_hint)
                         .clicked()
                     {
@@ -197,7 +206,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     }
                     ui.separator();
                     if ui
-                        .add_enabled(!app.is_solving(), Button::new("Quit"))
+                        .add_enabled(!app.is_solving(), Button::new(strings::QUIT_MENU))
                         .on_disabled_hover_text(editing_hint)
                         .clicked()
                     {
@@ -205,12 +214,12 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         app.request_close();
                     }
                 });
-                ui.menu_button("Analysis", |ui| {
+                ui.menu_button(strings::MENU_ANALYSIS, |ui| {
                     let hint = app
                         .workflow_blocker()
-                        .unwrap_or("Run full static model validation");
+                        .unwrap_or(strings::HINT_VALIDATE_MODEL);
                     if ui
-                        .add_enabled(app.can_check_model(), Button::new("Check Model"))
+                        .add_enabled(app.can_check_model(), Button::new(strings::CHECK_MODEL))
                         .on_disabled_hover_text(hint)
                         .clicked()
                     {
@@ -219,9 +228,9 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                     }
                     let solve_hint = app
                         .workflow_blocker()
-                        .unwrap_or("Validate, then solve in the background");
+                        .unwrap_or(strings::HINT_VALIDATE_AND_SOLVE);
                     if ui
-                        .add_enabled(app.can_solve(), Button::new("Solve"))
+                        .add_enabled(app.can_solve(), Button::new(strings::SOLVE))
                         .on_disabled_hover_text(solve_hint)
                         .clicked()
                     {
@@ -229,8 +238,8 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         app.solve();
                     }
                 });
-                ui.menu_button("Help", |ui| {
-                    ui.label("rust-fem Pre/Post Processor");
+                ui.menu_button(strings::MENU_HELP, |ui| {
+                    ui.label(strings::ABOUT_APP);
                 });
             });
         });
@@ -269,15 +278,15 @@ fn app_bar_identity(app: &AppState, ui: &mut egui::Ui) {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "case.json".to_string());
-        ui.label(RichText::new(format!("Analysis Case: {name}")).strong());
+        ui.label(RichText::new(strings::app_identity(&name)).strong());
         let (text, tone) = if project.is_dirty() {
-            ("Unsaved", components::Tone::Warning)
+            (strings::UNSAVED, components::Tone::Warning)
         } else {
-            ("Saved", components::Tone::Success)
+            (strings::SAVED, components::Tone::Success)
         };
         components::badge(ui, text, tone);
     } else {
-        ui.label(RichText::new("No Analysis Case").weak());
+        ui.label(RichText::new(strings::NO_ANALYSIS_CASE).weak());
     }
 }
 
@@ -293,7 +302,7 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
             let status = app.stepper_status(step);
             let blocker = app.step_blocker(step);
             let label = step.label();
-            let accessible = format!("Workflow step {label}");
+            let accessible = strings::workflow_step_accessible(label);
             let text_color = if current {
                 tokens.colors.on_accent
             } else {
@@ -324,12 +333,11 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
                         ))
                         .selected(current),
                 )
-                .on_hover_text(match &blocker {
-                    Some(blocker) => {
-                        format!("{label}: {} — {}", status.label(), blocker.message)
-                    }
-                    None => format!("{label}: {}", status.label()),
-                });
+                .on_hover_text(strings::workflow_step_tooltip(
+                    label,
+                    status.label(),
+                    blocker.as_ref().map(|blocker| blocker.message.as_str()),
+                ));
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, current, accessible.as_str())
             });
@@ -345,7 +353,7 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
                 StepStatus::Pending => tokens.colors.muted,
             };
             let status_text = status.label();
-            let status_label = format!("{label}: {status_text}");
+            let status_label = strings::workflow_status_accessible(label, status_text);
             let status_response = ui.label(RichText::new(status_text).small().color(status_color));
             status_response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Label, true, status_label.as_str())
@@ -356,13 +364,13 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
 
 fn app_bar_save(app: &mut AppState, ui: &mut egui::Ui) {
     let hint = if app.is_solving() {
-        "Wait for Solve to finish"
+        strings::HINT_WAIT_SOLVE
     } else {
-        "Save requires a loaded Mesh and a valid Material"
+        strings::HINT_SAVE_REQUIRES
     };
     let enabled = app.can_save();
     let response = ui
-        .add_enabled_ui(enabled, |ui| components::primary_button(ui, "Save"))
+        .add_enabled_ui(enabled, |ui| components::primary_button(ui, strings::SAVE))
         .inner
         .on_disabled_hover_text(hint);
     if response.clicked() {
@@ -371,9 +379,9 @@ fn app_bar_save(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn theme_toggle(app: &mut AppState, ui: &mut egui::Ui) {
-    let label = format!("Theme: {}", app.theme_preference().label());
-    let response = components::secondary_button(ui, &label)
-        .on_hover_text("Switch theme: Dark → Light → System");
+    let label = strings::theme_button_label(app.theme_preference().label());
+    let response =
+        components::secondary_button(ui, &label).on_hover_text(strings::THEME_TOGGLE_HOVER);
     if response.clicked() {
         app.cycle_theme();
     }
@@ -383,24 +391,16 @@ fn app_bar_progress(app: &mut AppState, ui: &mut egui::Ui) {
     let on_mesh_step = app.workflow_step() == WorkflowStep::Mesh;
     if app.is_solving() {
         ui.spinner();
-        let text = match app.solve_stage() {
-            Some(stage) => format!("Solve: {stage}"),
-            None => "Solve: running".to_string(),
-        };
-        ui.label(text);
+        ui.label(strings::solve_progress(app.solve_stage()));
     }
     if app.is_loading_mesh() {
         ui.spinner();
-        let text = match app.open_mesh_stage() {
-            Some(stage) => format!("Mesh: {stage}"),
-            None => "Mesh: loading".to_string(),
-        };
-        ui.label(text);
+        ui.label(strings::mesh_progress(app.open_mesh_stage()));
         if !on_mesh_step {
             let cancel_enabled = !app.is_cancelling_mesh_load();
             let response = ui
-                .add_enabled(cancel_enabled, Button::new("Cancel Load"))
-                .on_disabled_hover_text("Cancelling Mesh load…");
+                .add_enabled(cancel_enabled, Button::new(strings::CANCEL_LOAD))
+                .on_disabled_hover_text(strings::CANCELLING_MESH_LOAD);
             if response.clicked() {
                 app.cancel_mesh_load();
             }
@@ -408,8 +408,13 @@ fn app_bar_progress(app: &mut AppState, ui: &mut egui::Ui) {
     }
     let task_info = app.mesh_task_state().map(|task| {
         let (cancelling, cancel_label) = match task.kind() {
-            crate::app::MeshJobKind::Import => ("Cancelling Mesh import…", "Cancel Import"),
-            crate::app::MeshJobKind::Generate => ("Cancelling Mesh generation…", "Cancel Generate"),
+            crate::app::MeshJobKind::Import => {
+                (strings::CANCELLING_MESH_IMPORT, strings::CANCEL_IMPORT)
+            }
+            crate::app::MeshJobKind::Generate => (
+                strings::CANCELLING_MESH_GENERATION,
+                strings::CANCEL_GENERATE,
+            ),
         };
         (
             task.kind(),
@@ -422,10 +427,10 @@ fn app_bar_progress(app: &mut AppState, ui: &mut egui::Ui) {
     if let Some((kind, stage, cancelling, cancel_text, cancel_label)) = task_info {
         ui.spinner();
         let operation = match kind {
-            crate::app::MeshJobKind::Import => "Import",
-            crate::app::MeshJobKind::Generate => "Generate",
+            crate::app::MeshJobKind::Import => strings::OPERATION_IMPORT,
+            crate::app::MeshJobKind::Generate => strings::OPERATION_GENERATE,
         };
-        ui.label(format!("Mesh {operation}: {stage}"));
+        ui.label(strings::mesh_job_progress_label(operation, &stage));
         if !on_mesh_step {
             let response = ui
                 .add_enabled(!cancelling, Button::new(cancel_label))
@@ -448,16 +453,14 @@ fn step_action_bar(app: &mut AppState, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.add_space(tokens.spacing.xs);
             ui.horizontal(|ui| {
-                components::section_heading(ui, &format!("{} Step", step.label()));
+                components::section_heading(ui, &strings::workflow_step_heading(step.label()));
                 ui.separator();
                 match step {
                     WorkflowStep::Mesh => mesh_step_actions(app, ui),
                     WorkflowStep::Setup => setup_step_actions(app, ui),
                     WorkflowStep::Solve => solve_step_actions(app, ui),
                     WorkflowStep::Results => {
-                        ui.label(
-                            RichText::new("Review the Analysis Result in the Inspector.").weak(),
-                        );
+                        ui.label(RichText::new(strings::RESULTS_STEP_HINT).weak());
                     }
                 }
             });
@@ -471,7 +474,7 @@ fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     let import_hint = import_mesh_disabled_hint(app);
     let generate = ui
         .add_enabled_ui(can_start, |ui| {
-            components::primary_button(ui, "Generate Mesh")
+            components::primary_button(ui, strings::GENERATE_MESH)
         })
         .inner
         .on_disabled_hover_text(generate_hint);
@@ -480,7 +483,7 @@ fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     }
     let import = ui
         .add_enabled_ui(can_start, |ui| {
-            components::secondary_button(ui, "Import Mesh")
+            components::secondary_button(ui, strings::IMPORT_MESH)
         })
         .inner
         .on_disabled_hover_text(import_hint);
@@ -493,9 +496,9 @@ fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     if app.is_loading_mesh() {
         ui.spinner();
         ui.label(if app.is_cancelling_mesh_load() {
-            "Cancelling Mesh load…"
+            strings::CANCELLING_MESH_LOAD
         } else {
-            "Loading Mesh…"
+            strings::LOADING_MESH
         });
         if let Some(stage) = app.open_mesh_stage() {
             let stage = stage.to_string();
@@ -503,8 +506,8 @@ fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
         }
         let cancel_enabled = !app.is_cancelling_mesh_load();
         let cancel = ui
-            .add_enabled(cancel_enabled, Button::new("Cancel Load"))
-            .on_disabled_hover_text("Cancelling Mesh load…");
+            .add_enabled(cancel_enabled, Button::new(strings::CANCEL_LOAD))
+            .on_disabled_hover_text(strings::CANCELLING_MESH_LOAD);
         if cancel.clicked() {
             app.cancel_mesh_load();
         }
@@ -512,14 +515,14 @@ fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     let task_info = app.mesh_task_state().map(|task| {
         let (running, cancelling, cancel_label) = match task.kind() {
             crate::app::MeshJobKind::Import => (
-                "Importing Mesh…",
-                "Cancelling Mesh import…",
-                "Cancel Import",
+                strings::IMPORTING_MESH,
+                strings::CANCELLING_MESH_IMPORT,
+                strings::CANCEL_IMPORT,
             ),
             crate::app::MeshJobKind::Generate => (
-                "Generating Mesh…",
-                "Cancelling Mesh generation…",
-                "Cancel Generate",
+                strings::GENERATING_MESH,
+                strings::CANCELLING_MESH_GENERATION,
+                strings::CANCEL_GENERATE,
             ),
         };
         (
@@ -546,10 +549,10 @@ fn mesh_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
 fn setup_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     let hint = app
         .workflow_blocker()
-        .unwrap_or("Run full static model validation");
+        .unwrap_or(strings::HINT_VALIDATE_MODEL);
     let check = ui
         .add_enabled_ui(app.can_check_model(), |ui| {
-            components::primary_button(ui, "Check Model")
+            components::primary_button(ui, strings::CHECK_MODEL)
         })
         .inner
         .on_disabled_hover_text(hint);
@@ -560,11 +563,11 @@ fn setup_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
 
 fn solve_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     let blocker = app.workflow_blocker();
-    let solve_hint = blocker.unwrap_or("Validate, then solve in the background");
-    let check_hint = blocker.unwrap_or("Run full static model validation");
+    let solve_hint = blocker.unwrap_or(strings::HINT_VALIDATE_AND_SOLVE);
+    let check_hint = blocker.unwrap_or(strings::HINT_VALIDATE_MODEL);
     let solve = ui
         .add_enabled_ui(app.can_solve(), |ui| {
-            components::primary_button(ui, "Solve")
+            components::primary_button(ui, strings::SOLVE)
         })
         .inner
         .on_disabled_hover_text(solve_hint);
@@ -573,7 +576,7 @@ fn solve_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     }
     let check = ui
         .add_enabled_ui(app.can_check_model(), |ui| {
-            components::secondary_button(ui, "Check Model")
+            components::secondary_button(ui, strings::CHECK_MODEL)
         })
         .inner
         .on_disabled_hover_text(check_hint);
@@ -582,7 +585,7 @@ fn solve_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     }
     if app.is_solving() {
         ui.spinner();
-        ui.label("Solving…");
+        ui.label(strings::SOLVING);
         if let Some(stage) = app.solve_stage() {
             let stage = stage.to_string();
             ui.label(stage);
@@ -597,10 +600,14 @@ fn left_outline(app: &mut AppState, ui: &mut egui::Ui) {
             .exact_size(36.0)
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                let response =
-                    components::secondary_button(ui, "›").on_hover_text("Expand Model Outline");
+                let response = components::secondary_button(ui, "›")
+                    .on_hover_text(strings::EXPAND_MODEL_OUTLINE);
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Expand Model Outline")
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        strings::EXPAND_MODEL_OUTLINE,
+                    )
                 });
                 if response.clicked() {
                     app.set_outline_collapsed(false);
@@ -616,11 +623,15 @@ fn left_outline(app: &mut AppState, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                components::section_heading(ui, "Model Outline");
-                let response =
-                    components::secondary_button(ui, "‹").on_hover_text("Collapse Model Outline");
+                components::section_heading(ui, strings::MODEL_OUTLINE);
+                let response = components::secondary_button(ui, "‹")
+                    .on_hover_text(strings::COLLAPSE_MODEL_OUTLINE);
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse Model Outline")
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        strings::COLLAPSE_MODEL_OUTLINE,
+                    )
                 });
                 if response.clicked() {
                     app.set_outline_collapsed(true);
@@ -694,7 +705,7 @@ fn outline_stage<R>(
 ) -> CollapsingResponse<R> {
     let response =
         collapsible_with_open(ui, id_salt, title, true, open.then_some(true), add_contents);
-    let accessible = format!("{title} stage");
+    let accessible = strings::outline_stage_accessible(title);
     response.header_response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, accessible.as_str())
     });
@@ -702,14 +713,7 @@ fn outline_stage<R>(
 }
 
 fn physical_dimension_title(dimension: usize) -> String {
-    let name = match dimension {
-        0 => "Points",
-        1 => "Curves",
-        2 => "Surfaces",
-        3 => "Volumes",
-        _ => "Groups",
-    };
-    format!("{name} (dim {dimension})")
+    strings::physical_dimension_title(dimension)
 }
 
 struct PhysicalGroupRow {
@@ -737,10 +741,10 @@ fn physical_group_rows(app: &AppState) -> Vec<PhysicalGroupRow> {
 
 fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection: bool) {
     if app.project().is_none() {
-        ui.label("No Analysis Case open");
+        ui.label(strings::NO_ANALYSIS_CASE_OPEN);
         return;
     }
-    tree_row(app, ui, TreeSelection::Mesh, "Mesh");
+    tree_row(app, ui, TreeSelection::Mesh, strings::MESH);
     validation_marker(app, ui, TreeSelection::Mesh);
     let has_mesh = app.project().and_then(|project| project.mesh()).is_some();
     if has_mesh {
@@ -753,8 +757,8 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
             .mesh_metrics()
             .map(|metrics| metrics.domain_element_count)
             .unwrap_or(0);
-        ui.label(format!("Nodes: {nodes}"));
-        ui.label(format!("Domain elements: {domain_elements}"));
+        ui.label(strings::outline_nodes(nodes));
+        ui.label(strings::outline_domain_elements(domain_elements));
         let rows = physical_group_rows(app);
         let reveal_dimension = if reveal_selection {
             match app.selection {
@@ -770,17 +774,17 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
         collapsible_with_open(
             ui,
             "outline_physical_groups",
-            "Physical Groups",
+            strings::PHYSICAL_GROUPS,
             true,
             reveal_dimension.map(|_| true),
             |ui| {
                 let mut filter = app.physical_group_filter().to_string();
                 ui.horizontal(|ui| {
-                    let label = ui.label("Filter Physical Groups");
+                    let label = ui.label(strings::FILTER_PHYSICAL_GROUPS);
                     let response = ui
                         .add(
                             TextEdit::singleline(&mut filter)
-                                .hint_text("名称/描述/dim/tag")
+                                .hint_text(strings::FILTER_PHYSICAL_GROUPS_HINT)
                                 .desired_width(ui.available_width().max(64.0)),
                         )
                         .labelled_by(label.id);
@@ -789,7 +793,7 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                     }
                 });
                 if rows.is_empty() {
-                    ui.label("No Physical Groups");
+                    ui.label(strings::NO_PHYSICAL_GROUPS);
                     return;
                 }
                 let visible: Vec<&PhysicalGroupRow> = rows
@@ -805,7 +809,7 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                     })
                     .collect();
                 if visible.is_empty() {
-                    ui.label("No matching Physical Groups");
+                    ui.label(strings::NO_MATCHING_PHYSICAL_GROUPS);
                     return;
                 }
                 let mut dimensions: Vec<usize> = visible.iter().map(|row| row.dimension).collect();
@@ -831,14 +835,13 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                                 let incompatible = pick_dimension
                                     .is_some_and(|required| required != row.dimension);
                                 if incompatible {
-                                    let label = format!("{} (不可用)", row.label);
+                                    let label = strings::physical_group_unavailable(&row.label);
                                     ui.add_enabled_ui(false, |ui| {
                                         components::selectable_label(ui, false, &label)
                                     })
                                     .inner
-                                    .on_disabled_hover_text(format!(
-                                        "当前视口拾取模式仅支持 dim {} 边界组",
-                                        pick_dimension.unwrap_or(0)
+                                    .on_disabled_hover_text(strings::pick_dimension_hint(
+                                        pick_dimension.unwrap_or(0),
                                     ));
                                     validation_marker(app, ui, selection);
                                 } else {
@@ -852,39 +855,39 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
             },
         );
     } else if app.is_loading_mesh() {
-        ui.label("Loading Mesh…");
+        ui.label(strings::MESH_LOADING_SHORT);
         if let Some(stage) = app.open_mesh_stage() {
             ui.label(stage);
         }
     } else {
-        ui.label("No Mesh loaded");
+        ui.label(strings::NO_MESH_LOADED);
     }
 }
 
 fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
     if app.project().is_none() {
-        ui.label("No Analysis Case open");
+        ui.label(strings::NO_ANALYSIS_CASE_OPEN);
         return;
     }
     let tokens = theme::tokens(ui.ctx());
-    tree_row(app, ui, TreeSelection::Material, "Material");
+    tree_row(app, ui, TreeSelection::Material, strings::MATERIAL);
     validation_marker(app, ui, TreeSelection::Material);
     if !app.material_editor.defined() {
-        ui.colored_label(tokens.colors.warning, "Material undefined");
+        ui.colored_label(tokens.colors.warning, strings::MATERIAL_UNDEFINED);
     } else if !app.material_errors().is_empty() {
-        ui.colored_label(tokens.colors.error, "Material invalid");
+        ui.colored_label(tokens.colors.error, strings::MATERIAL_INVALID);
     }
 
     ui.add_space(tokens.spacing.xs);
     let mesh_ready = app.mesh_dim().is_some() && !app.is_solving();
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Boundary Conditions").strong());
+        ui.label(RichText::new(strings::BOUNDARY_CONDITIONS).strong());
         let add = ui
             .add_enabled_ui(mesh_ready, |ui| {
-                components::secondary_button(ui, "+ Dirichlet")
+                components::secondary_button(ui, strings::ADD_DIRICHLET)
             })
             .inner
-            .on_disabled_hover_text("Load a Mesh before editing Boundary Conditions");
+            .on_disabled_hover_text(strings::HINT_LOAD_MESH_BEFORE_BC);
         if add.clicked() {
             app.add_dirichlet();
         }
@@ -894,7 +897,7 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
         .map(|project| project.config().dirichlet.len())
         .unwrap_or(0);
     if dirichlet_count == 0 {
-        ui.label(RichText::new("No Boundary Conditions").weak());
+        ui.label(RichText::new(strings::NO_BOUNDARY_CONDITIONS).weak());
     }
     for index in 0..dirichlet_count {
         let summary = app.dirichlet_summary(index);
@@ -903,23 +906,23 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
     }
 
     ui.add_space(tokens.spacing.xs);
-    ui.label(RichText::new("Loads").strong());
+    ui.label(RichText::new(strings::LOADS).strong());
     ui.horizontal_wrapped(|ui| {
         let add_traction = ui
             .add_enabled_ui(mesh_ready, |ui| {
-                components::secondary_button(ui, "+ Surface Traction")
+                components::secondary_button(ui, strings::ADD_SURFACE_TRACTION)
             })
             .inner
-            .on_disabled_hover_text("Load a Mesh before editing Loads");
+            .on_disabled_hover_text(strings::HINT_LOAD_MESH_BEFORE_LOADS);
         if add_traction.clicked() {
             app.add_surface_traction();
         }
         let add_nodal = ui
             .add_enabled_ui(mesh_ready, |ui| {
-                components::secondary_button(ui, "+ Nodal Force")
+                components::secondary_button(ui, strings::ADD_NODAL_FORCE)
             })
             .inner
-            .on_disabled_hover_text("Load a Mesh before editing Loads");
+            .on_disabled_hover_text(strings::HINT_LOAD_MESH_BEFORE_LOADS);
         if add_nodal.clicked() {
             app.add_nodal_force();
         }
@@ -944,65 +947,65 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
     }
 
     ui.add_space(tokens.spacing.xs);
-    tree_row(app, ui, TreeSelection::BodyForce, "Body Force");
+    tree_row(app, ui, TreeSelection::BodyForce, strings::BODY_FORCE);
     validation_marker(app, ui, TreeSelection::BodyForce);
 }
 
 fn solve_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
-    tree_row(app, ui, TreeSelection::Solve, "Validation Summary");
+    tree_row(app, ui, TreeSelection::Solve, strings::VALIDATION_SUMMARY);
     if app.project().is_none() {
-        ui.label("No Analysis Case");
+        ui.label(strings::NO_ANALYSIS_CASE);
         return;
     }
     if app.is_loading_mesh() {
-        ui.label("Loading Mesh…");
+        ui.label(strings::MESH_LOADING_SHORT);
         if let Some(stage) = app.open_mesh_stage() {
             ui.label(stage);
         }
         return;
     }
     if app.is_solving() {
-        ui.label("Solving…");
+        ui.label(strings::SOLVING);
         if let Some(stage) = app.solve_stage() {
             ui.label(stage);
         }
         return;
     }
     if !app.material_editor.defined() {
-        ui.label("Material undefined — Check Model / Solve blocked");
+        ui.label(strings::MATERIAL_UNDEFINED_BLOCKED);
     } else if !app.material_errors().is_empty() {
-        ui.label("Material invalid — Check Model / Solve blocked");
+        ui.label(strings::MATERIAL_INVALID_BLOCKED);
     } else if let Some(issues) = app.validation_report() {
         if issues.is_empty() {
-            ui.label("Check passed");
+            ui.label(strings::CHECK_PASSED);
         } else {
-            ui.label(format!("Validation: {} issue(s)", issues.len()));
+            ui.label(strings::validation_issues_outline(issues.len()));
         }
     } else {
-        ui.label("Ready for analysis workflow");
+        ui.label(strings::READY_FOR_ANALYSIS);
     }
 }
 
 fn results_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
-    tree_row(app, ui, TreeSelection::Results, "Results");
+    tree_row(app, ui, TreeSelection::Results, strings::RESULTS);
     let Some(project) = app.project() else {
-        ui.label("No Analysis Case");
-        ui.label("No Analysis Result");
+        ui.label(strings::NO_ANALYSIS_CASE);
+        ui.label(strings::NO_ANALYSIS_RESULT);
         return;
     };
     if app.is_solving() {
-        ui.label("Solving…");
+        ui.label(strings::SOLVING);
         if let Some(stage) = app.solve_stage() {
             ui.label(stage);
         }
     } else if project.analysis_result().is_some() {
-        ui.label("Analysis Result ready");
+        ui.label(strings::ANALYSIS_RESULT_READY);
     } else if project.result_stale() {
-        ui.label("No Analysis Result");
-        ui.label("Model changed — re-run Solve");
+        ui.label(strings::NO_ANALYSIS_RESULT);
+        ui.label(strings::RESULT_STALE_HINT);
     } else {
-        ui.label("No Analysis Result");
-        ui.label("Run Check Model / Solve");
+        ui.label(strings::NO_ANALYSIS_RESULT);
+        ui.label(strings::RESULT_RUN_HINT);
     }
 }
 
@@ -1020,13 +1023,13 @@ fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, lab
 fn validation_marker(app: &AppState, ui: &mut egui::Ui, selection: TreeSelection) {
     let count = app.validation_issue_count(selection);
     if count > 0 {
-        components::error_text(ui, &format!("{count} validation issue(s)"));
+        components::error_text(ui, &strings::validation_issue_badge(count));
     }
 }
 
 fn inspector_heading(ui: &mut egui::Ui, text: &str) {
     let response = ui.label(RichText::new(text).heading());
-    let accessible = format!("{text} Inspector");
+    let accessible = strings::inspector_heading_accessible(text);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str()));
 }
@@ -1037,7 +1040,7 @@ fn inspector_title(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 fn inspector_section(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let response = components::section_heading(ui, text);
-    let accessible = format!("{text} section");
+    let accessible = strings::inspector_section_accessible(text);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, accessible.as_str()));
     response
@@ -1051,9 +1054,9 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 let response =
-                    components::secondary_button(ui, "‹").on_hover_text("Expand Inspector");
+                    components::secondary_button(ui, "‹").on_hover_text(strings::EXPAND_INSPECTOR);
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Expand Inspector")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, strings::EXPAND_INSPECTOR)
                 });
                 if response.clicked() {
                     app.set_inspector_collapsed(false);
@@ -1069,11 +1072,11 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading("Inspector");
-                let response =
-                    components::secondary_button(ui, "›").on_hover_text("Collapse Inspector");
+                ui.heading(strings::INSPECTOR);
+                let response = components::secondary_button(ui, "›")
+                    .on_hover_text(strings::COLLAPSE_INSPECTOR);
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse Inspector")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, strings::COLLAPSE_INSPECTOR)
                 });
                 if response.clicked() {
                     app.set_inspector_collapsed(true);
@@ -1084,7 +1087,7 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if app.project.is_none() {
-                        ui.label("Open or create an Analysis Case to begin.");
+                        ui.label(strings::OPEN_CASE_TO_BEGIN);
                         return;
                     }
                     ui.add_enabled_ui(!app.is_solving(), |ui| match app.selection {
@@ -1108,63 +1111,56 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
-    inspector_heading(ui, "Mesh");
+    inspector_heading(ui, strings::MESH);
     let Some(project) = app.project() else {
         return;
     };
-    inspector_section(ui, "Summary");
-    ui.label(format!("Case path: {}", project.case_path().display()));
+    inspector_section(ui, strings::SUMMARY_SECTION);
+    ui.label(strings::case_path_label(
+        &project.case_path().display().to_string(),
+    ));
     let Some(mesh) = project.mesh() else {
-        ui.label("No Mesh loaded");
+        ui.label(strings::NO_MESH_LOADED);
         return;
     };
-    ui.label(format!(
-        "Mesh path: {}",
-        project.config().mesh_path.display()
+    ui.label(strings::mesh_path_label(
+        &project.config().mesh_path.display().to_string(),
     ));
-    ui.label(format!("Dimension: {}D", mesh.dim));
-    ui.label(format!("Nodes: {}", mesh.nodes.len()));
+    ui.label(strings::mesh_dimension_d_label(mesh.dim));
+    ui.label(strings::nodes_label(mesh.nodes.len()));
     let metrics = app.mesh_metrics();
-    ui.label(format!(
-        "Domain elements: {}",
+    ui.label(strings::domain_elements_label(
         metrics
             .map(|metrics| metrics.domain_element_count)
-            .unwrap_or(0)
+            .unwrap_or(0),
     ));
-    ui.label(format!("Cells: {}", mesh.cells.len()));
+    ui.label(strings::cells_label(mesh.cells.len()));
     if let Some(metrics) = metrics {
-        ui.label(format!(
-            "Bounding box diagonal: {:.6} m",
-            metrics.bbox_diagonal
-        ));
-        ui.label(format!(
-            "Max element size: {:.6} m",
-            metrics.max_element_size
-        ));
-        ui.label(
-            RichText::new("Assumes consistent SI units (metres).")
-                .small()
-                .weak(),
-        );
+        ui.label(strings::bounding_box_diagonal_label(metrics.bbox_diagonal));
+        ui.label(strings::max_element_size_label(metrics.max_element_size));
+        ui.label(RichText::new(strings::SI_UNITS_NOTE).small().weak());
     }
-    inspector_section(ui, "Physical Groups");
-    ui.label(format!("Physical Groups: {}", mesh.physical_groups.len()));
+    inspector_section(ui, strings::PHYSICAL_GROUPS);
+    ui.label(strings::physical_groups_count_label(
+        mesh.physical_groups.len(),
+    ));
     for info in app.group_descriptors() {
-        ui.label(format!(
-            "  dim {} tag {} {}",
-            info.dimension, info.tag, info.detail_label
+        ui.label(strings::physical_group_detail_line(
+            info.dimension,
+            info.tag,
+            &info.detail_label,
         ));
     }
 }
 
 fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
-    ui.label(RichText::new("Physical Group").heading());
+    ui.label(RichText::new(strings::PHYSICAL_GROUP).heading());
     let Some(mesh) = app.project().and_then(|project| project.mesh()) else {
-        ui.label("Physical Group not available");
+        ui.label(strings::PHYSICAL_GROUP_UNAVAILABLE);
         return;
     };
     let Some(group) = mesh.physical_groups.get(index) else {
-        ui.label("Physical Group not available");
+        ui.label(strings::PHYSICAL_GROUP_UNAVAILABLE);
         return;
     };
     let descriptor = app
@@ -1172,74 +1168,76 @@ fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
         .get(index)
         .map(|info| info.descriptor.clone())
         .unwrap_or_else(|| geometry_descriptor::geometry_descriptor(mesh, index));
-    ui.label(format!("Name: {}", group_display_name(group)));
-    ui.label(format!("Geometry Descriptor: {descriptor}"));
-    ui.label(format!("Dimension: {}", group.dimension));
-    ui.label(format!("Tag: {}", group.tag));
+    ui.label(strings::physical_group_name_label(&group_display_name(
+        group,
+    )));
+    ui.label(strings::geometry_descriptor_label(&descriptor));
+    ui.label(strings::dimension_label(group.dimension));
+    ui.label(format!("{}: {}", strings::TAG_LABEL, group.tag));
 }
 
 fn group_display_name(group: &PhysicalGroup) -> String {
     group
         .name
         .clone()
-        .unwrap_or_else(|| format!("tag {}", group.tag))
+        .unwrap_or_else(|| strings::group_tag_name(group.tag))
 }
 
 fn node_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
-    ui.label(RichText::new("Node").heading());
+    ui.label(RichText::new(strings::NODE_HEADING).heading());
     let Some(node) = app
         .project()
         .and_then(|project| project.mesh())
         .and_then(|mesh| mesh.nodes.get(index))
     else {
-        ui.label("Node not available");
+        ui.label(strings::NODE_UNAVAILABLE);
         return;
     };
-    ui.label(format!("Node index (0-based): {index}"));
-    ui.label("Coordinates (global):");
+    ui.label(strings::node_index_label(index));
+    ui.label(strings::COORDINATES_GLOBAL);
     ui.label(format!("X: {:.6}", node[0]));
     ui.label(format!("Y: {:.6}", node[1]));
     ui.label(format!("Z: {:.6}", node[2]));
 }
 
 fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
-    inspector_heading(ui, "Material");
+    inspector_heading(ui, strings::MATERIAL);
     let mesh_dim = app.mesh_dim();
     match mesh_dim {
         Some(dim) => {
-            ui.label(format!("Mesh dimension: {dim}D"));
+            ui.label(strings::mesh_dimension_label(dim));
         }
         None => {
-            ui.label("Mesh dimension: not loaded (load a Mesh to edit Material)");
+            ui.label(strings::MESH_DIMENSION_NOT_LOADED);
         }
     }
     if !app.material_editor.defined() {
-        ui.label("Material is undefined — enter Young's modulus and Poisson's ratio.");
+        ui.label(strings::MATERIAL_UNDEFINED_HELP);
     }
 
     let errors: MaterialErrors = app.material_errors();
     let mut changed = false;
 
-    inspector_section(ui, "Material properties");
+    inspector_section(ui, strings::MATERIAL_PROPERTIES_SECTION);
     {
         let editor = &mut app.material_editor;
         let mut edited = false;
         edited |= components::labeled_text_field(
             ui,
-            "Young's modulus",
+            strings::YOUNGS_MODULUS_LABEL,
             Some("Pa"),
             errors.youngs_modulus.as_deref(),
             &mut editor.youngs_modulus_text,
-            "e.g. 200000000000",
+            strings::YOUNGS_MODULUS_HINT,
         )
         .changed();
         edited |= components::labeled_text_field(
             ui,
-            "Poisson's ratio",
+            strings::POISSON_RATIO_LABEL,
             None,
             errors.poisson_ratio.as_deref(),
             &mut editor.poisson_ratio_text,
-            "e.g. 0.3",
+            strings::POISSON_RATIO_HINT,
         )
         .changed();
         if edited {
@@ -1248,10 +1246,10 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         }
     }
 
-    inspector_section(ui, "Elasticity");
+    inspector_section(ui, strings::ELASTICITY_SECTION);
     let allowed = mesh_dim.map(allowed_material_kinds).unwrap_or(&[]);
     if allowed.is_empty() {
-        ui.label("Elasticity kind: load a Mesh first");
+        ui.label(strings::ELASTICITY_LOAD_MESH_FIRST);
         if let Some(error) = &errors.kind {
             components::error_text(ui, error);
         }
@@ -1260,7 +1258,7 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
         let before = editor.kind;
         components::labeled_field(
             ui,
-            "Elasticity kind",
+            strings::ELASTICITY_KIND_LABEL,
             None,
             errors.kind.as_deref(),
             |ui, label_id| {
@@ -1293,18 +1291,18 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
-    inspector_heading(ui, "Body Force");
+    inspector_heading(ui, strings::BODY_FORCE);
     let Some(mesh_dim) = app.mesh_dim() else {
-        ui.label("Load a Mesh before editing Body Force");
+        ui.label(strings::BODY_FORCE_LOAD_MESH_FIRST);
         return;
     };
     let Some(force) = app.body_force() else {
         return;
     };
-    inspector_section(ui, "Body Force");
-    ui.label("Body force components in global coordinates (N/m³).");
+    inspector_section(ui, strings::BODY_FORCE);
+    ui.label(strings::BODY_FORCE_HELP);
     if mesh_dim == 2 {
-        ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
+        ui.label(strings::MESH_2D_OUT_OF_PLANE_HIDDEN);
     }
     let mut changed = false;
     for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
@@ -1312,12 +1310,18 @@ fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
             continue;
         }
         let mut value = force[component];
-        let label = format!("Body force {axis}");
-        let edited = components::labeled_field(ui, &label, Some("N/m³"), None, |ui, label_id| {
-            ui.add(DragValue::new(&mut value).speed(1.0))
-                .labelled_by(label_id)
-                .changed()
-        });
+        let label = strings::body_force_component_label(axis);
+        let edited = components::labeled_field(
+            ui,
+            &label,
+            Some(strings::BODY_FORCE_UNIT),
+            None,
+            |ui, label_id| {
+                ui.add(DragValue::new(&mut value).speed(1.0))
+                    .labelled_by(label_id)
+                    .changed()
+            },
+        );
         if edited {
             app.set_body_force_component(component, value);
             changed = true;
@@ -1347,7 +1351,7 @@ fn axis_title(component: usize) -> &'static str {
 
 fn selected_group_label(choices: &[PhysicalGroupChoice], reference: Option<&str>) -> String {
     let Some(reference) = reference else {
-        return "Select a physical group".into();
+        return strings::SELECT_PHYSICAL_GROUP.into();
     };
     choices
         .iter()
@@ -1357,7 +1361,7 @@ fn selected_group_label(choices: &[PhysicalGroupChoice], reference: Option<&str>
                 || reference.trim().parse::<i32>().ok() == Some(choice.tag)
         })
         .map(|choice| choice.label.clone())
-        .unwrap_or_else(|| format!("Missing: {reference}"))
+        .unwrap_or_else(|| strings::missing_reference(reference))
 }
 
 fn pick_button_compatible_dimension(app: &AppState) -> Option<usize> {
@@ -1379,14 +1383,12 @@ fn target_pick_controls(app: &mut AppState, ui: &mut egui::Ui, target: TargetPic
     ui.horizontal_wrapped(|ui| {
         let response = ui
             .add_enabled_ui(compatible_dimension.is_some(), |ui| {
-                components::secondary_button(ui, "从视口拾取")
+                components::secondary_button(ui, strings::PICK_FROM_VIEWPORT)
             })
             .inner;
         let response = match compatible_dimension {
-            Some(dimension) => response.on_hover_text(format!(
-                "在视口点击 dim {dimension} 兼容边界 Physical Group 以设置目标组"
-            )),
-            None => response.on_disabled_hover_text("当前 Mesh 没有维度兼容的边界 Physical Group"),
+            Some(dimension) => response.on_hover_text(strings::pick_hover_hint(dimension)),
+            None => response.on_disabled_hover_text(strings::PICK_DISABLED_HINT),
         };
         if response.clicked() {
             app.start_target_pick();
@@ -1394,7 +1396,7 @@ fn target_pick_controls(app: &mut AppState, ui: &mut egui::Ui, target: TargetPic
         if active {
             let tokens = theme::tokens(ui.ctx());
             ui.label(
-                RichText::new("拾取中：在视口点击兼容边界，Esc 取消")
+                RichText::new(strings::PICK_ACTIVE_HINT)
                     .small()
                     .color(tokens.colors.accent),
             );
@@ -1414,14 +1416,14 @@ fn delete_controls(
         components::banner(
             ui,
             components::Tone::Warning,
-            "Confirm delete",
-            &format!("Delete this {object_name}? This cannot be undone."),
+            strings::CONFIRM_DELETE_TITLE,
+            &strings::confirm_delete_message(object_name),
         );
         ui.horizontal(|ui| {
-            if components::danger_button(ui, "Confirm Delete").clicked() {
+            if components::danger_button(ui, strings::CONFIRM_DELETE).clicked() {
                 app.confirm_delete();
             }
-            if components::secondary_button(ui, "Cancel").clicked() {
+            if components::secondary_button(ui, strings::CANCEL).clicked() {
                 app.cancel_delete();
             }
         });
@@ -1431,24 +1433,24 @@ fn delete_controls(
 }
 
 fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
-    inspector_title(ui, "Boundary Condition (Dirichlet)");
+    inspector_title(ui, strings::BC_DIRICHLET_TITLE);
     let Some(spec) = app
         .project()
         .and_then(|project| project.config().dirichlet.get(index))
         .cloned()
     else {
-        ui.label("Boundary Condition not available");
+        ui.label(strings::BC_UNAVAILABLE);
         return;
     };
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let use_node = app.dirichlet_use_node(index);
 
-    inspector_section(ui, "Target");
+    inspector_section(ui, strings::SECTION_TARGET);
     let mut mode = use_node;
     ui.horizontal(|ui| {
-        ui.label("Target:");
-        ui.radio_value(&mut mode, false, "Physical Group");
-        ui.radio_value(&mut mode, true, "Node");
+        ui.label(strings::TARGET_LABEL);
+        ui.radio_value(&mut mode, false, strings::TARGET_PHYSICAL_GROUP);
+        ui.radio_value(&mut mode, true, strings::TARGET_NODE);
     });
     if mode != use_node {
         app.set_dirichlet_use_node(index, mode);
@@ -1465,15 +1467,19 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         let selected = selected_group_label(&choices, spec.group.as_deref());
         components::labeled_field(
             ui,
-            "Group",
+            strings::GROUP_LABEL,
             None,
             errors.reference.as_deref(),
             |ui, label_id| {
                 ComboBox::from_id_salt(("dirichlet_group", index))
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
-                        if components::selectable_label(ui, spec.group.is_none(), "Select…")
-                            .clicked()
+                        if components::selectable_label(
+                            ui,
+                            spec.group.is_none(),
+                            strings::SELECT_ELLIPSIS,
+                        )
+                        .clicked()
                         {
                             app.set_dirichlet_group(index, None);
                         }
@@ -1483,7 +1489,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
                             let label = if compatible {
                                 choice.label.clone()
                             } else {
-                                format!("{} (不可用)", choice.label)
+                                strings::physical_group_unavailable(&choice.label)
                             };
                             let selected = spec.group.as_deref() == Some(choice.key.as_str());
                             let clicked = ui
@@ -1506,11 +1512,11 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         let mut node_text = app.dirichlet_node_text(index);
         let response = components::labeled_text_field(
             ui,
-            "Node (0-based)",
+            strings::NODE_0BASED_LABEL,
             None,
             errors.node.as_deref(),
             &mut node_text,
-            "e.g. 0",
+            strings::NODE_HINT,
         );
         if response.changed() {
             app.set_dirichlet_node_text(index, node_text);
@@ -1518,7 +1524,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         }
     }
 
-    inspector_section(ui, "Components");
+    inspector_section(ui, strings::SECTION_COMPONENTS);
     ui.horizontal(|ui| {
         for component in 0..mesh_dim {
             let mut checked = spec.components.contains(&component);
@@ -1529,15 +1535,15 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     });
     form_error(ui, &errors.components);
 
-    inspector_section(ui, "Value");
+    inspector_section(ui, strings::SECTION_VALUE);
     let mut value_text = app.dirichlet_value_text(index);
     let response = components::labeled_text_field(
         ui,
-        "Value",
-        Some("m"),
+        strings::VALUE_LABEL,
+        Some(strings::VALUE_UNIT_M),
         errors.value.as_deref(),
         &mut value_text,
-        "0",
+        strings::HINT_ZERO,
     );
     if response.changed() {
         app.set_dirichlet_value_text(index, value_text);
@@ -1551,19 +1557,19 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         app,
         ui,
         TreeSelection::Dirichlet(index),
-        "Boundary Condition",
-        "Delete Boundary Condition",
+        strings::BOUNDARY_CONDITIONS,
+        strings::DELETE_BOUNDARY_CONDITION,
     );
 }
 
 fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
-    inspector_title(ui, "Surface Traction");
+    inspector_title(ui, strings::SURFACE_TRACTION_TITLE);
     let Some(spec) = app
         .project()
         .and_then(|project| project.config().surface_tractions.get(index))
         .cloned()
     else {
-        ui.label("Surface Traction not available");
+        ui.label(strings::SURFACE_TRACTION_UNAVAILABLE);
         return;
     };
     let mesh_dim = app.mesh_dim().unwrap_or(2);
@@ -1571,22 +1577,27 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
     let errors = app.surface_traction_errors(index);
     let pick_dimension = app.target_pick_dimension();
 
-    inspector_section(ui, "Target");
+    inspector_section(ui, strings::SECTION_TARGET);
     let selected = if spec.group.is_empty() {
-        "Select a physical group".into()
+        strings::SELECT_PHYSICAL_GROUP.into()
     } else {
         selected_group_label(&choices, Some(spec.group.as_str()))
     };
     components::labeled_field(
         ui,
-        "Group",
+        strings::GROUP_LABEL,
         None,
         errors.group.as_deref(),
         |ui, label_id| {
             ComboBox::from_id_salt(("surface_traction_group", index))
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
-                    if components::selectable_label(ui, spec.group.is_empty(), "Select…").clicked()
+                    if components::selectable_label(
+                        ui,
+                        spec.group.is_empty(),
+                        strings::SELECT_ELLIPSIS,
+                    )
+                    .clicked()
                     {
                         app.set_surface_traction_group(index, None);
                     }
@@ -1596,7 +1607,7 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
                         let label = if compatible {
                             choice.label.clone()
                         } else {
-                            format!("{} (不可用)", choice.label)
+                            strings::physical_group_unavailable(&choice.label)
                         };
                         let selected = spec.group == choice.key;
                         let clicked = ui
@@ -1616,21 +1627,21 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
     );
     target_pick_controls(app, ui, TargetPickTarget::SurfaceTraction(index));
 
-    inspector_section(ui, "Traction");
-    ui.label("Traction in global coordinates (N/m²)");
+    inspector_section(ui, strings::SECTION_TRACTION);
+    ui.label(strings::TRACTION_HELP);
     for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         if mesh_dim == 2 && component == 2 {
             continue;
         }
         let mut text = app.surface_traction_component_text(index, component);
-        let label = format!("Traction {axis}");
+        let label = strings::traction_component_label(axis);
         let response = components::labeled_text_field(
             ui,
             &label,
-            Some("N/m²"),
+            Some(strings::TRACTION_UNIT),
             errors.components[component].as_deref(),
             &mut text,
-            "0",
+            strings::HINT_ZERO,
         );
         if response.changed() {
             app.set_surface_traction_component_text(index, component, text);
@@ -1638,7 +1649,7 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
         }
     }
     if mesh_dim == 2 {
-        ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
+        ui.label(strings::MESH_2D_OUT_OF_PLANE_HIDDEN);
     }
     form_error(ui, &errors.vector);
     for error in &errors.other {
@@ -1649,53 +1660,53 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
         app,
         ui,
         TreeSelection::SurfaceTraction(index),
-        "Surface Traction",
-        "Delete Surface Traction",
+        strings::SURFACE_TRACTION_TITLE,
+        strings::DELETE_SURFACE_TRACTION,
     );
 }
 
 fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
-    inspector_title(ui, "Nodal Force");
+    inspector_title(ui, strings::NODAL_FORCE_TITLE);
     let Some(_spec) = app
         .project()
         .and_then(|project| project.config().nodal_forces.get(index))
     else {
-        ui.label("Nodal Force not available");
+        ui.label(strings::NODAL_FORCE_UNAVAILABLE);
         return;
     };
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let errors = app.nodal_force_errors(index);
 
-    inspector_section(ui, "Target");
+    inspector_section(ui, strings::SECTION_TARGET);
     let mut node_text = app.nodal_force_node_text(index);
     let response = components::labeled_text_field(
         ui,
-        "Node (0-based)",
+        strings::NODE_0BASED_LABEL,
         None,
         errors.node.as_deref(),
         &mut node_text,
-        "e.g. 0",
+        strings::NODE_HINT,
     );
     if response.changed() {
         app.set_nodal_force_node_text(index, node_text);
         ui.ctx().request_repaint();
     }
 
-    inspector_section(ui, "Force");
-    ui.label("Force in global coordinates (N)");
+    inspector_section(ui, strings::SECTION_FORCE);
+    ui.label(strings::NODAL_FORCE_HELP);
     for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         if mesh_dim == 2 && component == 2 {
             continue;
         }
         let mut text = app.nodal_force_component_text(index, component);
-        let label = format!("Force {axis}");
+        let label = strings::force_component_label(axis);
         let response = components::labeled_text_field(
             ui,
             &label,
-            Some("N"),
+            Some(strings::FORCE_UNIT),
             errors.components[component].as_deref(),
             &mut text,
-            "0",
+            strings::HINT_ZERO,
         );
         if response.changed() {
             app.set_nodal_force_component_text(index, component, text);
@@ -1703,7 +1714,7 @@ fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         }
     }
     if mesh_dim == 2 {
-        ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
+        ui.label(strings::MESH_2D_OUT_OF_PLANE_HIDDEN);
     }
     form_error(ui, &errors.vector);
     for error in &errors.other {
@@ -1714,46 +1725,45 @@ fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         app,
         ui,
         TreeSelection::NodalForce(index),
-        "Nodal Force",
-        "Delete Nodal Force",
+        strings::NODAL_FORCE_TITLE,
+        strings::DELETE_NODAL_FORCE,
     );
 }
 
 fn solve_inspector(app: &AppState, ui: &mut egui::Ui) {
-    inspector_heading(ui, "Solve Status");
+    inspector_heading(ui, strings::SOLVE_STATUS_HEADING);
     let Some(_project) = app.project() else {
-        ui.label("No Analysis Case");
+        ui.label(strings::NO_ANALYSIS_CASE);
         return;
     };
-    inspector_section(ui, "Check Model");
+    inspector_section(ui, strings::CHECK_MODEL);
     if app.is_solving() {
-        ui.label("Solving…");
+        ui.label(strings::SOLVING);
         if let Some(stage) = app.solve_stage() {
             ui.label(stage);
         }
     } else if let Some(issues) = app.validation_report() {
         if issues.is_empty() {
-            ui.label("Check Model: passed");
+            ui.label(strings::CHECK_MODEL_PASSED);
         } else {
-            ui.label(format!("Check Model: {} issue(s)", issues.len()));
+            ui.label(strings::check_model_issues(issues.len()));
         }
     } else {
-        ui.label("Check Model: not run");
+        ui.label(strings::CHECK_MODEL_NOT_RUN);
     }
-    inspector_section(ui, "Workflow Steps");
+    inspector_section(ui, strings::WORKFLOW_STEPS_SECTION);
     for step in WorkflowStep::ALL {
-        ui.label(format!(
-            "{} step: {}",
+        ui.label(strings::workflow_step_status_line(
             step.label(),
-            app.step_status(step).label()
+            app.step_status(step).label(),
         ));
     }
 }
 
 fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
-    inspector_heading(ui, "Results");
+    inspector_heading(ui, strings::RESULTS);
     let Some(_project) = app.project() else {
-        ui.label("No Analysis Case");
+        ui.label(strings::NO_ANALYSIS_CASE);
         return;
     };
     let has_result = app.has_displayable_result();
@@ -1763,258 +1773,311 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     let display = app.result_display().clone();
     results_status_banner(app, ui, has_result, solving, stale);
 
-    components::collapsible_section(ui, "results_section_display", "Display", true, |ui| {
-        ui.add_enabled_ui(has_result && !solving, |ui| {
-            components::labeled_field(ui, "Result Field", None, None, |ui, label_id| {
-                ComboBox::from_id_salt("result_field")
-                    .selected_text(display.field.label())
-                    .show_ui(ui, |ui| {
-                        for field in ResultField::fields_for_dim(mesh_dim) {
-                            if components::selectable_label(
-                                ui,
-                                display.field == field,
-                                field.label(),
-                            )
-                            .clicked()
-                            {
-                                app.set_result_field(field);
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(label_id);
-            });
+    components::collapsible_section(
+        ui,
+        "results_section_display",
+        strings::RESULTS_SECTION_DISPLAY,
+        true,
+        |ui| {
+            ui.add_enabled_ui(has_result && !solving, |ui| {
+                components::labeled_field(
+                    ui,
+                    strings::RESULT_FIELD_LABEL,
+                    None,
+                    None,
+                    |ui, label_id| {
+                        ComboBox::from_id_salt("result_field")
+                            .selected_text(display.field.label())
+                            .show_ui(ui, |ui| {
+                                for field in ResultField::fields_for_dim(mesh_dim) {
+                                    if components::selectable_label(
+                                        ui,
+                                        display.field == field,
+                                        field.label(),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.set_result_field(field);
+                                    }
+                                }
+                            })
+                            .response
+                            .labelled_by(label_id);
+                    },
+                );
 
-            components::labeled_field(ui, "Deformation", None, None, |ui, _label_id| {
-                ui.horizontal(|ui| {
-                    let mut deformed = display.deformed;
-                    if ui.radio_value(&mut deformed, true, "Deformed").changed() {
-                        app.set_result_deformed(true);
+                components::labeled_field(
+                    ui,
+                    strings::DEFORMATION_LABEL,
+                    None,
+                    None,
+                    |ui, _label_id| {
+                        ui.horizontal(|ui| {
+                            let mut deformed = display.deformed;
+                            if ui
+                                .radio_value(&mut deformed, true, strings::DEFORMED)
+                                .changed()
+                            {
+                                app.set_result_deformed(true);
+                            }
+                            if ui
+                                .radio_value(&mut deformed, false, strings::UNDEFORMED)
+                                .changed()
+                            {
+                                app.set_result_deformed(false);
+                            }
+                        });
+                    },
+                );
+
+                components::labeled_field(
+                    ui,
+                    strings::SCALE_MODE_LABEL,
+                    None,
+                    None,
+                    |ui, label_id| {
+                        ComboBox::from_id_salt("result_scale_mode")
+                            .selected_text(display.scale_mode.label())
+                            .show_ui(ui, |ui| {
+                                for mode in ScaleMode::ALL {
+                                    if components::selectable_label(
+                                        ui,
+                                        display.scale_mode == mode,
+                                        mode.label(),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.set_result_scale_mode(mode);
+                                    }
+                                }
+                            })
+                            .response
+                            .labelled_by(label_id);
+                    },
+                );
+                if display.scale_mode == ScaleMode::Custom {
+                    let mut text = app.result_display().custom_scale_text.clone();
+                    let error = app.custom_scale_error();
+                    let response = components::labeled_text_field(
+                        ui,
+                        strings::CUSTOM_SCALE_LABEL,
+                        None,
+                        error.as_deref(),
+                        &mut text,
+                        strings::CUSTOM_SCALE_HINT,
+                    );
+                    if response.changed() {
+                        app.set_custom_scale_text(text);
+                        ui.ctx().request_repaint();
                     }
-                    if ui.radio_value(&mut deformed, false, "Undeformed").changed() {
-                        app.set_result_deformed(false);
+                }
+                match app.effective_deformation_scale() {
+                    Some(scale) => {
+                        let value = format_result_value(scale);
+                        ui.label(strings::effective_scale_label(Some(&value)));
                     }
-                });
-            });
+                    None => {
+                        ui.label(strings::effective_scale_label(None));
+                    }
+                }
 
-            components::labeled_field(ui, "Scale Mode", None, None, |ui, label_id| {
-                ComboBox::from_id_salt("result_scale_mode")
-                    .selected_text(display.scale_mode.label())
-                    .show_ui(ui, |ui| {
-                        for mode in ScaleMode::ALL {
-                            if components::selectable_label(
-                                ui,
-                                display.scale_mode == mode,
-                                mode.label(),
-                            )
-                            .clicked()
-                            {
-                                app.set_result_scale_mode(mode);
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(label_id);
+                components::labeled_field(
+                    ui,
+                    strings::COLOR_RANGE_LABEL,
+                    None,
+                    None,
+                    |ui, label_id| {
+                        ComboBox::from_id_salt("result_range_mode")
+                            .selected_text(display.range_mode.label())
+                            .show_ui(ui, |ui| {
+                                for mode in [RangeMode::Auto, RangeMode::Manual] {
+                                    if components::selectable_label(
+                                        ui,
+                                        display.range_mode == mode,
+                                        mode.label(),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.set_result_range_mode(mode);
+                                    }
+                                }
+                            })
+                            .response
+                            .labelled_by(label_id);
+                    },
+                );
+                if display.range_mode == RangeMode::Manual {
+                    let mut min_text = app.result_display().manual_min_text.clone();
+                    let response = components::labeled_text_field(
+                        ui,
+                        strings::MANUAL_MIN_LABEL,
+                        None,
+                        None,
+                        &mut min_text,
+                        strings::MANUAL_MIN_HINT,
+                    );
+                    if response.changed() {
+                        app.set_manual_range_min_text(min_text);
+                        ui.ctx().request_repaint();
+                    }
+                    let mut max_text = app.result_display().manual_max_text.clone();
+                    let response = components::labeled_text_field(
+                        ui,
+                        strings::MANUAL_MAX_LABEL,
+                        None,
+                        None,
+                        &mut max_text,
+                        strings::MANUAL_MAX_HINT,
+                    );
+                    if response.changed() {
+                        app.set_manual_range_max_text(max_text);
+                        ui.ctx().request_repaint();
+                    }
+                    if components::secondary_button(ui, strings::RESET_AUTO).clicked() {
+                        app.reset_result_range_auto();
+                    }
+                    if let Some(error) = app.result_range_error() {
+                        components::error_text(ui, &error);
+                    }
+                }
+                if let Some(range) = app.active_color_range() {
+                    let min = format_result_value(range[0]);
+                    let max = format_result_value(range[1]);
+                    ui.label(strings::color_range_value(&min, &max));
+                }
             });
-            if display.scale_mode == ScaleMode::Custom {
-                let mut text = app.result_display().custom_scale_text.clone();
-                let error = app.custom_scale_error();
-                let response = components::labeled_text_field(
-                    ui,
-                    "Custom scale",
-                    None,
-                    error.as_deref(),
-                    &mut text,
-                    "1.0",
-                );
-                if response.changed() {
-                    app.set_custom_scale_text(text);
-                    ui.ctx().request_repaint();
-                }
-            }
-            match app.effective_deformation_scale() {
-                Some(scale) => {
-                    ui.label(format!("Effective scale: {}", format_result_value(scale)));
-                }
-                None => {
-                    ui.label("Effective scale: —");
-                }
-            }
+        },
+    );
 
-            components::labeled_field(ui, "Color Range", None, None, |ui, label_id| {
-                ComboBox::from_id_salt("result_range_mode")
-                    .selected_text(display.range_mode.label())
-                    .show_ui(ui, |ui| {
-                        for mode in [RangeMode::Auto, RangeMode::Manual] {
-                            if components::selectable_label(
-                                ui,
-                                display.range_mode == mode,
-                                mode.label(),
-                            )
-                            .clicked()
-                            {
-                                app.set_result_range_mode(mode);
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(label_id);
-            });
-            if display.range_mode == RangeMode::Manual {
-                let mut min_text = app.result_display().manual_min_text.clone();
-                let response = components::labeled_text_field(
-                    ui,
-                    "Manual min",
-                    None,
-                    None,
-                    &mut min_text,
-                    "min",
-                );
-                if response.changed() {
-                    app.set_manual_range_min_text(min_text);
-                    ui.ctx().request_repaint();
+    components::collapsible_section(
+        ui,
+        "results_section_probe",
+        strings::RESULTS_SECTION_PROBE,
+        true,
+        |ui| {
+            if let Some(probe) = app.result_probe_info() {
+                ui.label(RichText::new(strings::NODE_PROBE).strong());
+                ui.label(strings::probe_node_label(probe.node));
+                let mut rows = Vec::with_capacity(7);
+                if mesh_dim == 2 {
+                    rows.push((
+                        strings::PROBE_COORDINATES.to_string(),
+                        format!(
+                            "X = {}, Y = {}",
+                            format_result_value(probe.coordinates[0]),
+                            format_result_value(probe.coordinates[1])
+                        ),
+                    ));
+                    rows.push((
+                        strings::PROBE_DISPLACEMENT.to_string(),
+                        format!(
+                            "X = {}, Y = {}",
+                            format_result_value(probe.displacement[0]),
+                            format_result_value(probe.displacement[1])
+                        ),
+                    ));
+                } else {
+                    rows.push((
+                        strings::PROBE_COORDINATES.to_string(),
+                        format!(
+                            "X = {}, Y = {}, Z = {}",
+                            format_result_value(probe.coordinates[0]),
+                            format_result_value(probe.coordinates[1]),
+                            format_result_value(probe.coordinates[2])
+                        ),
+                    ));
+                    rows.push((
+                        strings::PROBE_DISPLACEMENT.to_string(),
+                        format!(
+                            "X = {}, Y = {}, Z = {}",
+                            format_result_value(probe.displacement[0]),
+                            format_result_value(probe.displacement[1]),
+                            format_result_value(probe.displacement[2])
+                        ),
+                    ));
                 }
-                let mut max_text = app.result_display().manual_max_text.clone();
-                let response = components::labeled_text_field(
-                    ui,
-                    "Manual max",
-                    None,
-                    None,
-                    &mut max_text,
-                    "max",
-                );
-                if response.changed() {
-                    app.set_manual_range_max_text(max_text);
-                    ui.ctx().request_repaint();
-                }
-                if components::secondary_button(ui, "Reset Auto").clicked() {
-                    app.reset_result_range_auto();
-                }
-                if let Some(error) = app.result_range_error() {
-                    components::error_text(ui, &error);
-                }
-            }
-            if let Some(range) = app.active_color_range() {
-                ui.label(format!(
-                    "Color range: {} .. {}",
-                    format_result_value(range[0]),
-                    format_result_value(range[1])
-                ));
-            }
-        });
-    });
-
-    components::collapsible_section(ui, "results_section_probe", "Probe", true, |ui| {
-        if let Some(probe) = app.result_probe_info() {
-            ui.label(RichText::new("Node Probe").strong());
-            ui.label(format!("Node {} (0-based)", probe.node));
-            let mut rows = Vec::with_capacity(7);
-            if mesh_dim == 2 {
                 rows.push((
-                    "Coordinates".to_string(),
+                    strings::PROBE_DISPLACEMENT_MAGNITUDE.to_string(),
+                    format!("{} m", format_result_value(probe.displacement_magnitude)),
+                ));
+                rows.push((
+                    strings::PROBE_NODAL_VON_MISES.to_string(),
+                    format!("{} Pa", format_result_value(probe.nodal_von_mises)),
+                ));
+                if mesh_dim == 2 {
+                    rows.push((
+                        strings::PROBE_REACTION.to_string(),
+                        format!(
+                            "X = {}, Y = {}",
+                            format_result_value(probe.reaction[0]),
+                            format_result_value(probe.reaction[1])
+                        ),
+                    ));
+                } else {
+                    rows.push((
+                        strings::PROBE_REACTION.to_string(),
+                        format!(
+                            "X = {}, Y = {}, Z = {}",
+                            format_result_value(probe.reaction[0]),
+                            format_result_value(probe.reaction[1]),
+                            format_result_value(probe.reaction[2])
+                        ),
+                    ));
+                }
+                rows.push((
+                    strings::probe_current_field_key(probe.current_field.label()),
                     format!(
-                        "X = {}, Y = {}",
-                        format_result_value(probe.coordinates[0]),
-                        format_result_value(probe.coordinates[1])
+                        "{} {}",
+                        format_result_value(probe.current_value),
+                        probe.current_field.unit()
                     ),
                 ));
-                rows.push((
-                    "Displacement".to_string(),
-                    format!(
-                        "X = {}, Y = {}",
-                        format_result_value(probe.displacement[0]),
-                        format_result_value(probe.displacement[1])
-                    ),
-                ));
+                components::key_value_rows(ui, "results_probe_rows", &rows);
             } else {
-                rows.push((
-                    "Coordinates".to_string(),
-                    format!(
-                        "X = {}, Y = {}, Z = {}",
-                        format_result_value(probe.coordinates[0]),
-                        format_result_value(probe.coordinates[1]),
-                        format_result_value(probe.coordinates[2])
-                    ),
-                ));
-                rows.push((
-                    "Displacement".to_string(),
-                    format!(
-                        "X = {}, Y = {}, Z = {}",
-                        format_result_value(probe.displacement[0]),
-                        format_result_value(probe.displacement[1]),
-                        format_result_value(probe.displacement[2])
-                    ),
-                ));
+                ui.label(strings::PROBE_HINT);
             }
-            rows.push((
-                "Displacement magnitude".to_string(),
-                format!("{} m", format_result_value(probe.displacement_magnitude)),
-            ));
-            rows.push((
-                "Nodal von Mises".to_string(),
-                format!("{} Pa", format_result_value(probe.nodal_von_mises)),
-            ));
-            if mesh_dim == 2 {
-                rows.push((
-                    "Reaction".to_string(),
-                    format!(
-                        "X = {}, Y = {}",
-                        format_result_value(probe.reaction[0]),
-                        format_result_value(probe.reaction[1])
-                    ),
-                ));
-            } else {
-                rows.push((
-                    "Reaction".to_string(),
-                    format!(
-                        "X = {}, Y = {}, Z = {}",
-                        format_result_value(probe.reaction[0]),
-                        format_result_value(probe.reaction[1]),
-                        format_result_value(probe.reaction[2])
-                    ),
-                ));
-            }
-            rows.push((
-                format!("Current field ({})", probe.current_field.label()),
-                format!(
-                    "{} {}",
-                    format_result_value(probe.current_value),
-                    probe.current_field.unit()
-                ),
-            ));
-            components::key_value_rows(ui, "results_probe_rows", &rows);
-        } else {
-            ui.label("Click a node in the viewport or use a Min/Max node control to inspect.");
-        }
-    });
+        },
+    );
 
     components::collapsible_section(
         ui,
         "results_section_report",
-        "Analysis Report",
+        strings::RESULTS_SECTION_REPORT,
         true,
         |ui| {
             if let Some(result) = app.project().and_then(|project| project.analysis_result()) {
                 let report = &result.report;
                 let rows = vec![
-                    ("Nodes".to_string(), report.n_nodes.to_string()),
-                    ("Domain elements".to_string(), report.n_elements.to_string()),
-                    ("Total DOFs".to_string(), report.n_total_dof.to_string()),
-                    ("Free DOFs".to_string(), report.n_free_dof.to_string()),
                     (
-                        "Relative residual".to_string(),
+                        strings::REPORT_NODES.to_string(),
+                        report.n_nodes.to_string(),
+                    ),
+                    (
+                        strings::REPORT_DOMAIN_ELEMENTS.to_string(),
+                        report.n_elements.to_string(),
+                    ),
+                    (
+                        strings::REPORT_TOTAL_DOFS.to_string(),
+                        report.n_total_dof.to_string(),
+                    ),
+                    (
+                        strings::REPORT_FREE_DOFS.to_string(),
+                        report.n_free_dof.to_string(),
+                    ),
+                    (
+                        strings::REPORT_RELATIVE_RESIDUAL.to_string(),
                         format_result_value(report.relative_residual),
                     ),
                     (
-                        "Equilibrium relative error".to_string(),
+                        strings::REPORT_EQUILIBRIUM_ERROR.to_string(),
                         format_result_value(report.equilibrium_rel_error),
                     ),
                     (
-                        "Max displacement norm".to_string(),
+                        strings::REPORT_MAX_DISPLACEMENT.to_string(),
                         format!("{} m", format_result_value(report.max_displacement_norm)),
                     ),
                     (
-                        "Reaction sum".to_string(),
+                        strings::REPORT_REACTION_SUM.to_string(),
                         format!(
                             "X = {}, Y = {}, Z = {}",
                             format_result_value(report.reaction_sum[0]),
@@ -2025,9 +2088,9 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                 ];
                 components::key_value_rows(ui, "results_report_rows", &rows);
             } else if solving {
-                ui.label("Analysis Report is available once Solve finishes.");
+                ui.label(strings::REPORT_SOLVING_HINT);
             } else {
-                ui.label("Analysis Report: no result");
+                ui.label(strings::REPORT_NO_RESULT);
             }
         },
     );
@@ -2041,30 +2104,37 @@ fn results_status_banner(
     stale: bool,
 ) {
     if solving {
-        let message = app.solve_stage().unwrap_or("Solve is running");
-        components::banner(ui, components::Tone::Info, "Solving…", message);
+        let message = app
+            .solve_stage()
+            .unwrap_or(strings::RESULTS_BANNER_SOLVING_FALLBACK);
+        components::banner(
+            ui,
+            components::Tone::Info,
+            strings::RESULTS_BANNER_SOLVING_TITLE,
+            message,
+        );
     } else if !has_result {
         if stale {
             components::banner(
                 ui,
                 components::Tone::Warning,
-                "No Analysis Result",
-                "Model changed — re-run Solve",
+                strings::RESULTS_BANNER_NO_RESULT_TITLE,
+                strings::RESULT_STALE_HINT,
             );
         } else {
             components::banner(
                 ui,
                 components::Tone::Info,
-                "No Analysis Result",
-                "Run Check Model / Solve",
+                strings::RESULTS_BANNER_NO_RESULT_TITLE,
+                strings::RESULT_RUN_HINT,
             );
         }
     } else {
         components::banner(
             ui,
             components::Tone::Success,
-            "Analysis Result ready",
-            "Display, Probe and Analysis Report reflect the current Analysis Result.",
+            strings::RESULTS_BANNER_READY_TITLE,
+            strings::RESULTS_BANNER_READY_MESSAGE,
         );
     }
 }
@@ -2098,7 +2168,7 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.label(
-                        RichText::new(format!("Legend: {} [{}]", field.label(), field.unit()))
+                        RichText::new(strings::legend_title(field.label(), field.unit()))
                             .small()
                             .strong(),
                     );
@@ -2130,10 +2200,9 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "Min: {} {}",
-                                    format_result_value(range[0]),
-                                    field.unit()
+                                RichText::new(strings::legend_min(
+                                    &format_result_value(range[0]),
+                                    field.unit(),
                                 ))
                                 .small(),
                             );
@@ -2141,10 +2210,9 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Max: {} {}",
-                                            format_result_value(range[1]),
-                                            field.unit()
+                                        RichText::new(strings::legend_max(
+                                            &format_result_value(range[1]),
+                                            field.unit(),
                                         ))
                                         .small(),
                                     );
@@ -2154,10 +2222,9 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                     );
                     if let Some(scale) = scale {
                         ui.label(
-                            RichText::new(format!(
-                                "Deformation scale: {}",
-                                format_result_value(scale)
-                            ))
+                            RichText::new(strings::deformation_scale_legend(&format_result_value(
+                                scale,
+                            )))
                             .small(),
                         );
                     }
@@ -2166,7 +2233,7 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                             if components::selectable_label(
                                 ui,
                                 probe_node == Some(min_node),
-                                &format!("Min node: {min_node} (0-based)"),
+                                &strings::min_node_label(min_node),
                             )
                             .clicked()
                             {
@@ -2175,7 +2242,7 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                             if components::selectable_label(
                                 ui,
                                 probe_node == Some(max_node),
-                                &format!("Max node: {max_node} (0-based)"),
+                                &strings::max_node_label(max_node),
                             )
                             .clicked()
                             {
@@ -2198,21 +2265,17 @@ fn axis_color(axis: Axis) -> Color32 {
     }
 }
 
-fn axis_view_accessible_name(axis: Axis) -> &'static str {
-    match axis {
-        Axis::X => "X axis view",
-        Axis::Y => "Y axis view",
-        Axis::Z => "Z axis view",
-    }
+fn axis_view_accessible_name(axis: Axis) -> String {
+    strings::axis_view_accessible(axis.label())
 }
 
 fn preset_hover_text(preset: ViewPreset) -> &'static str {
     match preset {
-        ViewPreset::Front => "Front view",
-        ViewPreset::Top => "Top view",
-        ViewPreset::Right => "Right view",
-        ViewPreset::Iso => "Isometric view",
-        ViewPreset::Xy => "Reset to XY top view",
+        ViewPreset::Front => strings::PRESET_FRONT_HOVER,
+        ViewPreset::Top => strings::PRESET_TOP_HOVER,
+        ViewPreset::Right => strings::PRESET_RIGHT_HOVER,
+        ViewPreset::Iso => strings::PRESET_ISO_HOVER,
+        ViewPreset::Xy => strings::PRESET_XY_HOVER,
     }
 }
 
@@ -2261,10 +2324,12 @@ fn view_axis_gizmo(ui: &mut egui::Ui, chrome: &ViewChrome) -> Option<ViewPreset>
             egui::Sense::click(),
         );
         let accessible = axis_view_accessible_name(indicator.axis);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, accessible));
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, accessible.as_str())
+        });
         let hover = match ViewPreset::for_axis(chrome.dim, indicator.axis) {
-            Some(preset) => format!("{accessible} ({})", preset.label()),
-            None => accessible.to_string(),
+            Some(preset) => strings::preset_hover(&accessible, preset.label()),
+            None => accessible,
         };
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2287,7 +2352,7 @@ fn view_scale_reference(ui: &mut egui::Ui, scale: &ScaleReference) {
     let tokens = theme::tokens(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
-        ui.label("Scale");
+        ui.label(strings::SCALE_LABEL);
         let pixel_length = (scale.pixel_length as f32).clamp(8.0, 140.0);
         let (bar, _) = ui.allocate_exact_size(egui::vec2(pixel_length, 14.0), egui::Sense::hover());
         let painter = ui.painter();
@@ -2340,8 +2405,8 @@ fn draw_view_navigation(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
-                        if components::secondary_button(ui, "Fit")
-                            .on_hover_text("Fit view (F)")
+                        if components::secondary_button(ui, strings::FIT_BUTTON_SHORT)
+                            .on_hover_text(strings::FIT_VIEW_HOVER)
                             .clicked()
                         {
                             fit_clicked = true;
@@ -2375,21 +2440,21 @@ fn draw_view_navigation(
 
 fn selection_summary(app: &AppState) -> String {
     match app.selection() {
-        TreeSelection::Node(index) => format!("Node {index} (0-based)"),
+        TreeSelection::Node(index) => strings::node_selection_summary(index),
         TreeSelection::PhysicalGroup(index) => app
             .project()
             .and_then(|project| project.mesh())
             .and_then(|mesh| mesh.physical_groups.get(index))
-            .map(|group| format!("Physical Group: {}", group_display_name(group)))
-            .unwrap_or_else(|| "Physical Group".to_string()),
-        TreeSelection::Mesh => "Mesh".to_string(),
-        TreeSelection::Material => "Material".to_string(),
-        TreeSelection::Dirichlet(index) => format!("Boundary Condition (Dirichlet {index})"),
-        TreeSelection::SurfaceTraction(index) => format!("Surface Traction ({index})"),
-        TreeSelection::NodalForce(index) => format!("Nodal Force ({index})"),
-        TreeSelection::BodyForce => "Body Force".to_string(),
-        TreeSelection::Solve => "Solve Status".to_string(),
-        TreeSelection::Results => "Results".to_string(),
+            .map(|group| strings::physical_group_selection_summary(&group_display_name(group)))
+            .unwrap_or_else(|| strings::PHYSICAL_GROUP.to_string()),
+        TreeSelection::Mesh => strings::MESH.to_string(),
+        TreeSelection::Material => strings::MATERIAL.to_string(),
+        TreeSelection::Dirichlet(index) => strings::dirichlet_selection_summary(index),
+        TreeSelection::SurfaceTraction(index) => strings::surface_traction_selection_summary(index),
+        TreeSelection::NodalForce(index) => strings::nodal_force_selection_summary(index),
+        TreeSelection::BodyForce => strings::BODY_FORCE.to_string(),
+        TreeSelection::Solve => strings::SOLVE_STATUS_HEADING.to_string(),
+        TreeSelection::Results => strings::RESULTS.to_string(),
     }
 }
 
@@ -2454,8 +2519,8 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
             ui.centered_and_justified(|ui| {
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
                     ui.add_space(24.0);
-                    ui.heading("3D Viewport");
-                    ui.label("Open an Analysis Case with a Mesh to view it here.");
+                    ui.heading(strings::VIEWPORT_3D_TITLE);
+                    ui.label(strings::VIEWPORT_EMPTY_HINT);
                 });
             });
             return;
@@ -2463,22 +2528,24 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
 
         let mut fit_clicked = false;
         ui.horizontal(|ui| {
-            ui.heading("3D Viewport");
-            ui.label(format!("{mesh_dim}D Mesh"));
-            let fit = ui.button("Fit View").on_hover_text("Fit view (F)");
+            ui.heading(strings::VIEWPORT_3D_TITLE);
+            ui.label(strings::mesh_dimension_badge(mesh_dim));
+            let fit = ui
+                .button(strings::FIT_VIEW)
+                .on_hover_text(strings::FIT_VIEW_HOVER);
             components::paint_focus_ring(ui, &fit);
             if fit.clicked() {
                 fit_clicked = true;
             }
-            ui.label(format!("Selection: {}", selection_summary(app)));
+            ui.label(strings::selection_summary_line(&selection_summary(app)));
         });
-        ui.label("Drag: orbit · Right/Middle drag: pan · Scroll: zoom · F / Fit View: fit");
+        ui.label(strings::VIEWPORT_CONTROLS_HINT);
 
         if let Some(pick) = app.target_pick() {
             let target_label = match pick.target {
-                TargetPickTarget::Dirichlet(index) => format!("Dirichlet #{index}"),
+                TargetPickTarget::Dirichlet(index) => strings::dirichlet_selection_summary(index),
                 TargetPickTarget::SurfaceTraction(index) => {
-                    format!("Surface Traction #{index}")
+                    strings::surface_traction_selection_summary(index)
                 }
             };
             let mut cancel = false;
@@ -2486,14 +2553,11 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
                 let tokens = theme::tokens(ui.ctx());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "[拾取中] 视口目标拾取（{target_label}）：请在视口点击 dim {} 兼容边界 Physical Group；不兼容边界不可选。",
-                            pick.dimension
-                        ))
-                        .strong()
-                        .color(tokens.colors.text),
+                        RichText::new(strings::target_pick_banner(&target_label, pick.dimension))
+                            .strong()
+                            .color(tokens.colors.text),
                     );
-                    if components::secondary_button(ui, "取消拾取 (Esc)").clicked() {
+                    if components::secondary_button(ui, strings::CANCEL_PICK).clicked() {
                         cancel = true;
                     }
                 });
@@ -2506,7 +2570,11 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Canvas, true, "3D Viewport canvas")
+            egui::WidgetInfo::labeled(
+                egui::Role::Canvas,
+                true,
+                strings::VIEWPORT_CANVAS_ACCESSIBLE,
+            )
         });
         components::paint_focus_ring(ui, &response);
         let viewport_size = [rect.width() as f64, rect.height() as f64];
@@ -2585,7 +2653,7 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
                 painter.text(
                     position + egui::vec2(10.0, -10.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("Node {index} (0-based)"),
+                    strings::node_overlay_label(index),
                     egui::FontId::monospace(12.0),
                     Color32::from_rgb(255, 190, 120),
                 );
@@ -2603,21 +2671,21 @@ fn app_can_start_mesh_job(app: &AppState) -> bool {
 
 fn import_mesh_disabled_hint(app: &AppState) -> &'static str {
     if app.project().is_none() {
-        "Open or create an Analysis Case before importing a Mesh"
+        strings::HINT_OPEN_CASE_BEFORE_IMPORT_MESH
     } else if app.is_solving() {
-        "Wait for Solve to finish"
+        strings::HINT_WAIT_SOLVE
     } else {
-        "Wait for the current Mesh operation to finish"
+        strings::HINT_WAIT_MESH_OPERATION
     }
 }
 
 fn generate_mesh_disabled_hint(app: &AppState) -> &'static str {
     if app.project().is_none() {
-        "Open or create an Analysis Case before generating a Mesh"
+        strings::HINT_OPEN_CASE_BEFORE_GENERATE_MESH
     } else if app.is_solving() {
-        "Wait for Solve to finish"
+        strings::HINT_WAIT_SOLVE
     } else {
-        "Wait for the current Mesh operation to finish"
+        strings::HINT_WAIT_MESH_OPERATION
     }
 }
 
@@ -2629,12 +2697,12 @@ fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::unique("generate_mesh")).show(ui.ctx(), |ui| {
         ui.set_min_width(420.0);
-        ui.heading("Generate Mesh");
-        ui.label("Create a 2D Tri3 or 3D Tet4 Mesh from STEP/STP, BREP, or .geo.");
-        let label = ui.label("Max element size (MeshSizeMax)");
+        ui.heading(strings::GENERATE_MESH_TITLE);
+        ui.label(strings::GENERATE_MESH_DESCRIPTION);
+        let label = ui.label(strings::MESH_SIZE_MAX_LABEL);
         let mut text = app.generate_max_size_text().to_string();
         let response = ui
-            .add(TextEdit::singleline(&mut text).hint_text("Leave empty for Gmsh auto"))
+            .add(TextEdit::singleline(&mut text).hint_text(strings::MESH_SIZE_MAX_HINT))
             .labelled_by(label.id);
         if response.changed() {
             app.set_generate_max_size_text(text);
@@ -2642,18 +2710,18 @@ fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
         if let Some(error) = app.generate_max_size_error() {
             components::error_text(ui, &error);
         }
-        ui.label("Only a global maximum element size is supported.");
-        ui.label("IGES/IGS is not supported (Gmsh/OCC imports it as surface-only geometry).");
+        ui.label(strings::MESH_SIZE_MAX_ONLY_NOTE);
+        ui.label(strings::IGES_UNSUPPORTED_NOTE);
         ui.horizontal(|ui| {
             let valid = app.generate_max_size_error().is_none();
             if ui
-                .add_enabled(valid, Button::new("Choose Geometry and Generate"))
-                .on_disabled_hover_text("Fix the max element size first")
+                .add_enabled(valid, Button::new(strings::CHOOSE_GEOMETRY_AND_GENERATE))
+                .on_disabled_hover_text(strings::FIX_MAX_ELEMENT_SIZE_HINT)
                 .clicked()
             {
                 choose_geometry = true;
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(strings::CANCEL).clicked() {
                 close = true;
             }
         });
@@ -2673,7 +2741,7 @@ fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
 fn pick_generate_geometry_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter(
-            "Gmsh Geometry (STEP/STP, BREP, GEO)",
+            strings::FILTER_GMSH_GEOMETRY,
             &["step", "stp", "brep", "geo"],
         )
         .pick_file()
@@ -2686,21 +2754,21 @@ fn mesh_overwrite_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let mut decision = None;
     let modal = egui::Modal::new(egui::Id::unique("mesh_overwrite")).show(ui.ctx(), |ui| {
         ui.set_min_width(360.0);
-        ui.heading("Mesh file already exists");
-        ui.label(format!(
-            "'{}' already exists in the Analysis Case directory.",
-            prompt
-                .target
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| prompt.target.display().to_string())
+        ui.heading(strings::MESH_OVERWRITE_TITLE);
+        let name = prompt
+            .target
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| prompt.target.display().to_string());
+        ui.label(strings::mesh_overwrite_exists(&name));
+        ui.label(strings::mesh_overwrite_confirm(
+            &prompt.target.display().to_string(),
         ));
-        ui.label(format!("Overwrite '{}'?", prompt.target.display()));
         ui.horizontal(|ui| {
-            if ui.button("Overwrite").clicked() {
+            if ui.button(strings::OVERWRITE).clicked() {
                 decision = Some(true);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(strings::CANCEL).clicked() {
                 decision = Some(false);
             }
         });
@@ -2722,25 +2790,24 @@ fn dirty_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let can_save = app.can_save();
     let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ui.ctx(), |ui| {
         ui.set_min_width(320.0);
-        ui.heading("Unsaved changes");
+        ui.heading(strings::UNSAVED_CHANGES_TITLE);
         let description = match &action {
-            PendingAction::New { path } => {
-                format!("Save changes before creating '{}'?", path.display())
-            }
-            PendingAction::Open { path } => {
-                format!("Save changes before opening '{}'?", path.display())
-            }
-            PendingAction::Close => "Save changes before closing?".to_string(),
+            PendingAction::New { path } => strings::save_before_new(&path.display().to_string()),
+            PendingAction::Open { path } => strings::save_before_open(&path.display().to_string()),
+            PendingAction::Close => strings::SAVE_BEFORE_CLOSE.to_string(),
         };
         ui.label(description);
         ui.horizontal(|ui| {
-            if ui.add_enabled(can_save, Button::new("Save")).clicked() {
+            if ui
+                .add_enabled(can_save, Button::new(strings::SAVE))
+                .clicked()
+            {
                 decision = Some(DirtyDecision::Save);
             }
-            if ui.button("Discard").clicked() {
+            if ui.button(strings::DISCARD).clicked() {
                 decision = Some(DirtyDecision::Discard);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(strings::CANCEL).clicked() {
                 decision = Some(DirtyDecision::Cancel);
             }
         });
@@ -2756,6 +2823,6 @@ fn dirty_modal(app: &mut AppState, ui: &mut egui::Ui) {
 
 fn pick_import_mesh_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("Gmsh Mesh", &["msh"])
+        .add_filter(strings::FILTER_GMSH_MESH, &["msh"])
         .pick_file()
 }

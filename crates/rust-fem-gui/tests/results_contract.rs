@@ -231,16 +231,16 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
     harness.run();
     assert_eq!(harness.state().selection(), TreeSelection::Results);
     for label in [
-        "Result Field",
-        "Deformed",
-        "Undeformed",
-        "Scale Mode",
-        "Color Range",
+        "结果字段",
+        "变形",
+        "未变形",
+        "缩放模式",
+        "颜色范围",
         "Analysis Report",
-        "Nodes: 4",
-        "Domain elements: 1",
-        "Total DOFs: 8",
-        "Free DOFs: 4",
+        "节点数: 4",
+        "域单元数: 1",
+        "总 DOFs: 8",
+        "自由 DOFs: 4",
     ] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
@@ -248,11 +248,11 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
         );
     }
     for needle in [
-        "Relative residual:",
-        "Equilibrium relative error:",
-        "Max displacement norm:",
-        "Reaction sum:",
-        "Legend: Displacement Magnitude [m]",
+        "相对残差:",
+        "平衡相对误差:",
+        "最大位移范数:",
+        "反力和:",
+        "图例: 位移幅值 [m]",
         "Min:",
         "Max:",
     ] {
@@ -263,13 +263,13 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
     }
     assert!(
         harness
-            .query_all_by_label_contains("Effective scale:")
+            .query_all_by_label_contains("有效缩放:")
             .next()
             .is_some()
     );
 
     // 2D field selector contains only four fields and switches the active field.
-    harness.get_by_label("Result Field").click();
+    harness.get_by_label("结果字段").click();
     harness.run();
     assert!(harness.query_all_by_label("Uz").next().is_none());
     assert!(harness.query_all_by_label("Ux").next().is_some());
@@ -291,14 +291,14 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
     );
     assert!(
         harness
-            .query_all_by_label_contains("Legend: Nodal von Mises [Pa]")
+            .query_all_by_label_contains("图例: Nodal von Mises [Pa]")
             .next()
             .is_some()
     );
 
     // Deformation/scale/range changes keep result/field revisions unchanged.
     let (result_rev, field_rev) = harness.state().result_revisions();
-    harness.get_by_label("Undeformed").click();
+    harness.get_by_label("未变形").click();
     harness.run();
     assert!(!harness.state().result_display().deformed);
     assert_eq!(harness.state().result_revisions(), (result_rev, field_rev));
@@ -327,13 +327,13 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
             .custom_scale_error()
             .as_deref()
             .unwrap()
-            .contains("number")
+            .contains("数字")
     );
     assert!(harness.state().effective_deformation_scale().is_none());
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Custom scale must be a number")
+            .query_all_by_label_contains("自定义缩放必须是数字")
             .next()
             .is_some()
     );
@@ -357,7 +357,7 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
             .result_range_error()
             .as_deref()
             .unwrap()
-            .contains("less than")
+            .contains("小于")
     );
     assert_abs_diff_eq!(
         harness.state().active_color_range().unwrap()[0],
@@ -367,11 +367,11 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Manual min must be less than max")
+            .query_all_by_label_contains("手动最小值必须小于最大值")
             .next()
             .is_some()
     );
-    harness.get_by_label("Reset Auto").click_accesskit();
+    harness.get_by_label("重置自动").click_accesskit();
     harness.run();
     assert_eq!(
         harness.state().result_display().range_mode,
@@ -413,19 +413,19 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
     assert!(!harness.state_mut().set_result_field(ResultField::Uy));
     assert!(
         harness
-            .query_all_by_label_contains("Model changed — re-run Solve")
+            .query_all_by_label_contains("模型已更改 — 请重新 Solve")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .get_by_label("Result Field")
+            .get_by_label("结果字段")
             .accesskit_node()
             .is_disabled()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Legend: Nodal von Mises")
+            .query_all_by_label_contains("图例: Nodal von Mises")
             .next()
             .is_none()
     );
@@ -502,7 +502,7 @@ fn results_ui_3d_field_list_includes_uz_and_rejects_bad_result_integrity() {
     harness.run();
     harness.get_by_label("Results").click();
     harness.run();
-    harness.get_by_label("Result Field").click();
+    harness.get_by_label("结果字段").click();
     harness.run();
     assert!(harness.query_all_by_label("Uz").next().is_some());
     harness.query_all_by_label("Uz").next().unwrap().click();
@@ -546,7 +546,7 @@ fn results_ui_3d_field_list_includes_uz_and_rejects_bad_result_integrity() {
     assert!(state.diagnostics().iter().any(|diagnostic| {
         diagnostic.phase == DiagnosticPhase::Solve
             && diagnostic.code.as_deref() == Some("RESULT_INTEGRITY_ERROR")
-            && diagnostic.message.contains("u_full length")
+            && diagnostic.message.contains("u_full 长度")
     }));
     let mut harness = ui_harness(state);
     harness.run();
@@ -554,13 +554,13 @@ fn results_ui_3d_field_list_includes_uz_and_rejects_bad_result_integrity() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("No Analysis Result")
+            .query_all_by_label_contains("暂无 Analysis Result")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .get_by_label("Result Field")
+            .get_by_label("结果字段")
             .accesskit_node()
             .is_disabled()
     );
@@ -583,17 +583,17 @@ fn results_workspace_sections_banner_probe_hint_and_compact_legend() {
     // probe hint and no legend overlay.
     assert!(
         harness
-            .query_all_by_label("No Analysis Result")
+            .query_all_by_label("暂无 Analysis Result")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label("Run Check Model / Solve")
+            .query_all_by_label("请运行 Check Model / Solve")
             .next()
             .is_some()
     );
-    for section in ["Display", "Probe", "Analysis Report"] {
+    for section in ["显示", "探针", "Analysis Report"] {
         assert!(
             harness.query_by_label(section).is_some(),
             "expected Results section '{section}'"
@@ -601,19 +601,19 @@ fn results_workspace_sections_banner_probe_hint_and_compact_legend() {
     }
     assert!(
         harness
-            .get_by_label("Result Field")
+            .get_by_label("结果字段")
             .accesskit_node()
             .is_disabled()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Click a node")
+            .query_all_by_label_contains("点击节点")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Legend:")
+            .query_all_by_label_contains("图例:")
             .next()
             .is_none()
     );
@@ -625,55 +625,50 @@ fn results_workspace_sections_banner_probe_hint_and_compact_legend() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label("Analysis Result ready")
+            .query_all_by_label("Analysis Result 已就绪")
             .next()
             .is_some()
     );
-    assert!(harness.query_all_by_label("Nodes: 4").next().is_some());
-    assert!(
-        harness
-            .query_all_by_label("Domain elements: 1")
-            .next()
-            .is_some()
-    );
-    assert!(harness.query_all_by_label("Total DOFs: 8").next().is_some());
-    assert!(harness.query_all_by_label("Free DOFs: 4").next().is_some());
+    assert!(harness.query_all_by_label("节点数: 4").next().is_some());
+    assert!(harness.query_all_by_label("域单元数: 1").next().is_some());
+    assert!(harness.query_all_by_label("总 DOFs: 8").next().is_some());
+    assert!(harness.query_all_by_label("自由 DOFs: 4").next().is_some());
 
     // Display and Analysis Report sections collapse and restore their content.
-    harness.get_by_label("Display").click();
+    harness.get_by_label("显示").click();
     harness.run();
-    assert!(harness.query_by_label("Result Field").is_none());
+    assert!(harness.query_by_label("结果字段").is_none());
     harness.get_by_label("Analysis Report").click();
     harness.run();
-    assert!(harness.query_all_by_label("Total DOFs: 8").next().is_none());
+    assert!(harness.query_all_by_label("总 DOFs: 8").next().is_none());
     harness.get_by_label("Analysis Report").click();
     harness.run();
-    assert!(harness.query_all_by_label("Total DOFs: 8").next().is_some());
-    harness.get_by_label("Display").click();
+    assert!(harness.query_all_by_label("总 DOFs: 8").next().is_some());
+    harness.get_by_label("显示").click();
     harness.run();
-    assert!(harness.query_by_label("Result Field").is_some());
+    assert!(harness.query_by_label("结果字段").is_some());
 
     // Compact legend keeps field/unit, min/max, deformation scale and the
     // clickable Min/Max node controls without duplicating report rows.
     assert!(
         harness
-            .query_all_by_label_contains("Legend: Displacement Magnitude [m]")
+            .query_all_by_label_contains("图例: 位移幅值 [m]")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Deformation scale:")
+            .query_all_by_label_contains("变形缩放:")
             .next()
             .is_some()
     );
     let (min_node, max_node) = harness.state().result_extrema().unwrap();
-    let max_label = format!("Max node: {max_node} (0-based)");
-    let min_label = format!("Min node: {min_node} (0-based)");
+    let max_label = format!("Max 节点: {max_node} (0-based)");
+    let min_label = format!("Min 节点: {min_node} (0-based)");
     assert!(harness.query_by_label(&max_label).is_some());
     assert!(harness.query_by_label(&min_label).is_some());
     assert_eq!(harness.query_all_by_label("Analysis Report").count(), 1);
-    assert_eq!(harness.query_all_by_label("Total DOFs: 8").count(), 1);
+    assert_eq!(harness.query_all_by_label("总 DOFs: 8").count(), 1);
 
     harness.get_by_label(&max_label).click();
     harness.run();
@@ -681,7 +676,7 @@ fn results_workspace_sections_banner_probe_hint_and_compact_legend() {
     assert!(harness.query_all_by_label("Node Probe").next().is_some());
     assert!(
         harness
-            .query_all_by_label_contains(&format!("Node {max_node} (0-based)"))
+            .query_all_by_label_contains(&format!("节点 {max_node} (0-based)"))
             .next()
             .is_some()
     );
@@ -691,31 +686,31 @@ fn results_workspace_sections_banner_probe_hint_and_compact_legend() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label("No Analysis Result")
+            .query_all_by_label("暂无 Analysis Result")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label("Model changed — re-run Solve")
+            .query_all_by_label("模型已更改 — 请重新 Solve")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .get_by_label("Result Field")
+            .get_by_label("结果字段")
             .accesskit_node()
             .is_disabled()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Click a node")
+            .query_all_by_label_contains("点击节点")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Legend:")
+            .query_all_by_label_contains("图例:")
             .next()
             .is_none()
     );

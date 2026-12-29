@@ -11,6 +11,7 @@ use egui::{
 };
 
 use crate::theme::{self, DesignTokens};
+use crate::ui::strings;
 
 /// Semantic status tone for badges and banners.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,10 +25,10 @@ pub enum Tone {
 impl Tone {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Info => "Info",
-            Self::Success => "Success",
-            Self::Warning => "Warning",
-            Self::Error => "Error",
+            Self::Info => strings::TONE_INFO,
+            Self::Success => strings::TONE_SUCCESS,
+            Self::Warning => strings::TONE_WARNING,
+            Self::Error => strings::TONE_ERROR,
         }
     }
 

@@ -187,7 +187,7 @@ fn generate_mesh_from_step_updates_project_viewport_and_ui() {
     );
     assert_eq!(
         state.generate_state().map(|task| task.stage()),
-        Some("Starting Mesh generation…")
+        Some("正在启动 Mesh 生成…")
     );
     state.poll_jobs();
     assert!(!state.is_generating_mesh());
@@ -203,10 +203,10 @@ fn generate_mesh_from_step_updates_project_viewport_and_ui() {
     let target = project.join("plate.msh");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), SIMPLE_2D_MSH);
     assert!(diagnostics_contain(&state, "fake meshing"));
-    assert!(diagnostics_contain(&state, "Generated Mesh from"));
+    assert!(diagnostics_contain(&state, "已从"));
     assert!(diagnostics_contain(
         &state,
-        "Mesh loaded: 4 nodes / 2 elements — run Check Model"
+        "Mesh 已加载：4 个节点 / 2 个单元 — 请运行 Check Model"
     ));
     assert!(
         std::fs::read_dir(&project)
@@ -224,13 +224,13 @@ fn generate_mesh_from_step_updates_project_viewport_and_ui() {
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Bounding box diagonal:")
+            .query_all_by_label_contains("包围盒对角线:")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_all_by_label_contains("Assumes consistent SI units")
+            .query_all_by_label_contains("假定使用一致的 SI 单位")
             .next()
             .is_some()
     );
@@ -253,48 +253,48 @@ fn generate_dialog_validates_mesh_size_max_and_shows_errors() {
     let mut harness = ui_harness(state);
     harness.run();
 
-    harness.get_by_label("Workflow step Mesh").click();
+    harness.get_by_label("流程步骤 Mesh").click();
     harness.run();
-    harness.get_by_label("Generate Mesh").click();
+    harness.get_by_label("生成 Mesh").click();
     harness.run();
     assert!(harness.state().generate_dialog_open());
     assert!(
         harness
-            .query_all_by_label_contains("IGES/IGS is not supported")
+            .query_all_by_label_contains("不支持 IGES/IGS")
             .next()
             .is_some()
     );
 
-    let field = harness.get_by_label("Max element size (MeshSizeMax)");
+    let field = harness.get_by_label("最大单元尺寸 (MeshSizeMax)");
     field.set_text_value_accesskit("0");
     harness.run();
     assert_eq!(harness.state().generate_max_size_text(), "0");
     assert!(
         harness
-            .query_all_by_label_contains("finite and greater than 0")
+            .query_all_by_label_contains("有限正数")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .get_by_label("Choose Geometry and Generate")
+            .get_by_label("选择几何并生成")
             .accesskit_node()
             .is_disabled()
     );
 
-    let field = harness.get_by_label("Max element size (MeshSizeMax)");
+    let field = harness.get_by_label("最大单元尺寸 (MeshSizeMax)");
     field.set_text_value_accesskit("0.5");
     harness.run();
     assert_eq!(harness.state().generate_max_size_text(), "0.5");
     assert!(harness.state().generate_max_size_error().is_none());
     assert!(
         !harness
-            .get_by_label("Choose Geometry and Generate")
+            .get_by_label("选择几何并生成")
             .accesskit_node()
             .is_disabled()
     );
 
-    harness.get_by_label("Cancel").click();
+    harness.get_by_label("取消").click();
     harness.run();
     assert!(!harness.state().generate_dialog_open());
     let _ = std::fs::remove_dir_all(&dir);
@@ -312,7 +312,7 @@ fn generate_rejects_iges_and_invalid_max_size_without_touching_mesh() {
     assert!(!state.is_generating_mesh());
     let error = last_error(&state);
     assert!(error.contains("IGES"), "got: {error}");
-    assert!(error.contains("surface-only"), "got: {error}");
+    assert!(error.contains("仅曲面"), "got: {error}");
     assert_eq!(state.project().unwrap().mesh().unwrap().nodes.len(), 85);
 
     let step = write_file(&dir.join("plate.step"), "ISO-10303-21;");
@@ -320,7 +320,7 @@ fn generate_rejects_iges_and_invalid_max_size_without_touching_mesh() {
     state.request_generate_mesh(&step);
     assert!(!state.is_generating_mesh());
     let error = last_error(&state);
-    assert!(error.contains("finite and greater than 0"), "got: {error}");
+    assert!(error.contains("有限正数"), "got: {error}");
     assert_eq!(state.project().unwrap().mesh().unwrap().nodes.len(), 85);
     assert!(!project.join("plate.msh").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -397,9 +397,9 @@ fn generate_failure_preserves_old_mesh_and_logs_structured_error() {
     assert!(!state.is_dirty());
     assert!(!project.join("plate.msh").exists());
     let error = last_error(&state);
-    assert!(error.contains("Mesh generation failed"), "got: {error}");
+    assert!(error.contains("Mesh 生成失败"), "got: {error}");
     assert!(error.contains("generate"), "got: {error}");
-    assert!(error.contains("exit code 7"), "got: {error}");
+    assert!(error.contains("退出码 7"), "got: {error}");
     assert!(error.contains("stderr generate boom"), "got: {error}");
 
     let project_no_gmsh = dir.join("project-no-gmsh");
@@ -409,7 +409,7 @@ fn generate_failure_preserves_old_mesh_and_logs_structured_error() {
     no_gmsh.request_generate_mesh(&step);
     no_gmsh.poll_jobs();
     let error = last_error(&no_gmsh);
-    assert!(error.contains("Gmsh CLI not found"), "got: {error}");
+    assert!(error.contains("未找到 Gmsh CLI"), "got: {error}");
     assert!(error.contains("brew install gmsh"), "got: {error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -430,32 +430,28 @@ fn generate_progress_ui_shows_stage_and_cancel_flag() {
     assert!(state.is_generating_mesh());
     assert_eq!(
         state.generate_state().map(|task| task.stage()),
-        Some("Starting Mesh generation…")
+        Some("正在启动 Mesh 生成…")
     );
     assert_eq!(cancels.lock().unwrap().len(), 1);
 
     let mut harness = ui_harness(state);
     harness.step();
-    assert!(harness.query_by_label("Generating Mesh…").is_some());
-    assert!(
-        harness
-            .query_by_label("Starting Mesh generation…")
-            .is_some()
-    );
-    assert!(harness.query_by_label("Cancel Generate").is_some());
-    harness.get_by_label("Cancel Generate").click();
+    assert!(harness.query_by_label("正在生成 Mesh…").is_some());
+    assert!(harness.query_by_label("正在启动 Mesh 生成…").is_some());
+    assert!(harness.query_by_label("取消生成").is_some());
+    harness.get_by_label("取消生成").click();
     harness.step();
     assert!(harness.state().generate_state().unwrap().is_cancelling());
     harness.step();
     assert!(
         harness
-            .query_all_by_label("Cancelling Mesh generation…")
+            .query_all_by_label("正在取消 Mesh 生成…")
             .next()
             .is_some()
     );
     assert_eq!(
         harness.state().generate_state().unwrap().stage(),
-        "Cancelling Mesh generation…"
+        "正在取消 Mesh 生成…"
     );
     assert!(cancels.lock().unwrap()[0].load(Ordering::Acquire));
     let _ = std::fs::remove_dir_all(&dir);
@@ -465,10 +461,10 @@ fn generate_progress_ui_shows_stage_and_cancel_flag() {
 fn generate_button_is_disabled_without_project() {
     let mut state = inline_state(GmshConfig::without_gmsh());
     state.open_generate_dialog();
-    assert!(last_error(&state).contains("open or create an Analysis Case"));
+    assert!(last_error(&state).contains("请先打开或新建 Analysis Case"));
     let mut harness = ui_harness(state);
     harness.run();
-    let generate = harness.get_by_label("Generate Mesh");
+    let generate = harness.get_by_label("生成 Mesh");
     assert!(generate.accesskit_node().is_disabled());
 }
 

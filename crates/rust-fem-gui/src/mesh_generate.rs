@@ -17,7 +17,7 @@ pub(crate) fn generated_mesh_target(
     gmsh::classify_geometry(geometry)?;
     let Some(stem) = geometry.file_stem() else {
         return Err(GmshError::Io(format!(
-            "geometry path '{}' has no file stem",
+            "几何路径 '{}' 没有文件主名",
             geometry.display()
         )));
     };
@@ -43,15 +43,15 @@ pub(crate) fn generate_mesh_to_project(
         && (!size.is_finite() || size <= 0.0)
     {
         return Err(GmshError::InvalidParameter(format!(
-            "max element size must be finite and greater than 0, got {size}"
+            "最大单元尺寸必须为有限正数，当前为 {size}"
         )));
     }
     let (target, relative_mesh_path) = generated_mesh_target(geometry, project_dir)?;
     let work_dir = TempDir::new("mesh-generate")
-        .map_err(|error| GmshError::Io(format!("failed to create temporary directory: {error}")))?;
+        .map_err(|error| GmshError::Io(format!("创建临时目录失败: {error}")))?;
     let generated_path = work_dir.path().join("generated.msh");
 
-    on_progress(ImportProgress::Stage("Generating Mesh with Gmsh…".into()));
+    on_progress(ImportProgress::Stage("正在使用 Gmsh 生成 Mesh…".into()));
     let info = gmsh::generate_mesh(
         gmsh_config,
         geometry,
@@ -64,15 +64,15 @@ pub(crate) fn generate_mesh_to_project(
         return Err(GmshError::Cancelled);
     }
     on_progress(ImportProgress::Stage(format!(
-        "Generated {}D Mesh ({} domain / {} boundary entities); parsing…",
+        "已生成 {}D Mesh（{} 个域实体 / {} 个边界实体）；正在解析…",
         info.dim, info.domain_entities, info.boundary_entities
     )));
     match mesh_import::detect_msh_format(&generated_path)? {
         MshFileFormat::Gmsh22Ascii => {}
         MshFileFormat::RequiresConversion { version, binary } => {
             return Err(GmshError::Geometry(format!(
-                "Gmsh produced MSH {version}{} instead of required 2.2 ASCII",
-                if binary { " binary" } else { "" }
+                "Gmsh 生成的 MSH {version}{} 不是要求的 2.2 ASCII",
+                if binary { " 二进制" } else { "" }
             )));
         }
     }
@@ -80,7 +80,7 @@ pub(crate) fn generate_mesh_to_project(
     if is_cancelled() {
         return Err(GmshError::Cancelled);
     }
-    on_progress(ImportProgress::Stage("Saving Mesh to project…".into()));
+    on_progress(ImportProgress::Stage("正在保存 Mesh 到项目…".into()));
     mesh_import::stage_file(
         &generated_path,
         project_dir,
@@ -110,6 +110,6 @@ mod tests {
         let error = generated_mesh_target(Path::new("/inputs/shape.igs"), dir).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("IGES"), "got: {message}");
-        assert!(message.contains("surface-only"), "got: {message}");
+        assert!(message.contains("仅曲面"), "got: {message}");
     }
 }
