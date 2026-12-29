@@ -1,15 +1,15 @@
-# 5-10: Contract test migration, documentation and packaged-app smoke
+# 5-10: Chinese-first localization and GUI contract migration
 
 **Status:** ready-for-agent
 
 **Blocked by:** 5-02, 5-03, 5-04, 5-05, 5-06, 5-07, 5-08, 5-09
 
 **What to build:**
-Complete the Phase 5 integration: migrate remaining GUI contract/regression tests to the new Chinese/accessible UI contract, update repository/example/release documentation, and verify the packaged `.app` resources and full test/oracle gates.
+Complete the Chinese-first UI copy across every visible surface introduced or retained in Phase 5, centralize UI strings, retain canonical English domain terms, and migrate all GUI contract tests to the resulting labels/accessibility names without changing behavior.
 
 **Acceptance criteria:**
-- [ ] All existing GUI contract tests are migrated to new labels/structure without losing Phase 1–4 rejection/workflow coverage; no obsolete tests are silently removed.
-- [ ] README, example operation guides and release checklist describe Start Screen, bundled examples, STP/CAD-Mesh start flow, Chinese UI, themes and shortcuts accurately.
-- [ ] Packaged `.app/Contents/Resources/` contains the 3 bundled examples and CJK font/license; packaged smoke verifies Start Screen, example open, CJK rendering, theme switch and one STP flow.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --offline -- -D warnings`, full `cargo test --workspace --offline`, opt-in real-Gmsh STP test and Python oracle all pass.
-- [ ] No changes to core solver, CLI, `case.json` schema or VTU/JSON result contracts are introduced.
+- [ ] All visible UI copy (menus, App Bar, Workflow Stepper, step actions, context banner, Model Outline, Inspector, Results, Diagnostics Drawer, viewport hints/controls, Start Screen, dialogs/modals, status/error/empty messages, tooltips) is Chinese-first while preserving canonical English domain terms defined in GLOSSARY.
+- [ ] UI strings are centralized in a dedicated strings module (Start Screen strings can be merged) with no duplicate hard-coded labels for core controls; no runtime i18n framework is added.
+- [ ] Existing GUI contract/regression tests are migrated to the new labels/accessibility names; all Phase 1–4 workflow and rejection coverage remains green and no meaningful test is removed.
+- [ ] New/updated kittest tests verify Chinese labels and accessible names on the primary Start Screen → STP/Mesh workflow → Setup → Solve → Results → Probe path.
+- [ ] No behavior changes to model commands, core/CLI/`case.json`, or VTU/JSON result contracts are introduced.
