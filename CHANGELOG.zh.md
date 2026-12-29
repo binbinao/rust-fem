@@ -2,6 +2,21 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.5.2 - 2026-12-29
+
+### 文档
+- 新增 2D/3D STP 导入全流程示例（`examples/stp_plate_2d/`、`examples/stp_box_3d/`），包含已提交的 `.stp` 几何、生成的 Gmsh 2.2 网格、保存的 `case.json`、预期 CLI 报告与中文操作说明。
+- 更新示例索引与 README，并记录 opt-in 真实 Gmsh 测试命令。
+
+### 测试
+- 新增真实 Gmsh 的 STP 端到端测试，覆盖 2D Tri3 与 3D Tet4 示例的 Generate Mesh → 材料/边界/载荷 → Check Model → Solve → Results 探针 → Save 全流程。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo`/STP 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.5.2 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新构建**：`CFBundleVersion = 20261229.004837`；`rust-fem-prepost_0.5.2_aarch64.dmg` SHA-256 为 `2ccc708c693bb64496266cb1982bceab3196b68ff7444774eb10be0c9cd5ff3b`。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.5.1 - 2026-12-29
 
 ### 文档

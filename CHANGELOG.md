@@ -2,6 +2,21 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.5.2 - 2026-12-29
+
+### Documentation
+- Added 2D and 3D STP import full-workflow examples (`examples/stp_plate_2d/`, `examples/stp_box_3d/`) with committed `.stp` geometry, generated Gmsh 2.2 meshes, saved `case.json`, expected CLI reports, and Chinese operation guides.
+- Updated the example indexes/README and documented the opt-in real-Gmsh test command.
+
+### Tests
+- Added an opt-in real-Gmsh STP end-to-end test covering Generate Mesh → material/BC/load → Check Model → Solve → Results probe → Save for both 2D Tri3 and 3D Tet4 examples.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo`/STP generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.5.2 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261229.004837`; `rust-fem-prepost_0.5.2_aarch64.dmg` SHA-256 `2ccc708c693bb64496266cb1982bceab3196b68ff7444774eb10be0c9cd5ff3b`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.5.1 - 2026-12-29
 
 ### Documentation
