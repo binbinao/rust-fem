@@ -292,6 +292,12 @@ cargo test
 
 Default tests do not depend on a GPU or on Gmsh.
 
+Opt-in real-Gmsh GUI tests cover CAD mesh generation and the 2D/3D `.stp` end-to-end flow (Generate Mesh → material/BC/load → Check Model → Solve → Results probe → Save):
+
+```bash
+cargo test -p rust-fem-gui --test generate_contract -- --ignored --nocapture
+```
+
 Run the independent Python cross-oracle (uses only `numpy` and `scipy.sparse.linalg.spsolve`, parses `.msh` independently, and compares against the release Rust binary):
 
 ```bash

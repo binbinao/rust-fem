@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use rust_fem::mesh::CellType;
+use rust_fem::material::ElasticityKind;
+use rust_fem::mesh::{CellType, Mesh, PhysicalGroup};
 use rust_fem_gui::app::{AppState, DiagnosticSeverity, MeshJobKind, TreeSelection};
 use rust_fem_gui::gmsh::GmshConfig;
 use rust_fem_gui::jobs::{CustomJob, InlineJobRunner, JobEvent, JobRunner};
@@ -598,4 +599,213 @@ fn real_gmsh_generates_2d_3d_and_geo_meshes_with_physical_groups() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+fn boundary_group_midpoint(mesh: &Mesh, group: &PhysicalGroup) -> [f64; 3] {
+    let cells = mesh.boundary_cells(group.tag).unwrap();
+    let mut sum = [0.0_f64; 3];
+    let mut count = 0usize;
+    let mut seen = vec![false; mesh.nodes.len()];
+    for cell in cells {
+        for &node in &cell.nodes {
+            if !seen[node] {
+                seen[node] = true;
+                for (k, sum_k) in sum.iter_mut().enumerate() {
+                    *sum_k += mesh.nodes[node][k];
+                }
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 0, "empty boundary group tag {}", group.tag);
+    sum.map(|value| value / count as f64)
+}
+
+#[cfg(unix)]
+fn pick_step_boundary_group(mesh: &Mesh, axis: usize, max: bool) -> String {
+    let prefix = if mesh.dim == 2 { "curve_" } else { "surface_" };
+    let mut candidates: Vec<(PhysicalGroup, [f64; 3])> = mesh
+        .physical_groups
+        .iter()
+        .filter(|group| group.dimension == mesh.dim - 1)
+        .filter(|group| {
+            group
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(prefix))
+        })
+        .map(|group| (group.clone(), boundary_group_midpoint(mesh, group)))
+        .collect();
+    assert!(
+        !candidates.is_empty(),
+        "no {prefix}* boundary groups: {:?}",
+        mesh.physical_groups
+    );
+    candidates.sort_by(|a, b| a.1[axis].total_cmp(&b.1[axis]));
+    let chosen = if max {
+        candidates.last().unwrap()
+    } else {
+        candidates.first().unwrap()
+    };
+    chosen.0.name.clone().unwrap()
+}
+
+#[cfg(unix)]
+fn assert_no_error_diagnostics(state: &AppState, context: &str) {
+    let errors: Vec<_> = state
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{context}: unexpected error diagnostics: {errors:?}"
+    );
+}
+
+/// Opt-in real-Gmsh end-to-end flow for `.stp` geometry:
+/// Generate Mesh -> material -> Dirichlet/traction -> Check Model -> Solve ->
+/// Results extrema/node probe -> Save Analysis Case, for both 2D Tri3 and 3D Tet4.
+///
+/// Run with:
+/// `cargo test -p rust-fem-gui --test generate_contract real_gmsh_step_2d_3d_full_flow_generate_solve_results_and_save -- --ignored --nocapture`
+#[cfg(unix)]
+fn run_real_step_full_flow(fixture: &str, step_name: &str, dim: usize) {
+    let root = repo_root();
+    let dir = temp_dir(&format!("real-step-{dim}d"));
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let step = dir.join(step_name);
+    std::fs::copy(
+        root.join("prototype/gmsh_pipeline/fixtures").join(fixture),
+        &step,
+    )
+    .unwrap();
+
+    let mut state = inline_state(GmshConfig::from_env());
+    state.new_case_at(project.join("case.json"));
+    if dim == 2 {
+        state.set_generate_max_size_text("0.5");
+    } else {
+        state.set_generate_max_size_text("");
+    }
+    state.request_generate_mesh(&step);
+    assert!(state.is_generating_mesh(), "generation did not start");
+    state.poll_jobs();
+    assert!(!state.is_generating_mesh(), "generation did not finish");
+    assert_no_error_diagnostics(&state, "mesh generation");
+    assert!(state.mesh_task_state().is_none());
+    let generated_mesh = project.join(format!(
+        "{}.msh",
+        step.file_stem().unwrap().to_string_lossy()
+    ));
+    assert!(
+        generated_mesh.is_file(),
+        "missing {}",
+        generated_mesh.display()
+    );
+
+    let mesh = state.project().unwrap().mesh().unwrap().clone();
+    assert_eq!(mesh.dim, dim);
+    let expected_type = if dim == 2 {
+        CellType::Tri3
+    } else {
+        CellType::Tet4
+    };
+    assert!(
+        mesh.domain_cells()
+            .iter()
+            .all(|cell| cell.cell_type == expected_type),
+        "unexpected domain element type"
+    );
+    assert!(!mesh.domain_cells().is_empty());
+    assert!(
+        mesh.physical_groups
+            .iter()
+            .any(|group| group.name.as_deref() == Some("domain"))
+    );
+
+    let fixed_group = pick_step_boundary_group(&mesh, if dim == 2 { 0 } else { 2 }, false);
+    let loaded_group = pick_step_boundary_group(&mesh, if dim == 2 { 0 } else { 2 }, true);
+
+    state.set_youngs_modulus_text("200000000000");
+    state.set_poisson_ratio_text("0.3");
+    assert!(state.set_material_kind(if dim == 2 {
+        ElasticityKind::PlaneStress
+    } else {
+        ElasticityKind::ThreeDimensional
+    }));
+
+    let dirichlet = state.add_dirichlet().unwrap();
+    state.set_dirichlet_group(dirichlet, Some(fixed_group.clone()));
+    for component in 0..dim {
+        state.set_dirichlet_component(dirichlet, component, true);
+    }
+    state.set_dirichlet_value_text(dirichlet, "0");
+
+    let traction = state.add_surface_traction().unwrap();
+    state.set_surface_traction_group(traction, Some(loaded_group.clone()));
+    if dim == 2 {
+        state.set_surface_traction_component_text(traction, 0, "1000000");
+        state.set_surface_traction_component_text(traction, 1, "0");
+    } else {
+        state.set_surface_traction_component_text(traction, 0, "0");
+        state.set_surface_traction_component_text(traction, 1, "0");
+        state.set_surface_traction_component_text(traction, 2, "1000000");
+    }
+
+    assert!(
+        state.check_model(),
+        "validation issues: {:?}",
+        state.validation_issues()
+    );
+    assert_no_error_diagnostics(&state, "Check Model");
+    assert!(state.solve(), "solve did not start");
+    state.poll_jobs();
+    assert!(!state.is_solving(), "solve did not finish");
+    assert_no_error_diagnostics(&state, "Solve");
+    assert!(state.has_displayable_result());
+
+    let (min_node, max_node) = state.result_extrema().expect("result extrema");
+    assert!(min_node < mesh.nodes.len() && max_node < mesh.nodes.len());
+    assert!(state.select_result_node(max_node));
+    assert_eq!(state.selection(), TreeSelection::Results);
+    let probe = state.result_probe_info().expect("result probe");
+    assert_eq!(probe.node, max_node);
+    assert!(probe.displacement.iter().all(|value| value.is_finite()));
+    assert!(probe.displacement_magnitude.is_finite() && probe.displacement_magnitude > 0.0);
+    assert!(probe.nodal_von_mises.is_finite());
+    assert!(probe.current_value.is_finite());
+    if dim == 2 {
+        assert_eq!(probe.displacement[2], 0.0);
+    }
+
+    state.save().expect("save Analysis Case");
+    let saved = std::fs::read_to_string(project.join("case.json")).unwrap();
+    assert!(
+        saved.contains("\"mesh_path\""),
+        "saved case missing mesh_path"
+    );
+    assert!(!state.is_dirty(), "saved project should not be dirty");
+
+    println!(
+        "STEP full flow passed: fixture={fixture} step={step_name} dim={dim} nodes={} elements={} fixed={fixed_group} loaded={loaded_group} max_node={max_node} max_disp={:.6e}",
+        mesh.nodes.len(),
+        mesh.domain_cells().len(),
+        probe.displacement_magnitude
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a locally installed Gmsh CLI (>= 4.0); run explicitly"]
+fn real_gmsh_step_2d_3d_full_flow_generate_solve_results_and_save() {
+    use rust_fem_gui::gmsh::probe_gmsh;
+
+    probe_gmsh(&GmshConfig::from_env()).expect("real Gmsh CLI should be available for opt-in E2E");
+    run_real_step_full_flow("plate.step", "plate.stp", 2);
+    run_real_step_full_flow("box.step", "box.stp", 3);
 }
