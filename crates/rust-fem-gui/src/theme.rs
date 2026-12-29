@@ -223,6 +223,9 @@ impl DesignTokens {
 
 pub const SECTION_HEADING_TEXT_STYLE: &str = "SectionHeading";
 
+/// Keyboard focus-ring stroke width in logical pixels.
+pub const FOCUS_RING_WIDTH: f32 = 2.0;
+
 pub fn section_heading_text_style() -> TextStyle {
     TextStyle::Name(SECTION_HEADING_TEXT_STYLE.into())
 }
@@ -371,7 +374,7 @@ pub fn apply_style(style: &mut Style, tokens: &DesignTokens) {
         active: widget_visuals(
             colors.surface,
             colors.elevated,
-            Stroke::new(2.0, colors.focus_ring),
+            Stroke::new(FOCUS_RING_WIDTH, colors.focus_ring),
             colors.text,
             corner(radii.md),
         ),

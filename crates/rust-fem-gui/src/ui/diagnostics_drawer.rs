@@ -100,8 +100,7 @@ pub(crate) fn show(app: &mut AppState, ui: &mut egui::Ui) {
                             components::badge(ui, &badge_text, tone);
                             let summary = diagnostics::format_diagnostic(&diagnostic);
                             if diagnostic.target.is_some() {
-                                let response = ui
-                                    .selectable_label(false, &summary)
+                                let response = components::selectable_label(ui, false, &summary)
                                     .on_hover_text("Jump to this diagnostic's target");
                                 if response.clicked() {
                                     jump_index = Some(index);

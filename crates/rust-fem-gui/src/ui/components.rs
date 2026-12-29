@@ -41,6 +41,25 @@ impl Tone {
     }
 }
 
+/// Theme focus-ring stroke used for keyboard focus visibility.
+pub fn focus_ring_stroke(tokens: &DesignTokens) -> Stroke {
+    Stroke::new(theme::FOCUS_RING_WIDTH, tokens.colors.focus_ring)
+}
+
+/// Paint a visible keyboard focus ring around a focused control.
+pub fn paint_focus_ring(ui: &Ui, response: &Response) {
+    if !response.has_focus() {
+        return;
+    }
+    let tokens = theme::tokens(ui.ctx());
+    ui.painter().rect_stroke(
+        response.rect,
+        CornerRadius::same(tokens.radii.md.round().clamp(0.0, 255.0) as u8),
+        focus_ring_stroke(&tokens),
+        egui::StrokeKind::Outside,
+    );
+}
+
 /// Section heading using the section-heading token typography.
 pub fn section_heading(ui: &mut Ui, text: &str) -> Response {
     let tokens = theme::tokens(ui.ctx());
@@ -116,14 +135,34 @@ fn styled_button(
     text_color: Color32,
 ) -> Response {
     let tokens = theme::tokens(ui.ctx());
-    ui.add(
+    let response = ui.add(
         Button::new(RichText::new(label).color(text_color))
             .fill(fill)
             .stroke(stroke)
             .corner_radius(CornerRadius::same(
                 tokens.radii.md.round().clamp(0.0, 255.0) as u8,
             )),
-    )
+    );
+    paint_focus_ring(ui, &response);
+    response
+}
+
+/// Selectable control with a visible text marker for the selected state.
+///
+/// The accessible name stays exactly `label`, so existing label-based queries
+/// and assistive technology see the canonical control name.
+pub fn selectable_label(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    let text = if selected {
+        format!("✓ {label}")
+    } else {
+        label.to_string()
+    };
+    let response = ui.selectable_label(selected, text);
+    let enabled = ui.is_enabled();
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
+    paint_focus_ring(ui, &response);
+    response
 }
 
 /// Filled accent button for the primary action.
@@ -228,6 +267,7 @@ pub fn collapsible_section<R>(
     response.header_response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, accessible.as_str())
     });
+    paint_focus_ring(ui, &response.header_response);
     response
 }
 
@@ -265,7 +305,7 @@ pub fn filter_tabs<T: Copy + PartialEq>(ui: &mut Ui, selected: &mut T, tabs: &[(
         ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
         for (value, label) in tabs {
             let is_selected = *selected == *value;
-            if ui.selectable_label(is_selected, *label).clicked() && !is_selected {
+            if selectable_label(ui, is_selected, label).clicked() && !is_selected {
                 *selected = *value;
                 changed = true;
             }

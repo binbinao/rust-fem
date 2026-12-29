@@ -82,10 +82,10 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
                     ui.end_row();
                 });
 
-            if new_case && let Some(path) = super::pick_new_case_path() {
+            if new_case && let Some(path) = app.pick_new_case_path() {
                 app.request_new_case(path);
             }
-            if open_case && let Some(path) = super::pick_open_case_path() {
+            if open_case && let Some(path) = app.pick_open_case_path() {
                 app.request_open_case(path);
             }
 
@@ -190,7 +190,7 @@ fn example_picker_modal(app: &mut AppState, ui: &mut egui::Ui) {
         .iter()
         .map(|example| app.bundled_example_dir(example.name).is_some())
         .collect();
-    egui::Modal::new(egui::Id::unique("open_example_picker")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("open_example_picker")).show(ui.ctx(), |ui| {
         ui.set_min_width(460.0);
         ui.heading(strings::OPEN_EXAMPLE);
         ui.label(strings::OPEN_EXAMPLE_HINT_TEXT);
@@ -214,6 +214,9 @@ fn example_picker_modal(app: &mut AppState, ui: &mut egui::Ui) {
             close = true;
         }
     });
+    if modal.should_close() {
+        close = true;
+    }
     if close {
         app.close_example_picker();
     }
@@ -228,7 +231,7 @@ fn example_conflict_modal(app: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let mut decision = None;
-    egui::Modal::new(egui::Id::unique("example_conflict")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("example_conflict")).show(ui.ctx(), |ui| {
         ui.set_min_width(460.0);
         ui.heading(strings::EXAMPLE_CONFLICT_TITLE);
         ui.label(format!(
@@ -249,6 +252,9 @@ fn example_conflict_modal(app: &mut AppState, ui: &mut egui::Ui) {
             }
         });
     });
+    if modal.should_close() {
+        decision = Some(ExampleConflictDecision::Cancel);
+    }
     if let Some(decision) = decision {
         app.resolve_example_conflict(decision);
         ui.ctx().request_repaint();
@@ -264,7 +270,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let mut start = false;
     let mut cancel = false;
     let input_kind = app.start_cad_mesh_input_kind();
-    egui::Modal::new(egui::Id::unique("start_cad_mesh")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("start_cad_mesh")).show(ui.ctx(), |ui| {
         ui.set_min_width(560.0);
         ui.heading(strings::START_FROM_CAD_MESH);
         ui.label("1. 选择新 Analysis Case 的 case.json 保存路径");
@@ -349,6 +355,9 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
             }
         });
     });
+    if modal.should_close() {
+        cancel = true;
+    }
 
     if cancel {
         app.close_start_cad_mesh_dialog();
