@@ -17,6 +17,7 @@ use crate::diagnostics;
 use crate::fonts;
 use crate::results::{RangeMode, ResultField, ScaleMode, contour_color, format_result_value};
 use crate::theme;
+use crate::viewport::{Axis, ScaleReference, ViewChrome, ViewPreset};
 
 enum MaterialTextField {
     YoungsModulus,
@@ -1362,6 +1363,183 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
+fn axis_color(axis: Axis) -> Color32 {
+    match axis {
+        Axis::X => Color32::from_rgb(0xE0, 0x5B, 0x5B),
+        Axis::Y => Color32::from_rgb(0x38, 0xC1, 0x72),
+        Axis::Z => Color32::from_rgb(0x4D, 0xA3, 0xFF),
+    }
+}
+
+fn axis_view_accessible_name(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => "X axis view",
+        Axis::Y => "Y axis view",
+        Axis::Z => "Z axis view",
+    }
+}
+
+fn preset_hover_text(preset: ViewPreset) -> &'static str {
+    match preset {
+        ViewPreset::Front => "Front view",
+        ViewPreset::Top => "Top view",
+        ViewPreset::Right => "Right view",
+        ViewPreset::Iso => "Isometric view",
+        ViewPreset::Xy => "Reset to XY top view",
+    }
+}
+
+/// Paint the XYZ (or XY in 2D) orientation gizmo and return the preset hinted
+/// by a clicked axis, if any.
+fn view_axis_gizmo(ui: &mut egui::Ui, chrome: &ViewChrome) -> Option<ViewPreset> {
+    let tokens = theme::tokens(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(144.0, 112.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.5 - 14.0).max(10.0);
+    let mut triggered = None;
+    painter.circle_filled(center, 2.5, tokens.colors.muted);
+    for indicator in chrome.visible_axes() {
+        let screen = indicator.screen;
+        let length = (screen[0] * screen[0] + screen[1] * screen[1]).sqrt();
+        let (dir_x, dir_y) = if length > 0.05 {
+            (screen[0] / length, -screen[1] / length)
+        } else {
+            match indicator.axis {
+                Axis::X => (1.0, 0.0),
+                Axis::Y => (0.0, 1.0),
+                Axis::Z => (0.7, -0.7),
+            }
+        };
+        let reach = if length > 0.05 {
+            radius * (0.45 + 0.55 * length.min(1.0)) as f32
+        } else {
+            radius * 0.22
+        };
+        let endpoint = center + egui::vec2(dir_x as f32, dir_y as f32) * reach;
+        let color = axis_color(indicator.axis);
+        painter.line_segment([center, endpoint], egui::Stroke::new(2.0, color));
+        painter.circle_filled(endpoint, 9.0, color);
+        painter.text(
+            endpoint,
+            egui::Align2::CENTER_CENTER,
+            indicator.axis.label(),
+            egui::FontId::proportional(11.0),
+            Color32::from_rgb(0x10, 0x16, 0x1D),
+        );
+        let hit_rect = egui::Rect::from_center_size(endpoint, egui::vec2(24.0, 24.0));
+        let response = ui.interact(
+            hit_rect,
+            ui.make_persistent_id(("viewport_axis", indicator.axis.label())),
+            egui::Sense::click(),
+        );
+        let accessible = axis_view_accessible_name(indicator.axis);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, accessible));
+        let hover = match ViewPreset::for_axis(chrome.dim, indicator.axis) {
+            Some(preset) => format!("{accessible} ({})", preset.label()),
+            None => accessible.to_string(),
+        };
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(hover);
+        if response.clicked() {
+            triggered = ViewPreset::for_axis(chrome.dim, indicator.axis);
+        }
+    }
+    triggered
+}
+
+fn view_scale_reference(ui: &mut egui::Ui, scale: &ScaleReference) {
+    let tokens = theme::tokens(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
+        ui.label("Scale");
+        let pixel_length = (scale.pixel_length as f32).clamp(8.0, 140.0);
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(pixel_length, 14.0), egui::Sense::hover());
+        let painter = ui.painter();
+        let y = bar.center().y;
+        let color = tokens.colors.text;
+        let stroke = egui::Stroke::new(1.5, color);
+        painter.line_segment([egui::pos2(bar.min.x, y), egui::pos2(bar.max.x, y)], stroke);
+        painter.line_segment(
+            [
+                egui::pos2(bar.min.x, y - 4.0),
+                egui::pos2(bar.min.x, y + 4.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(bar.max.x, y - 4.0),
+                egui::pos2(bar.max.x, y + 4.0),
+            ],
+            stroke,
+        );
+        ui.label(&scale.label);
+    });
+}
+
+/// Top-right viewport navigation overlay: Fit, view presets, orientation
+/// indicator and 2D scale reference. All actions are pure camera state.
+fn draw_view_navigation(
+    app: &mut AppState,
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    viewport_size: [f64; 2],
+) {
+    let Some(chrome) = app.viewport().view_chrome(viewport_size) else {
+        return;
+    };
+    let tokens = theme::tokens(ui.ctx());
+    let mut fit_clicked = false;
+    let mut preset_clicked = None;
+    egui::Area::new(egui::Id::unique("viewport_navigation_overlay"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(rect.right_top() + egui::vec2(-12.0, 12.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(tokens.colors.elevated)
+                .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
+                .inner_margin(tokens.spacing.sm)
+                .corner_radius(tokens.radii.md)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
+                        if components::secondary_button(ui, "Fit")
+                            .on_hover_text("Fit view (F)")
+                            .clicked()
+                        {
+                            fit_clicked = true;
+                        }
+                        for preset in chrome.presets {
+                            let active = chrome.active_preset == Some(*preset);
+                            if ui
+                                .selectable_label(active, preset.label())
+                                .on_hover_text(preset_hover_text(*preset))
+                                .clicked()
+                            {
+                                preset_clicked = Some(*preset);
+                            }
+                        }
+                    });
+                    ui.add_space(tokens.spacing.xs);
+                    if let Some(preset) = view_axis_gizmo(ui, &chrome) {
+                        preset_clicked = Some(preset);
+                    }
+                    if let Some(scale) = &chrome.scale {
+                        view_scale_reference(ui, scale);
+                    }
+                });
+        });
+    if fit_clicked {
+        app.viewport_mut().fit_view(viewport_size);
+    }
+    if let Some(preset) = preset_clicked {
+        app.viewport_mut().apply_preset(preset);
+    }
+}
+
 fn bottom_diagnostics(app: &mut AppState, ui: &mut egui::Ui) {
     egui::Panel::bottom("diagnostics")
         .resizable(true)
@@ -1507,6 +1685,7 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         let highlight = app.viewport_highlight();
         app.viewport().paint(ui, rect, highlight);
         draw_result_legend(app, ui, rect);
+        draw_view_navigation(app, ui, rect, viewport_size);
 
         if let Some(index) = app.highlighted_node() {
             let screen = if app.selection() == TreeSelection::Results {
