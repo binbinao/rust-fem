@@ -344,7 +344,10 @@ pub fn key_value_rows(
                 let accessible = format!("{key}: {value}");
                 let response = ui.label(
                     RichText::new(value)
-                        .size(tokens.typography.small + 0.5)
+                        .font(FontId::new(
+                            tokens.typography.monospace,
+                            FontFamily::Monospace,
+                        ))
                         .color(tokens.colors.text),
                 );
                 response.widget_info(|| {

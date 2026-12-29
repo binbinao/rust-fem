@@ -546,7 +546,8 @@ fn step_action_bar(app: &mut AppState, ui: &mut egui::Ui) {
         .resizable(false)
         .frame(
             egui::Frame::new()
-                .fill(tokens.colors.panel)
+                .fill(tokens.colors.card)
+                .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
                 .inner_margin(egui::Margin::same(0)),
         )
         .show(ui, |ui| {
@@ -2654,6 +2655,7 @@ fn viewport_toolbar(app: &mut AppState, ui: &mut egui::Ui) -> bool {
     let mut preset_clicked = None;
     egui::Frame::new()
         .fill(tokens.colors.panel)
+        .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
         .inner_margin(egui::Margin::symmetric(12, 0))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(

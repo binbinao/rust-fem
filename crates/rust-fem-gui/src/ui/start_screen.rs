@@ -127,36 +127,40 @@ fn actions_panel(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::DesignTo
                 ui,
                 strings::NEW_ANALYSIS_CASE,
                 strings::NEW_ANALYSIS_CASE_HINT,
+                "⌘N",
                 true,
                 tokens,
             ) {
                 new_case = true;
             }
-            ui.add_space(tokens.spacing.xs);
+            ui.add_space(tokens.spacing.sm);
             if action_row(
                 ui,
                 strings::OPEN_ANALYSIS_CASE,
                 strings::OPEN_ANALYSIS_CASE_HINT,
+                "⌘O",
                 false,
                 tokens,
             ) {
                 open_case = true;
             }
-            ui.add_space(tokens.spacing.xs);
+            ui.add_space(tokens.spacing.sm);
             if action_row(
                 ui,
                 strings::OPEN_EXAMPLE,
                 strings::OPEN_EXAMPLE_HINT,
+                "示例",
                 false,
                 tokens,
             ) {
                 app.open_example_picker();
             }
-            ui.add_space(tokens.spacing.xs);
+            ui.add_space(tokens.spacing.sm);
             if action_row(
                 ui,
                 strings::START_FROM_CAD_MESH,
                 strings::START_FROM_CAD_MESH_HINT,
+                "向导",
                 false,
                 tokens,
             ) {
@@ -175,52 +179,92 @@ fn action_row(
     ui: &mut egui::Ui,
     label: &str,
     hint: &str,
+    shortcut: &str,
     primary: bool,
     tokens: &theme::DesignTokens,
 ) -> bool {
-    ui.horizontal(|ui| {
-        let total_width = ui.available_width();
-        let button_width = 164.0_f32.min((total_width * 0.52).max(120.0));
-        let hint_width = (total_width - button_width - tokens.spacing.sm).max(60.0);
-        let (fill, stroke, text_color) = if primary {
-            (
-                tokens.colors.accent,
-                egui::Stroke::new(tokens.border_width, tokens.colors.accent),
-                tokens.colors.on_accent,
-            )
-        } else {
-            (
-                tokens.colors.panel,
-                egui::Stroke::new(tokens.border_width, tokens.colors.border),
-                tokens.colors.text_secondary,
-            )
-        };
-        let response = ui.add_sized(
-            egui::vec2(button_width, 32.0),
-            egui::Button::new(RichText::new(label).color(text_color))
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(egui::CornerRadius::same(
-                    tokens.radii.md.round().clamp(0.0, 255.0) as u8,
-                )),
-        );
-        components::paint_focus_ring(ui, &response);
-        ui.add_space(tokens.spacing.sm);
-        ui.allocate_ui_with_layout(
-            egui::vec2(hint_width, 0.0),
-            Layout::top_down(Align::LEFT),
-            |ui| {
-                ui.set_max_width(hint_width);
-                ui.label(
-                    RichText::new(hint)
-                        .size(tokens.typography.small)
-                        .color(tokens.colors.text_secondary),
-                );
-            },
-        );
-        response.clicked()
-    })
-    .inner
+    let total_width = ui.available_width();
+    let row_height = 56.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(total_width, row_height), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    components::paint_focus_ring(ui, &response);
+
+    let hovered = response.hovered();
+    let (fill, stroke, title_color, hint_color, pill_fill, pill_text) = if primary {
+        (
+            tokens.colors.accent,
+            egui::Stroke::new(tokens.border_width, tokens.colors.accent),
+            tokens.colors.on_accent,
+            tokens.colors.accent_soft,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+            tokens.colors.on_accent,
+        )
+    } else if hovered {
+        (
+            tokens.colors.accent_soft,
+            egui::Stroke::new(tokens.border_width, tokens.colors.accent),
+            tokens.colors.text,
+            tokens.colors.text_secondary,
+            tokens.colors.panel,
+            tokens.colors.accent,
+        )
+    } else {
+        (
+            tokens.colors.card,
+            egui::Stroke::new(tokens.border_width, tokens.colors.border),
+            tokens.colors.text,
+            tokens.colors.text_secondary,
+            tokens.colors.surface,
+            tokens.colors.muted,
+        )
+    };
+
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        egui::CornerRadius::same(10),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    let pad_x = 14.0;
+    let pill_w = 46.0;
+    let pill_h = 22.0;
+    let pill_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.right() - pad_x - pill_w,
+            rect.center().y - pill_h * 0.5,
+        ),
+        egui::vec2(pill_w, pill_h),
+    );
+    painter.rect_filled(pill_rect, egui::CornerRadius::same(6), pill_fill);
+    painter.text(
+        pill_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        shortcut,
+        FontId::new(11.0, FontFamily::Monospace),
+        pill_text,
+    );
+
+    let text_left = rect.left() + pad_x;
+    painter.text(
+        egui::pos2(text_left, rect.top() + 18.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::new(tokens.typography.section_heading, FontFamily::Proportional),
+        title_color,
+    );
+    painter.text(
+        egui::pos2(text_left, rect.bottom() - 16.0),
+        egui::Align2::LEFT_CENTER,
+        hint,
+        FontId::new(tokens.typography.small, FontFamily::Proportional),
+        hint_color,
+    );
+
+    response.clicked()
 }
 
 fn recent_cases_section(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::DesignTokens) {
@@ -255,14 +299,16 @@ fn recent_cases_section(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::D
                 let short = recent_display_label(path);
                 let response = ui
                     .add_sized(
-                        egui::vec2(ui.available_width(), 30.0),
+                        egui::vec2(ui.available_width(), 34.0),
                         egui::Button::new(
-                            RichText::new(&short).color(tokens.colors.text_secondary),
+                            RichText::new(&short)
+                                .size(tokens.typography.body)
+                                .color(tokens.colors.text),
                         )
-                        .fill(tokens.colors.panel)
-                        .stroke(egui::Stroke::NONE)
+                        .fill(tokens.colors.card)
+                        .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
                         .corner_radius(egui::CornerRadius::same(
-                            tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+                            tokens.radii.md.round().clamp(0.0, 255.0) as u8,
                         )),
                     )
                     .on_hover_text(strings::open_recent_tooltip(&path.display().to_string()));
@@ -273,6 +319,7 @@ fn recent_cases_section(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::D
                 if response.clicked() {
                     app.open_recent_case_at(index);
                 }
+                ui.add_space(tokens.spacing.xs);
             }
         });
 }
@@ -304,18 +351,23 @@ fn gmsh_section(app: &AppState, ui: &mut egui::Ui, tokens: &theme::DesignTokens)
         .inner_margin(tokens.spacing.lg)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::section_heading(ui, strings::GMSH_SECTION);
-            ui.add_space(tokens.spacing.xs);
-            let tone = match app.gmsh_status() {
-                GmshPrerequisiteStatus::Available(_) => Tone::Success,
-                GmshPrerequisiteStatus::Missing => Tone::Warning,
+            let (tone, pill_label) = match app.gmsh_status() {
+                GmshPrerequisiteStatus::Available(_) => (Tone::Success, "已就绪"),
+                GmshPrerequisiteStatus::Missing => (Tone::Warning, "未检测到"),
             };
+            ui.horizontal(|ui| {
+                components::section_heading(ui, strings::GMSH_SECTION);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    components::badge(ui, pill_label, tone);
+                });
+            });
+            ui.add_space(tokens.spacing.xs);
             components::banner(ui, tone, "", &app.gmsh_status().label());
             ui.add_space(tokens.spacing.xs);
             ui.label(
                 RichText::new(strings::GMSH_NON_BLOCKING_NOTE)
                     .small()
-                    .color(tokens.colors.text_secondary),
+                    .color(tokens.colors.muted),
             );
         });
 }

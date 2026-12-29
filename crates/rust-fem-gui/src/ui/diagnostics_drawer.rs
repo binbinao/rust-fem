@@ -35,6 +35,10 @@ pub(crate) fn show(app: &mut AppState, ui: &mut egui::Ui) {
     let panel_tokens = theme::tokens(ui.ctx());
     let panel_frame = egui::Frame::new()
         .fill(panel_tokens.colors.panel)
+        .stroke(egui::Stroke::new(
+            panel_tokens.border_width,
+            panel_tokens.colors.border,
+        ))
         .inner_margin(egui::Margin::same(0));
 
     let panel = if expanded {
@@ -75,6 +79,16 @@ pub(crate) fn show(app: &mut AppState, ui: &mut egui::Ui) {
                             .small()
                             .color(tokens.colors.text_secondary),
                     );
+                    if !expanded {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("rust-fem v{}", env!("CARGO_PKG_VERSION")))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(tokens.colors.muted),
+                            );
+                        });
+                    }
                     if expanded {
                         ui.separator();
                         let tabs: Vec<(DiagnosticFilter, &'static str)> = DiagnosticFilter::ALL
@@ -107,55 +121,73 @@ pub(crate) fn show(app: &mut AppState, ui: &mut egui::Ui) {
                                 return;
                             }
                             for (index, diagnostic) in entries.into_iter().rev() {
-                                ui.horizontal_wrapped(|ui| {
-                                    let tone = match diagnostic.severity {
-                                        DiagnosticSeverity::Error => Tone::Error,
-                                        DiagnosticSeverity::Warning => Tone::Warning,
-                                        DiagnosticSeverity::Info => Tone::Info,
-                                    };
-                                    let badge_text = diagnostic.severity.label().to_uppercase();
-                                    components::badge(ui, &badge_text, tone);
-                                    let summary = diagnostics::format_diagnostic(&diagnostic);
-                                    if diagnostic.target.is_some() {
-                                        let response =
-                                            components::selectable_label(ui, false, &summary)
+                                egui::Frame::new()
+                                    .fill(tokens.colors.card)
+                                    .stroke(egui::Stroke::new(
+                                        tokens.border_width,
+                                        tokens.colors.border,
+                                    ))
+                                    .corner_radius(egui::CornerRadius::same(
+                                        tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+                                    ))
+                                    .inner_margin(egui::Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            let tone = match diagnostic.severity {
+                                                DiagnosticSeverity::Error => Tone::Error,
+                                                DiagnosticSeverity::Warning => Tone::Warning,
+                                                DiagnosticSeverity::Info => Tone::Info,
+                                            };
+                                            let badge_text =
+                                                diagnostic.severity.label().to_uppercase();
+                                            components::badge(ui, &badge_text, tone);
+                                            let summary =
+                                                diagnostics::format_diagnostic(&diagnostic);
+                                            if diagnostic.target.is_some() {
+                                                let response = components::selectable_label(
+                                                    ui, false, &summary,
+                                                )
                                                 .on_hover_text(strings::JUMP_TO_TARGET_HOVER);
-                                        if response.clicked() {
-                                            jump_index = Some(index);
-                                        }
-                                        let jump =
-                                            components::secondary_button(ui, strings::GO_TO_TARGET)
+                                                if response.clicked() {
+                                                    jump_index = Some(index);
+                                                }
+                                                let jump = components::secondary_button(
+                                                    ui,
+                                                    strings::GO_TO_TARGET,
+                                                )
                                                 .on_hover_text(strings::GO_TO_TARGET_HOVER);
-                                        if jump.clicked() {
-                                            jump_index = Some(index);
-                                        }
-                                    } else {
-                                        ui.label(&summary);
-                                    }
-                                });
-                                components::collapsible_section(
-                                    ui,
-                                    ("diagnostic_details", index),
-                                    strings::DIAGNOSTIC_DETAILS,
-                                    false,
-                                    |ui| {
-                                        ui.label(strings::diagnostic_phase_line(
-                                            diagnostic.phase.as_str(),
-                                        ));
-                                        if let Some(code) = &diagnostic.code {
-                                            ui.label(strings::diagnostic_code_line(code));
-                                        }
-                                        if let Some(detail) = &diagnostic.detail {
-                                            ui.label(strings::diagnostic_detail_line(
-                                                &diagnostics::format_detail(detail),
-                                            ));
-                                        }
-                                        ui.label(strings::diagnostic_message_line(
-                                            &diagnostic.message,
-                                        ));
-                                    },
-                                );
-                                ui.separator();
+                                                if jump.clicked() {
+                                                    jump_index = Some(index);
+                                                }
+                                            } else {
+                                                ui.label(&summary);
+                                            }
+                                        });
+                                        components::collapsible_section(
+                                            ui,
+                                            ("diagnostic_details", index),
+                                            strings::DIAGNOSTIC_DETAILS,
+                                            false,
+                                            |ui| {
+                                                ui.label(strings::diagnostic_phase_line(
+                                                    diagnostic.phase.as_str(),
+                                                ));
+                                                if let Some(code) = &diagnostic.code {
+                                                    ui.label(strings::diagnostic_code_line(code));
+                                                }
+                                                if let Some(detail) = &diagnostic.detail {
+                                                    ui.label(strings::diagnostic_detail_line(
+                                                        &diagnostics::format_detail(detail),
+                                                    ));
+                                                }
+                                                ui.label(strings::diagnostic_message_line(
+                                                    &diagnostic.message,
+                                                ));
+                                            },
+                                        );
+                                    });
+                                ui.add_space(tokens.spacing.xs);
                             }
                         });
                 }
