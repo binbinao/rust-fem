@@ -227,12 +227,14 @@ fn opening_phase_field_cases_shows_cli_diagnostic_and_preserves_current_project(
 
     let mut harness = ui_harness(state);
     harness.run();
+    harness.get_by_label("Diagnostics Drawer").click();
+    harness.run();
     assert!(
         harness
             .query_all_by_label_contains("use the rust-fem CLI")
             .next()
             .is_some(),
-        "rejection diagnostic should be visible in the Diagnostics / Log panel"
+        "rejection diagnostic should be visible in the Diagnostics Drawer"
     );
     assert!(
         harness
