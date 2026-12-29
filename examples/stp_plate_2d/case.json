@@ -1,0 +1,37 @@
+{
+  "mesh_path": "plate.msh",
+  "material": {
+    "youngs_modulus": 200000000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "PlaneStress"
+  },
+  "dirichlet": [
+    {
+      "group": "curve_4",
+      "node": null,
+      "components": [
+        0,
+        1
+      ],
+      "value": 0.0
+    }
+  ],
+  "surface_tractions": [
+    {
+      "group": "curve_2",
+      "traction": [
+        1000000.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "nodal_forces": [],
+  "body_force": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "output_vtu": null,
+  "output_json": null
+}

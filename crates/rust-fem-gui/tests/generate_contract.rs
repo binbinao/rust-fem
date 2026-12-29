@@ -672,17 +672,13 @@ fn assert_no_error_diagnostics(state: &AppState, context: &str) {
 /// Run with:
 /// `cargo test -p rust-fem-gui --test generate_contract real_gmsh_step_2d_3d_full_flow_generate_solve_results_and_save -- --ignored --nocapture`
 #[cfg(unix)]
-fn run_real_step_full_flow(fixture: &str, step_name: &str, dim: usize) {
+fn run_real_step_full_flow(source: &str, step_name: &str, dim: usize) {
     let root = repo_root();
     let dir = temp_dir(&format!("real-step-{dim}d"));
     let project = dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
     let step = dir.join(step_name);
-    std::fs::copy(
-        root.join("prototype/gmsh_pipeline/fixtures").join(fixture),
-        &step,
-    )
-    .unwrap();
+    std::fs::copy(root.join(source), &step).unwrap();
 
     let mut state = inline_state(GmshConfig::from_env());
     state.new_case_at(project.join("case.json"));
@@ -791,7 +787,7 @@ fn run_real_step_full_flow(fixture: &str, step_name: &str, dim: usize) {
     assert!(!state.is_dirty(), "saved project should not be dirty");
 
     println!(
-        "STEP full flow passed: fixture={fixture} step={step_name} dim={dim} nodes={} elements={} fixed={fixed_group} loaded={loaded_group} max_node={max_node} max_disp={:.6e}",
+        "STEP full flow passed: source={source} step={step_name} dim={dim} nodes={} elements={} fixed={fixed_group} loaded={loaded_group} max_node={max_node} max_disp={:.6e}",
         mesh.nodes.len(),
         mesh.domain_cells().len(),
         probe.displacement_magnitude
@@ -806,6 +802,6 @@ fn real_gmsh_step_2d_3d_full_flow_generate_solve_results_and_save() {
     use rust_fem_gui::gmsh::probe_gmsh;
 
     probe_gmsh(&GmshConfig::from_env()).expect("real Gmsh CLI should be available for opt-in E2E");
-    run_real_step_full_flow("plate.step", "plate.stp", 2);
-    run_real_step_full_flow("box.step", "box.stp", 3);
+    run_real_step_full_flow("examples/stp_plate_2d/plate.stp", "plate.stp", 2);
+    run_real_step_full_flow("examples/stp_box_3d/box.stp", "box.stp", 3);
 }

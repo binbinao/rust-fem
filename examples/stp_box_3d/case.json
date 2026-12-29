@@ -1,0 +1,38 @@
+{
+  "mesh_path": "box.msh",
+  "material": {
+    "youngs_modulus": 200000000000.0,
+    "poisson_ratio": 0.3,
+    "kind": "ThreeDimensional"
+  },
+  "dirichlet": [
+    {
+      "group": "surface_5",
+      "node": null,
+      "components": [
+        0,
+        1,
+        2
+      ],
+      "value": 0.0
+    }
+  ],
+  "surface_tractions": [
+    {
+      "group": "surface_6",
+      "traction": [
+        0.0,
+        0.0,
+        1000000.0
+      ]
+    }
+  ],
+  "nodal_forces": [],
+  "body_force": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "output_vtu": null,
+  "output_json": null
+}
