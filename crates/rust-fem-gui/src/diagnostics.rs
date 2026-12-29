@@ -253,7 +253,7 @@ pub(crate) fn target_matches_selection(
     }
 }
 
-/// Format a diagnostic row for the bottom Diagnostics / Log panel.
+/// Format a diagnostic row for the Diagnostics Drawer summary line.
 pub(crate) fn format_diagnostic(diagnostic: &Diagnostic) -> String {
     let level = match diagnostic.severity {
         DiagnosticSeverity::Info => "INFO",

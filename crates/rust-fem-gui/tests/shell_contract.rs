@@ -111,7 +111,7 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
             "expected accessible label '{label}'"
         );
     }
-    assert!(harness.query_by_label("Diagnostics / Log").is_some());
+    assert!(harness.query_by_label("Diagnostics Drawer").is_some());
     assert!(harness.query_by_label("Save").is_some());
     // Secondary file actions live in the File menu rather than the top chrome.
     harness.get_by_label("File").click();
