@@ -60,13 +60,66 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn handle_shortcuts(app: &mut AppState, ui: &mut egui::Ui) {
-    if app.is_picking_target() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        app.cancel_target_pick();
+    // Open modals own Escape through `ModalResponse::should_close` and block
+    // every other global shortcut until they are dismissed.
+    if app.any_modal_open() {
+        return;
     }
-    let save_shortcut =
-        ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S));
-    if save_shortcut && app.dirty_prompt.is_none() && app.can_save() {
-        let _ = app.save();
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if app.is_picking_target() {
+            app.cancel_target_pick();
+        } else if app.pending_delete().is_some() {
+            app.cancel_delete();
+        }
+    }
+    let (modifiers, new_key, open_key, save_key, fit_key, step_digit) = ui.input(|input| {
+        let digit = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+        ]
+        .into_iter()
+        .position(|key| input.key_pressed(key));
+        (
+            input.modifiers,
+            input.key_pressed(egui::Key::N),
+            input.key_pressed(egui::Key::O),
+            input.key_pressed(egui::Key::S),
+            input.key_pressed(egui::Key::F),
+            digit,
+        )
+    });
+    let text_edit_focused = ui.ctx().text_edit_focused();
+    if modifiers.command {
+        if new_key
+            && !app.is_solving()
+            && let Some(path) = app.pick_new_case_path()
+        {
+            app.request_new_case(path);
+        }
+        if open_key
+            && !app.is_solving()
+            && let Some(path) = app.pick_open_case_path()
+        {
+            app.request_open_case(path);
+        }
+        if save_key && modifiers.shift {
+            if !app.is_solving()
+                && let Some(path) = app.pick_save_as_path()
+            {
+                let _ = app.save_as(path);
+            }
+        } else if save_key && !modifiers.shift && app.can_save() {
+            let _ = app.save();
+        }
+        if let Some(index) = step_digit
+            && let Some(step) = WorkflowStep::from_index(index)
+        {
+            app.select_workflow_step(step);
+        }
+    } else if fit_key && !modifiers.any() && !text_edit_focused {
+        app.request_fit_view();
     }
 }
 
@@ -83,7 +136,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         .clicked()
                     {
                         ui.close();
-                        if let Some(path) = pick_new_case_path() {
+                        if let Some(path) = app.pick_new_case_path() {
                             app.request_new_case(path);
                         }
                     }
@@ -93,7 +146,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         .clicked()
                     {
                         ui.close();
-                        if let Some(path) = pick_open_case_path() {
+                        if let Some(path) = app.pick_open_case_path() {
                             app.request_open_case(path);
                         }
                     }
@@ -138,7 +191,7 @@ fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
                         .clicked()
                     {
                         ui.close();
-                        if let Some(path) = pick_save_as_path(app) {
+                        if let Some(path) = app.pick_save_as_path() {
                             let _ = app.save_as(path);
                         }
                     }
@@ -256,9 +309,14 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
             } else {
                 tokens.colors.border
             };
+            let visible_label = if current {
+                format!("▶ {label}")
+            } else {
+                label.to_string()
+            };
             let response = ui
                 .add(
-                    Button::new(RichText::new(label).color(text_color))
+                    Button::new(RichText::new(visible_label).color(text_color))
                         .fill(fill)
                         .stroke(egui::Stroke::new(tokens.border_width, stroke_color))
                         .corner_radius(egui::CornerRadius::same(
@@ -275,6 +333,7 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, current, accessible.as_str())
             });
+            components::paint_focus_ring(ui, &response);
             if response.clicked() {
                 app.select_workflow_step(step);
             }
@@ -621,7 +680,9 @@ fn collapsible_with_open<R>(
         Some(open) => header.open(Some(open)),
         None => header,
     };
-    header.show(ui, add_contents)
+    let response = header.show(ui, add_contents);
+    components::paint_focus_ring(ui, &response.header_response);
+    response
 }
 
 fn outline_stage<R>(
@@ -770,8 +831,9 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                                 let incompatible = pick_dimension
                                     .is_some_and(|required| required != row.dimension);
                                 if incompatible {
+                                    let label = format!("{} (不可用)", row.label);
                                     ui.add_enabled_ui(false, |ui| {
-                                        ui.selectable_label(false, &row.label)
+                                        components::selectable_label(ui, false, &label)
                                     })
                                     .inner
                                     .on_disabled_hover_text(format!(
@@ -946,7 +1008,7 @@ fn results_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
 
 fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, label: &str) {
     let selected = app.selection == selection;
-    let response = ui.selectable_label(selected, label);
+    let response = components::selectable_label(ui, selected, label);
     if selected && app.take_outline_scroll_to_selection() {
         response.scroll_to_me(Some(egui::Align::Center));
     }
@@ -1206,7 +1268,12 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                     .selected_text(format!("{:?}", editor.kind))
                     .show_ui(ui, |ui| {
                         for &kind in allowed {
-                            ui.selectable_value(&mut editor.kind, kind, format!("{kind:?}"));
+                            let label = format!("{kind:?}");
+                            if components::selectable_label(ui, editor.kind == kind, &label)
+                                .clicked()
+                            {
+                                editor.kind = kind;
+                            }
                         }
                     })
                     .response
@@ -1405,8 +1472,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
                 ComboBox::from_id_salt(("dirichlet_group", index))
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(spec.group.is_none(), "Select…")
+                        if components::selectable_label(ui, spec.group.is_none(), "Select…")
                             .clicked()
                         {
                             app.set_dirichlet_group(index, None);
@@ -1422,7 +1488,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
                             let selected = spec.group.as_deref() == Some(choice.key.as_str());
                             let clicked = ui
                                 .add_enabled_ui(compatible, |ui| {
-                                    ui.selectable_label(selected, &label)
+                                    components::selectable_label(ui, selected, &label)
                                 })
                                 .inner
                                 .clicked();
@@ -1520,9 +1586,7 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
             ComboBox::from_id_salt(("surface_traction_group", index))
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(spec.group.is_empty(), "Select…")
-                        .clicked()
+                    if components::selectable_label(ui, spec.group.is_empty(), "Select…").clicked()
                     {
                         app.set_surface_traction_group(index, None);
                     }
@@ -1536,7 +1600,9 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
                         };
                         let selected = spec.group == choice.key;
                         let clicked = ui
-                            .add_enabled_ui(compatible, |ui| ui.selectable_label(selected, &label))
+                            .add_enabled_ui(compatible, |ui| {
+                                components::selectable_label(ui, selected, &label)
+                            })
                             .inner
                             .clicked();
                         if compatible && clicked {
@@ -1704,9 +1770,12 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                     .selected_text(display.field.label())
                     .show_ui(ui, |ui| {
                         for field in ResultField::fields_for_dim(mesh_dim) {
-                            if ui
-                                .selectable_label(display.field == field, field.label())
-                                .clicked()
+                            if components::selectable_label(
+                                ui,
+                                display.field == field,
+                                field.label(),
+                            )
+                            .clicked()
                             {
                                 app.set_result_field(field);
                             }
@@ -1733,9 +1802,12 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                     .selected_text(display.scale_mode.label())
                     .show_ui(ui, |ui| {
                         for mode in ScaleMode::ALL {
-                            if ui
-                                .selectable_label(display.scale_mode == mode, mode.label())
-                                .clicked()
+                            if components::selectable_label(
+                                ui,
+                                display.scale_mode == mode,
+                                mode.label(),
+                            )
+                            .clicked()
                             {
                                 app.set_result_scale_mode(mode);
                             }
@@ -1774,9 +1846,12 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
                     .selected_text(display.range_mode.label())
                     .show_ui(ui, |ui| {
                         for mode in [RangeMode::Auto, RangeMode::Manual] {
-                            if ui
-                                .selectable_label(display.range_mode == mode, mode.label())
-                                .clicked()
+                            if components::selectable_label(
+                                ui,
+                                display.range_mode == mode,
+                                mode.label(),
+                            )
+                            .clicked()
                             {
                                 app.set_result_range_mode(mode);
                             }
@@ -2088,21 +2163,21 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                     }
                     if let Some((min_node, max_node)) = extrema {
                         ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(
-                                    probe_node == Some(min_node),
-                                    format!("Min node: {min_node} (0-based)"),
-                                )
-                                .clicked()
+                            if components::selectable_label(
+                                ui,
+                                probe_node == Some(min_node),
+                                &format!("Min node: {min_node} (0-based)"),
+                            )
+                            .clicked()
                             {
                                 clicked_node = Some(min_node);
                             }
-                            if ui
-                                .selectable_label(
-                                    probe_node == Some(max_node),
-                                    format!("Max node: {max_node} (0-based)"),
-                                )
-                                .clicked()
+                            if components::selectable_label(
+                                ui,
+                                probe_node == Some(max_node),
+                                &format!("Max node: {max_node} (0-based)"),
+                            )
+                            .clicked()
                             {
                                 clicked_node = Some(max_node);
                             }
@@ -2194,6 +2269,13 @@ fn view_axis_gizmo(ui: &mut egui::Ui, chrome: &ViewChrome) -> Option<ViewPreset>
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(hover);
+        if response.has_focus() {
+            ui.painter_at(rect).circle_stroke(
+                endpoint,
+                13.0,
+                components::focus_ring_stroke(&tokens),
+            );
+        }
         if response.clicked() {
             triggered = ViewPreset::for_axis(chrome.dim, indicator.axis);
         }
@@ -2266,8 +2348,7 @@ fn draw_view_navigation(
                         }
                         for preset in chrome.presets {
                             let active = chrome.active_preset == Some(*preset);
-                            if ui
-                                .selectable_label(active, preset.label())
+                            if components::selectable_label(ui, active, preset.label())
                                 .on_hover_text(preset_hover_text(*preset))
                                 .clicked()
                             {
@@ -2354,7 +2435,7 @@ fn context_banner(app: &mut AppState, ui: &mut egui::Ui) {
         });
     });
     if open_case {
-        if let Some(path) = pick_open_case_path() {
+        if let Some(path) = app.pick_open_case_path() {
             app.request_open_case(path);
         }
     } else if activate {
@@ -2384,7 +2465,9 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("3D Viewport");
             ui.label(format!("{mesh_dim}D Mesh"));
-            if ui.button("Fit View").clicked() {
+            let fit = ui.button("Fit View").on_hover_text("Fit view (F)");
+            components::paint_focus_ring(ui, &fit);
+            if fit.clicked() {
                 fit_clicked = true;
             }
             ui.label(format!("Selection: {}", selection_summary(app)));
@@ -2422,13 +2505,15 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
 
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Canvas, true, "3D Viewport canvas")
+        });
+        components::paint_focus_ring(ui, &response);
         let viewport_size = [rect.width() as f64, rect.height() as f64];
+        let fit_requested = fit_clicked || app.take_fit_view_request();
         {
             let viewport = app.viewport_mut();
-            if fit_clicked || viewport.take_fit_request() {
-                viewport.fit_view(viewport_size);
-            }
-            if response.hovered() && ui.input(|input| input.key_pressed(egui::Key::F)) {
+            if fit_requested || viewport.take_fit_request() {
                 viewport.fit_view(viewport_size);
             }
             if response.dragged_by(egui::PointerButton::Primary) {
@@ -2542,7 +2627,7 @@ fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
     }
     let mut choose_geometry = false;
     let mut close = false;
-    egui::Modal::new(egui::Id::unique("generate_mesh")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("generate_mesh")).show(ui.ctx(), |ui| {
         ui.set_min_width(420.0);
         ui.heading("Generate Mesh");
         ui.label("Create a 2D Tri3 or 3D Tet4 Mesh from STEP/STP, BREP, or .geo.");
@@ -2573,6 +2658,9 @@ fn generate_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
             }
         });
     });
+    if modal.should_close() {
+        close = true;
+    }
     if close {
         app.close_generate_dialog();
     }
@@ -2596,7 +2684,7 @@ fn mesh_overwrite_modal(app: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let mut decision = None;
-    egui::Modal::new(egui::Id::unique("mesh_overwrite")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("mesh_overwrite")).show(ui.ctx(), |ui| {
         ui.set_min_width(360.0);
         ui.heading("Mesh file already exists");
         ui.label(format!(
@@ -2617,6 +2705,9 @@ fn mesh_overwrite_modal(app: &mut AppState, ui: &mut egui::Ui) {
             }
         });
     });
+    if modal.should_close() {
+        decision = Some(false);
+    }
     if let Some(overwrite) = decision {
         app.resolve_mesh_overwrite(overwrite);
         ui.ctx().request_repaint();
@@ -2629,7 +2720,7 @@ fn dirty_modal(app: &mut AppState, ui: &mut egui::Ui) {
     };
     let mut decision = None;
     let can_save = app.can_save();
-    egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ui.ctx(), |ui| {
         ui.set_min_width(320.0);
         ui.heading("Unsaved changes");
         let description = match &action {
@@ -2654,41 +2745,17 @@ fn dirty_modal(app: &mut AppState, ui: &mut egui::Ui) {
             }
         });
     });
+    if modal.should_close() {
+        decision = Some(DirtyDecision::Cancel);
+    }
     if let Some(decision) = decision {
         app.resolve_dirty_prompt(decision);
         ui.ctx().request_repaint();
     }
 }
 
-pub(super) fn pick_new_case_path() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter("Analysis Case", &["json"])
-        .set_file_name("case.json")
-        .save_file()
-}
-
-pub(super) fn pick_open_case_path() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter("Analysis Case", &["json"])
-        .pick_file()
-}
-
 fn pick_import_mesh_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter("Gmsh Mesh", &["msh"])
         .pick_file()
-}
-
-fn pick_save_as_path(app: &AppState) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new()
-        .add_filter("Analysis Case", &["json"])
-        .set_file_name("case.json");
-    if let Some(parent) = app
-        .project()
-        .and_then(|project| project.case_path().parent())
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        dialog = dialog.set_directory(parent);
-    }
-    dialog.save_file()
 }

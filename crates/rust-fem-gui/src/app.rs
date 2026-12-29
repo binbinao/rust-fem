@@ -193,6 +193,19 @@ pub struct ExampleConflict {
     pub destination: PathBuf,
 }
 
+/// Native file-prompt request routed through `AppState`.
+///
+/// Headless tests inject a deterministic provider with
+/// [`AppState::with_file_dialog_provider`] instead of opening native dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDialogKind {
+    NewCase,
+    OpenCase,
+    SaveAs,
+}
+
+type FileDialogProvider = Box<dyn Fn(FileDialogKind, Option<&Path>) -> Option<PathBuf> + 'static>;
+
 /// Read-only Gmsh Prerequisite status shown on the Start Screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GmshPrerequisiteStatus {
@@ -582,6 +595,8 @@ pub struct AppState {
     start_cad_mesh_dialog: Option<StartCadMeshDialog>,
     start_cad_mesh_error: Option<String>,
     gmsh_status: GmshPrerequisiteStatus,
+    file_dialog_provider: Option<FileDialogProvider>,
+    fit_view_requested: bool,
 }
 
 impl Default for AppState {
@@ -689,7 +704,18 @@ impl AppState {
             start_cad_mesh_dialog: None,
             start_cad_mesh_error: None,
             gmsh_status,
+            file_dialog_provider: None,
+            fit_view_requested: false,
         }
+    }
+
+    /// Inject a deterministic folder/file prompt provider for headless tests.
+    pub fn with_file_dialog_provider(
+        mut self,
+        provider: impl Fn(FileDialogKind, Option<&Path>) -> Option<PathBuf> + 'static,
+    ) -> Self {
+        self.file_dialog_provider = Some(Box::new(provider));
+        self
     }
 
     /// Inject the Recent Case JSON store path (tests use a temporary directory).
@@ -2489,6 +2515,74 @@ impl AppState {
 
     pub fn dirty_prompt(&self) -> Option<&PendingAction> {
         self.dirty_prompt.as_ref()
+    }
+
+    /// Whether any modal dialog is currently open (including inline dirty and
+    /// overwrite prompts); when true, only the modal handles Escape.
+    pub fn any_modal_open(&self) -> bool {
+        self.dirty_prompt.is_some()
+            || self.pending_mesh_overwrite.is_some()
+            || self.generate_dialog_open
+            || self.example_picker_open
+            || self.example_conflict.is_some()
+            || self.start_cad_mesh_dialog.is_some()
+    }
+
+    /// Request a Fit View on the next layout pass (global `F` shortcut).
+    pub fn request_fit_view(&mut self) {
+        if self.mesh_dim().is_some() {
+            self.fit_view_requested = true;
+        }
+    }
+
+    pub(crate) fn take_fit_view_request(&mut self) -> bool {
+        std::mem::take(&mut self.fit_view_requested)
+    }
+
+    /// Prompt for a new Analysis Case path (native dialog in production).
+    pub fn pick_new_case_path(&self) -> Option<PathBuf> {
+        self.prompt_file_dialog(FileDialogKind::NewCase)
+    }
+
+    /// Prompt for an existing Analysis Case path (native dialog in production).
+    pub fn pick_open_case_path(&self) -> Option<PathBuf> {
+        self.prompt_file_dialog(FileDialogKind::OpenCase)
+    }
+
+    /// Prompt for a Save As path, starting next to the current case when set.
+    pub fn pick_save_as_path(&self) -> Option<PathBuf> {
+        self.prompt_file_dialog(FileDialogKind::SaveAs)
+    }
+
+    fn prompt_file_dialog(&self, kind: FileDialogKind) -> Option<PathBuf> {
+        let current_case = self
+            .project
+            .as_ref()
+            .map(|project| project.case_path.as_path());
+        if let Some(provider) = &self.file_dialog_provider {
+            return provider(kind, current_case);
+        }
+        match kind {
+            FileDialogKind::NewCase => rfd::FileDialog::new()
+                .add_filter("Analysis Case", &["json"])
+                .set_file_name("case.json")
+                .save_file(),
+            FileDialogKind::OpenCase => rfd::FileDialog::new()
+                .add_filter("Analysis Case", &["json"])
+                .pick_file(),
+            FileDialogKind::SaveAs => {
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter("Analysis Case", &["json"])
+                    .set_file_name("case.json");
+                if let Some(parent) = current_case
+                    .and_then(Path::parent)
+                    .filter(|path| !path.as_os_str().is_empty())
+                {
+                    dialog = dialog.set_directory(parent);
+                }
+                dialog.save_file()
+            }
+        }
     }
 
     pub fn close_approved(&self) -> bool {
