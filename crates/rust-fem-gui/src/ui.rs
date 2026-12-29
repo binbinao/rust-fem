@@ -1564,231 +1564,302 @@ fn results_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     let stale = app.project().is_some_and(|project| project.result_stale());
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let display = app.result_display().clone();
-    if solving {
-        ui.label("Solving…");
-        if let Some(stage) = app.solve_stage() {
-            ui.label(stage);
-        }
-    } else if !has_result {
-        ui.label("No Analysis Result — run Check Model / Solve");
-        if stale {
-            ui.label("Model changed — re-run Solve");
-        }
-    }
+    results_status_banner(app, ui, has_result, solving, stale);
 
-    ui.add_enabled_ui(has_result && !solving, |ui| {
-        let label = ui.label("Result Field");
-        ComboBox::from_id_salt("result_field")
-            .selected_text(display.field.label())
-            .show_ui(ui, |ui| {
-                for field in ResultField::fields_for_dim(mesh_dim) {
-                    if ui
-                        .selectable_label(display.field == field, field.label())
-                        .clicked()
-                    {
-                        app.set_result_field(field);
+    components::collapsible_section(ui, "results_section_display", "Display", true, |ui| {
+        ui.add_enabled_ui(has_result && !solving, |ui| {
+            components::labeled_field(ui, "Result Field", None, None, |ui, label_id| {
+                ComboBox::from_id_salt("result_field")
+                    .selected_text(display.field.label())
+                    .show_ui(ui, |ui| {
+                        for field in ResultField::fields_for_dim(mesh_dim) {
+                            if ui
+                                .selectable_label(display.field == field, field.label())
+                                .clicked()
+                            {
+                                app.set_result_field(field);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label_id);
+            });
+
+            components::labeled_field(ui, "Deformation", None, None, |ui, _label_id| {
+                ui.horizontal(|ui| {
+                    let mut deformed = display.deformed;
+                    if ui.radio_value(&mut deformed, true, "Deformed").changed() {
+                        app.set_result_deformed(true);
                     }
-                }
-            })
-            .response
-            .labelled_by(label.id);
+                    if ui.radio_value(&mut deformed, false, "Undeformed").changed() {
+                        app.set_result_deformed(false);
+                    }
+                });
+            });
 
-        ui.label("Deformation");
-        ui.horizontal(|ui| {
-            let mut deformed = display.deformed;
-            if ui.radio_value(&mut deformed, true, "Deformed").changed() {
-                app.set_result_deformed(true);
+            components::labeled_field(ui, "Scale Mode", None, None, |ui, label_id| {
+                ComboBox::from_id_salt("result_scale_mode")
+                    .selected_text(display.scale_mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in ScaleMode::ALL {
+                            if ui
+                                .selectable_label(display.scale_mode == mode, mode.label())
+                                .clicked()
+                            {
+                                app.set_result_scale_mode(mode);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label_id);
+            });
+            if display.scale_mode == ScaleMode::Custom {
+                let mut text = app.result_display().custom_scale_text.clone();
+                let error = app.custom_scale_error();
+                let response = components::labeled_text_field(
+                    ui,
+                    "Custom scale",
+                    None,
+                    error.as_deref(),
+                    &mut text,
+                    "1.0",
+                );
+                if response.changed() {
+                    app.set_custom_scale_text(text);
+                    ui.ctx().request_repaint();
+                }
             }
-            if ui.radio_value(&mut deformed, false, "Undeformed").changed() {
-                app.set_result_deformed(false);
+            match app.effective_deformation_scale() {
+                Some(scale) => {
+                    ui.label(format!("Effective scale: {}", format_result_value(scale)));
+                }
+                None => {
+                    ui.label("Effective scale: —");
+                }
+            }
+
+            components::labeled_field(ui, "Color Range", None, None, |ui, label_id| {
+                ComboBox::from_id_salt("result_range_mode")
+                    .selected_text(display.range_mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [RangeMode::Auto, RangeMode::Manual] {
+                            if ui
+                                .selectable_label(display.range_mode == mode, mode.label())
+                                .clicked()
+                            {
+                                app.set_result_range_mode(mode);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label_id);
+            });
+            if display.range_mode == RangeMode::Manual {
+                let mut min_text = app.result_display().manual_min_text.clone();
+                let response = components::labeled_text_field(
+                    ui,
+                    "Manual min",
+                    None,
+                    None,
+                    &mut min_text,
+                    "min",
+                );
+                if response.changed() {
+                    app.set_manual_range_min_text(min_text);
+                    ui.ctx().request_repaint();
+                }
+                let mut max_text = app.result_display().manual_max_text.clone();
+                let response = components::labeled_text_field(
+                    ui,
+                    "Manual max",
+                    None,
+                    None,
+                    &mut max_text,
+                    "max",
+                );
+                if response.changed() {
+                    app.set_manual_range_max_text(max_text);
+                    ui.ctx().request_repaint();
+                }
+                if components::secondary_button(ui, "Reset Auto").clicked() {
+                    app.reset_result_range_auto();
+                }
+                if let Some(error) = app.result_range_error() {
+                    components::error_text(ui, &error);
+                }
+            }
+            if let Some(range) = app.active_color_range() {
+                ui.label(format!(
+                    "Color range: {} .. {}",
+                    format_result_value(range[0]),
+                    format_result_value(range[1])
+                ));
             }
         });
+    });
 
-        let label = ui.label("Scale Mode");
-        ComboBox::from_id_salt("result_scale_mode")
-            .selected_text(display.scale_mode.label())
-            .show_ui(ui, |ui| {
-                for mode in ScaleMode::ALL {
-                    if ui
-                        .selectable_label(display.scale_mode == mode, mode.label())
-                        .clicked()
-                    {
-                        app.set_result_scale_mode(mode);
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        if display.scale_mode == ScaleMode::Custom {
-            let label = ui.label("Custom scale");
-            let mut text = app.result_display().custom_scale_text.clone();
-            let response = ui
-                .add(TextEdit::singleline(&mut text).hint_text("1.0"))
-                .labelled_by(label.id);
-            if response.changed() {
-                app.set_custom_scale_text(text);
-                ui.ctx().request_repaint();
+    components::collapsible_section(ui, "results_section_probe", "Probe", true, |ui| {
+        if let Some(probe) = app.result_probe_info() {
+            ui.label(RichText::new("Node Probe").strong());
+            ui.label(format!("Node {} (0-based)", probe.node));
+            let mut rows = Vec::with_capacity(7);
+            if mesh_dim == 2 {
+                rows.push((
+                    "Coordinates".to_string(),
+                    format!(
+                        "X = {}, Y = {}",
+                        format_result_value(probe.coordinates[0]),
+                        format_result_value(probe.coordinates[1])
+                    ),
+                ));
+                rows.push((
+                    "Displacement".to_string(),
+                    format!(
+                        "X = {}, Y = {}",
+                        format_result_value(probe.displacement[0]),
+                        format_result_value(probe.displacement[1])
+                    ),
+                ));
+            } else {
+                rows.push((
+                    "Coordinates".to_string(),
+                    format!(
+                        "X = {}, Y = {}, Z = {}",
+                        format_result_value(probe.coordinates[0]),
+                        format_result_value(probe.coordinates[1]),
+                        format_result_value(probe.coordinates[2])
+                    ),
+                ));
+                rows.push((
+                    "Displacement".to_string(),
+                    format!(
+                        "X = {}, Y = {}, Z = {}",
+                        format_result_value(probe.displacement[0]),
+                        format_result_value(probe.displacement[1]),
+                        format_result_value(probe.displacement[2])
+                    ),
+                ));
             }
-            if let Some(error) = app.custom_scale_error() {
-                components::error_text(ui, &error);
-            }
-        }
-        match app.effective_deformation_scale() {
-            Some(scale) => {
-                ui.label(format!("Effective scale: {}", format_result_value(scale)));
-            }
-            None => {
-                ui.label("Effective scale: —");
-            }
-        }
-
-        let label = ui.label("Color Range");
-        ComboBox::from_id_salt("result_range_mode")
-            .selected_text(display.range_mode.label())
-            .show_ui(ui, |ui| {
-                for mode in [RangeMode::Auto, RangeMode::Manual] {
-                    if ui
-                        .selectable_label(display.range_mode == mode, mode.label())
-                        .clicked()
-                    {
-                        app.set_result_range_mode(mode);
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        if display.range_mode == RangeMode::Manual {
-            let label = ui.label("Manual min");
-            let mut min_text = app.result_display().manual_min_text.clone();
-            let response = ui
-                .add(TextEdit::singleline(&mut min_text).hint_text("min"))
-                .labelled_by(label.id);
-            if response.changed() {
-                app.set_manual_range_min_text(min_text);
-                ui.ctx().request_repaint();
-            }
-            let label = ui.label("Manual max");
-            let mut max_text = app.result_display().manual_max_text.clone();
-            let response = ui
-                .add(TextEdit::singleline(&mut max_text).hint_text("max"))
-                .labelled_by(label.id);
-            if response.changed() {
-                app.set_manual_range_max_text(max_text);
-                ui.ctx().request_repaint();
-            }
-            if ui.button("Reset Auto").clicked() {
-                app.reset_result_range_auto();
-            }
-            if let Some(error) = app.result_range_error() {
-                components::error_text(ui, &error);
-            }
-        }
-        if let Some(range) = app.active_color_range() {
-            ui.label(format!(
-                "Color range: {} .. {}",
-                format_result_value(range[0]),
-                format_result_value(range[1])
+            rows.push((
+                "Displacement magnitude".to_string(),
+                format!("{} m", format_result_value(probe.displacement_magnitude)),
             ));
+            rows.push((
+                "Nodal von Mises".to_string(),
+                format!("{} Pa", format_result_value(probe.nodal_von_mises)),
+            ));
+            if mesh_dim == 2 {
+                rows.push((
+                    "Reaction".to_string(),
+                    format!(
+                        "X = {}, Y = {}",
+                        format_result_value(probe.reaction[0]),
+                        format_result_value(probe.reaction[1])
+                    ),
+                ));
+            } else {
+                rows.push((
+                    "Reaction".to_string(),
+                    format!(
+                        "X = {}, Y = {}, Z = {}",
+                        format_result_value(probe.reaction[0]),
+                        format_result_value(probe.reaction[1]),
+                        format_result_value(probe.reaction[2])
+                    ),
+                ));
+            }
+            rows.push((
+                format!("Current field ({})", probe.current_field.label()),
+                format!(
+                    "{} {}",
+                    format_result_value(probe.current_value),
+                    probe.current_field.unit()
+                ),
+            ));
+            components::key_value_rows(ui, "results_probe_rows", &rows);
+        } else {
+            ui.label("Click a node in the viewport or use a Min/Max node control to inspect.");
         }
     });
 
-    let field = app.result_display().field;
-    if let Some(range) = app.active_color_range() {
-        ui.label(format!("Legend: {} [{}]", field.label(), field.unit()));
-        ui.label(format!(
-            "Min: {}  Max: {}",
-            format_result_value(range[0]),
-            format_result_value(range[1])
-        ));
-    }
+    components::collapsible_section(
+        ui,
+        "results_section_report",
+        "Analysis Report",
+        true,
+        |ui| {
+            if let Some(result) = app.project().and_then(|project| project.analysis_result()) {
+                let report = &result.report;
+                let rows = vec![
+                    ("Nodes".to_string(), report.n_nodes.to_string()),
+                    ("Domain elements".to_string(), report.n_elements.to_string()),
+                    ("Total DOFs".to_string(), report.n_total_dof.to_string()),
+                    ("Free DOFs".to_string(), report.n_free_dof.to_string()),
+                    (
+                        "Relative residual".to_string(),
+                        format_result_value(report.relative_residual),
+                    ),
+                    (
+                        "Equilibrium relative error".to_string(),
+                        format_result_value(report.equilibrium_rel_error),
+                    ),
+                    (
+                        "Max displacement norm".to_string(),
+                        format!("{} m", format_result_value(report.max_displacement_norm)),
+                    ),
+                    (
+                        "Reaction sum".to_string(),
+                        format!(
+                            "X = {}, Y = {}, Z = {}",
+                            format_result_value(report.reaction_sum[0]),
+                            format_result_value(report.reaction_sum[1]),
+                            format_result_value(report.reaction_sum[2])
+                        ),
+                    ),
+                ];
+                components::key_value_rows(ui, "results_report_rows", &rows);
+            } else if solving {
+                ui.label("Analysis Report is available once Solve finishes.");
+            } else {
+                ui.label("Analysis Report: no result");
+            }
+        },
+    );
+}
 
-    if let Some(probe) = app.result_probe_info() {
-        ui.separator();
-        ui.label(RichText::new("Node Probe").strong());
-        ui.label(format!("Node {} (0-based)", probe.node));
-        if mesh_dim == 2 {
-            ui.label(format!(
-                "Coordinates: X = {}, Y = {}",
-                format_result_value(probe.coordinates[0]),
-                format_result_value(probe.coordinates[1])
-            ));
-            ui.label(format!(
-                "Displacement: X = {}, Y = {}",
-                format_result_value(probe.displacement[0]),
-                format_result_value(probe.displacement[1])
-            ));
+fn results_status_banner(
+    app: &AppState,
+    ui: &mut egui::Ui,
+    has_result: bool,
+    solving: bool,
+    stale: bool,
+) {
+    if solving {
+        let message = app.solve_stage().unwrap_or("Solve is running");
+        components::banner(ui, components::Tone::Info, "Solving…", message);
+    } else if !has_result {
+        if stale {
+            components::banner(
+                ui,
+                components::Tone::Warning,
+                "No Analysis Result",
+                "Model changed — re-run Solve",
+            );
         } else {
-            ui.label(format!(
-                "Coordinates: X = {}, Y = {}, Z = {}",
-                format_result_value(probe.coordinates[0]),
-                format_result_value(probe.coordinates[1]),
-                format_result_value(probe.coordinates[2])
-            ));
-            ui.label(format!(
-                "Displacement: X = {}, Y = {}, Z = {}",
-                format_result_value(probe.displacement[0]),
-                format_result_value(probe.displacement[1]),
-                format_result_value(probe.displacement[2])
-            ));
+            components::banner(
+                ui,
+                components::Tone::Info,
+                "No Analysis Result",
+                "Run Check Model / Solve",
+            );
         }
-        ui.label(format!(
-            "Displacement magnitude: {} m",
-            format_result_value(probe.displacement_magnitude)
-        ));
-        ui.label(format!(
-            "Nodal von Mises: {} Pa",
-            format_result_value(probe.nodal_von_mises)
-        ));
-        if mesh_dim == 2 {
-            ui.label(format!(
-                "Reaction: X = {}, Y = {}",
-                format_result_value(probe.reaction[0]),
-                format_result_value(probe.reaction[1])
-            ));
-        } else {
-            ui.label(format!(
-                "Reaction: X = {}, Y = {}, Z = {}",
-                format_result_value(probe.reaction[0]),
-                format_result_value(probe.reaction[1]),
-                format_result_value(probe.reaction[2])
-            ));
-        }
-        ui.label(format!(
-            "Current field ({}): {} {}",
-            probe.current_field.label(),
-            format_result_value(probe.current_value),
-            probe.current_field.unit()
-        ));
-    }
-
-    ui.separator();
-    if let Some(result) = app.project().and_then(|project| project.analysis_result()) {
-        let report = &result.report;
-        ui.label(RichText::new("Analysis Report").strong());
-        ui.label(format!("Nodes: {}", report.n_nodes));
-        ui.label(format!("Domain elements: {}", report.n_elements));
-        ui.label(format!("Total DOFs: {}", report.n_total_dof));
-        ui.label(format!("Free DOFs: {}", report.n_free_dof));
-        ui.label(format!(
-            "Relative residual: {}",
-            format_result_value(report.relative_residual)
-        ));
-        ui.label(format!(
-            "Equilibrium relative error: {}",
-            format_result_value(report.equilibrium_rel_error)
-        ));
-        ui.label(format!(
-            "Max displacement norm: {} m",
-            format_result_value(report.max_displacement_norm)
-        ));
-        ui.label(format!(
-            "Reaction sum: X = {}, Y = {}, Z = {}",
-            format_result_value(report.reaction_sum[0]),
-            format_result_value(report.reaction_sum[1]),
-            format_result_value(report.reaction_sum[2])
-        ));
-    } else if !solving {
-        ui.label("Analysis Report: no result");
+    } else {
+        components::banner(
+            ui,
+            components::Tone::Success,
+            "Analysis Result ready",
+            "Display, Probe and Analysis Report reflect the current Analysis Result.",
+        );
     }
 }
 
@@ -1806,17 +1877,27 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut clicked_node = None;
     egui::Area::new(egui::Id::unique("results_legend_overlay"))
         .order(egui::Order::Foreground)
-        .fixed_pos(egui::pos2(rect.min.x + 12.0, rect.max.y - 112.0))
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(rect.min.x + 12.0, rect.max.y - 12.0))
         .show(ui.ctx(), |ui| {
             let tokens = theme::tokens(ui.ctx());
+            let bar_width = 180.0;
             egui::Frame::new()
                 .fill(tokens.colors.elevated)
-                .inner_margin(tokens.spacing.sm)
-                .corner_radius(4.0)
+                .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .corner_radius(egui::CornerRadius::same(
+                    tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+                ))
                 .show(ui, |ui| {
-                    ui.label(format!("{} [{}]", field.label(), field.unit()));
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(
+                        RichText::new(format!("Legend: {} [{}]", field.label(), field.unit()))
+                            .small()
+                            .strong(),
+                    );
                     let (bar, _) =
-                        ui.allocate_exact_size(egui::vec2(220.0, 12.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(bar_width, 10.0), egui::Sense::hover());
                     let painter = ui.painter();
                     let segments = 40usize;
                     for index in 0..segments {
@@ -1838,20 +1919,41 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                             color,
                         );
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "{} {}",
-                            format_result_value(range[0]),
-                            field.unit()
-                        ));
-                        ui.label(format!(
-                            "{} {}",
-                            format_result_value(range[1]),
-                            field.unit()
-                        ));
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(bar_width, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Min: {} {}",
+                                    format_result_value(range[0]),
+                                    field.unit()
+                                ))
+                                .small(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Max: {} {}",
+                                            format_result_value(range[1]),
+                                            field.unit()
+                                        ))
+                                        .small(),
+                                    );
+                                },
+                            );
+                        },
+                    );
                     if let Some(scale) = scale {
-                        ui.label(format!("Deformation scale: {}", format_result_value(scale)));
+                        ui.label(
+                            RichText::new(format!(
+                                "Deformation scale: {}",
+                                format_result_value(scale)
+                            ))
+                            .small(),
+                        );
                     }
                     if let Some((min_node, max_node)) = extrema {
                         ui.horizontal(|ui| {

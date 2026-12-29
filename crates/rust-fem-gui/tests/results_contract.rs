@@ -371,7 +371,7 @@ fn results_ui_fields_deformation_scale_range_and_report_2d() {
             .next()
             .is_some()
     );
-    harness.get_by_label("Reset Auto").click();
+    harness.get_by_label("Reset Auto").click_accesskit();
     harness.run();
     assert_eq!(
         harness.state().result_display().range_mode,
@@ -564,6 +564,162 @@ fn results_ui_3d_field_list_includes_uz_and_rejects_bad_result_integrity() {
             .accesskit_node()
             .is_disabled()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn results_workspace_sections_banner_probe_hint_and_compact_legend() {
+    let dir = temp_dir("results-workspace");
+    let case_path = write_case(&dir, MESH_2D, valid_case_json(false));
+    let mut state = inline_state();
+    state.open_case_at(&case_path);
+    state.poll_jobs();
+    state.select(TreeSelection::Results);
+
+    let mut harness = ui_harness(state);
+    harness.run();
+
+    // No-result state: status banner, collapsible sections, disabled controls,
+    // probe hint and no legend overlay.
+    assert!(
+        harness
+            .query_all_by_label("No Analysis Result")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Run Check Model / Solve")
+            .next()
+            .is_some()
+    );
+    for section in ["Display", "Probe", "Analysis Report"] {
+        assert!(
+            harness.query_by_label(section).is_some(),
+            "expected Results section '{section}'"
+        );
+    }
+    assert!(
+        harness
+            .get_by_label("Result Field")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Click a node")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Legend:")
+            .next()
+            .is_none()
+    );
+
+    // Solving is announced; replacing the state with a completed result turns
+    // the banner ready and shows the aligned report rows.
+    harness.state_mut().select(TreeSelection::Results);
+    solve_inline(harness.state_mut());
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label("Analysis Result ready")
+            .next()
+            .is_some()
+    );
+    assert!(harness.query_all_by_label("Nodes: 4").next().is_some());
+    assert!(
+        harness
+            .query_all_by_label("Domain elements: 1")
+            .next()
+            .is_some()
+    );
+    assert!(harness.query_all_by_label("Total DOFs: 8").next().is_some());
+    assert!(harness.query_all_by_label("Free DOFs: 4").next().is_some());
+
+    // Display and Analysis Report sections collapse and restore their content.
+    harness.get_by_label("Display").click();
+    harness.run();
+    assert!(harness.query_by_label("Result Field").is_none());
+    harness.get_by_label("Analysis Report").click();
+    harness.run();
+    assert!(harness.query_all_by_label("Total DOFs: 8").next().is_none());
+    harness.get_by_label("Analysis Report").click();
+    harness.run();
+    assert!(harness.query_all_by_label("Total DOFs: 8").next().is_some());
+    harness.get_by_label("Display").click();
+    harness.run();
+    assert!(harness.query_by_label("Result Field").is_some());
+
+    // Compact legend keeps field/unit, min/max, deformation scale and the
+    // clickable Min/Max node controls without duplicating report rows.
+    assert!(
+        harness
+            .query_all_by_label_contains("Legend: Displacement Magnitude [m]")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Deformation scale:")
+            .next()
+            .is_some()
+    );
+    let (min_node, max_node) = harness.state().result_extrema().unwrap();
+    let max_label = format!("Max node: {max_node} (0-based)");
+    let min_label = format!("Min node: {min_node} (0-based)");
+    assert!(harness.query_by_label(&max_label).is_some());
+    assert!(harness.query_by_label(&min_label).is_some());
+    assert_eq!(harness.query_all_by_label("Analysis Report").count(), 1);
+    assert_eq!(harness.query_all_by_label("Total DOFs: 8").count(), 1);
+
+    harness.get_by_label(&max_label).click();
+    harness.run();
+    assert_eq!(harness.state().result_probe_node(), Some(max_node));
+    assert!(harness.query_all_by_label("Node Probe").next().is_some());
+    assert!(
+        harness
+            .query_all_by_label_contains(&format!("Node {max_node} (0-based)"))
+            .next()
+            .is_some()
+    );
+
+    // Stale result: warning banner, disabled controls, probe hint, no legend.
+    harness.state_mut().set_dirichlet_value_text(0, "0.001");
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label("No Analysis Result")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Model changed — re-run Solve")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .get_by_label("Result Field")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Click a node")
+            .next()
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("Legend:")
+            .next()
+            .is_none()
+    );
+    assert_eq!(harness.query_all_by_label("Node Probe").count(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
