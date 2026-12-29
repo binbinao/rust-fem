@@ -2,6 +2,19 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.7.1 - 2026-12-29
+
+### 新功能
+- 优化 Start Screen 操作行：采用绘制卡片样式、快捷键胶囊、更清晰最近案例项和 Gmsh 就绪徽标。
+- Diagnostics Drawer 诊断条目升级为卡片式行布局，并在折叠状态栏显示应用版本号。
+- Inspector 键值行改用等宽字体显示数值，并为步骤操作栏和视口工具栏增加边框。
+
+### 说明
+- **macOS 要求：** Apple Silicon (arm64)、macOS 11.0 或更高版本，以及外部 Gmsh CLI >= 4.0 用于 MSH 转换、CAD/`.geo`/STP 生成与示例网格重建（`brew install gmsh` 或设置 `RUST_FEM_GMSH`）。
+- **临时签名：** v0.7.1 未做 Developer ID 签名与公证。首次启动请右键应用选择 **打开**，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"` 清除隔离属性。
+- **本次构建：** `CFBundleVersion = 20261229.142622`；`rust-fem-prepost_0.7.1_aarch64.dmg` SHA-256 `787badbf0365a11e8af0a2550353c891b479e367b71914a706a2618381dfc06d`。
+- 发布归档附带 SHA-256 校验文件，可使用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.7.0 - 2026-12-29
 
 ### 新功能

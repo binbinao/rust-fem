@@ -2,6 +2,19 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.7.1 - 2026-12-29
+
+### Features
+- Refined Start Screen action rows with painted cards, shortcut pills, richer recent-case items and a Gmsh readiness badge.
+- Upgraded Diagnostics Drawer rows to card surfaces and added a version label in the collapsed status bar.
+- Improved Inspector key/value rows with monospace values and added borders to the step-action and viewport toolbars.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo`/STP generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.7.1 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261229.142622`; `rust-fem-prepost_0.7.1_aarch64.dmg` SHA-256 `787badbf0365a11e8af0a2550353c891b479e367b71914a706a2618381dfc06d`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.7.0 - 2026-12-29
 
 ### Features
