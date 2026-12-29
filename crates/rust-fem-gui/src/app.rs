@@ -43,6 +43,7 @@ pub enum TreeSelection {
     SurfaceTraction(usize),
     NodalForce(usize),
     BodyForce,
+    Solve,
     Results,
     PhysicalGroup(usize),
     Node(usize),
@@ -476,6 +477,10 @@ pub struct AppState {
     pub(crate) workflow_step: WorkflowStep,
     step_revision: u64,
     pub(crate) theme_preference: ThemePreference,
+    outline_collapsed: bool,
+    inspector_collapsed: bool,
+    outline_scroll_to_selection: bool,
+    pending_delete: Option<TreeSelection>,
     preferences_store: Option<PreferencesStore>,
     pub(crate) dirty_prompt: Option<PendingAction>,
     pub(crate) last_validation: Option<Vec<ValidationIssue>>,
@@ -576,6 +581,10 @@ impl AppState {
             workflow_step: WorkflowStep::Mesh,
             step_revision: 0,
             theme_preference: preferences.theme,
+            outline_collapsed: preferences.outline_collapsed,
+            inspector_collapsed: preferences.inspector_collapsed,
+            outline_scroll_to_selection: false,
+            pending_delete: None,
             preferences_store,
             dirty_prompt: None,
             last_validation: None,
@@ -650,11 +659,84 @@ impl AppState {
         self.preferences_store.as_ref().map(PreferencesStore::path)
     }
 
+    /// Whether the left Model Outline panel is collapsed.
+    pub fn outline_collapsed(&self) -> bool {
+        self.outline_collapsed
+    }
+
+    /// Whether the right Inspector panel is collapsed.
+    pub fn inspector_collapsed(&self) -> bool {
+        self.inspector_collapsed
+    }
+
+    /// Collapse or expand the Model Outline, persisting the state.
+    pub fn set_outline_collapsed(&mut self, collapsed: bool) {
+        if self.outline_collapsed != collapsed {
+            self.outline_collapsed = collapsed;
+            self.persist_preferences();
+        }
+    }
+
+    /// Collapse or expand the Inspector, persisting the state.
+    pub fn set_inspector_collapsed(&mut self, collapsed: bool) {
+        if self.inspector_collapsed != collapsed {
+            self.inspector_collapsed = collapsed;
+            self.persist_preferences();
+        }
+    }
+
+    /// Whether a programmatic selection should reveal its outline item.
+    pub(crate) fn outline_scroll_to_selection_pending(&self) -> bool {
+        self.outline_scroll_to_selection
+    }
+
+    /// Consume a pending request to scroll the selected outline item into view.
+    pub(crate) fn take_outline_scroll_to_selection(&mut self) -> bool {
+        std::mem::take(&mut self.outline_scroll_to_selection)
+    }
+
+    /// Clear an unconsumed reveal request (for selections without an outline row).
+    pub(crate) fn clear_outline_scroll_to_selection(&mut self) {
+        self.outline_scroll_to_selection = false;
+    }
+
+    /// Selection awaiting delete confirmation, if any.
+    pub fn pending_delete(&self) -> Option<TreeSelection> {
+        self.pending_delete
+    }
+
+    /// Ask for confirmation before deleting a configured BC/Load/Force.
+    pub fn request_delete(&mut self, selection: TreeSelection) {
+        if !self.is_solving() {
+            self.pending_delete = Some(selection);
+        }
+    }
+
+    /// Cancel a pending delete confirmation.
+    pub fn cancel_delete(&mut self) {
+        self.pending_delete = None;
+    }
+
+    /// Delete the configured object after the user confirms.
+    pub fn confirm_delete(&mut self) -> bool {
+        let Some(selection) = self.pending_delete.take() else {
+            return false;
+        };
+        match selection {
+            TreeSelection::Dirichlet(index) => self.delete_dirichlet(index),
+            TreeSelection::SurfaceTraction(index) => self.delete_surface_traction(index),
+            TreeSelection::NodalForce(index) => self.delete_nodal_force(index),
+            _ => false,
+        }
+    }
+
     fn persist_preferences(&mut self) {
         let error = match self.preferences_store.as_ref() {
             Some(store) => store
                 .save(&Preferences {
                     theme: self.theme_preference,
+                    outline_collapsed: self.outline_collapsed,
+                    inspector_collapsed: self.inspector_collapsed,
                 })
                 .err()
                 .map(|error| (store.path().to_path_buf(), error)),
@@ -1053,13 +1135,29 @@ impl AppState {
     }
 
     pub fn select(&mut self, selection: TreeSelection) {
+        self.select_with_scroll(selection, true);
+    }
+
+    /// Select an item clicked directly in the outline without scrolling it.
+    pub(crate) fn select_from_outline(&mut self, selection: TreeSelection) {
+        self.select_with_scroll(selection, false);
+    }
+
+    fn select_with_scroll(&mut self, selection: TreeSelection, scroll_into_view: bool) {
         if self.selection != selection {
             self.bc_draft = None;
         }
+        self.pending_delete = None;
         if selection != TreeSelection::Results {
             self.probed_result_node = None;
         }
         self.selection = selection;
+        self.outline_scroll_to_selection = scroll_into_view;
+        let stage = step_for_selection(selection);
+        if self.workflow_step != stage {
+            self.workflow_step = stage;
+            self.step_revision = self.step_revision.wrapping_add(1);
+        }
         self.sync_bc_draft();
     }
 
@@ -1471,17 +1569,7 @@ impl AppState {
         match step {
             WorkflowStep::Mesh => self.select(TreeSelection::Mesh),
             WorkflowStep::Setup => self.select(TreeSelection::Material),
-            WorkflowStep::Solve => {
-                if matches!(
-                    self.selection,
-                    TreeSelection::Mesh
-                        | TreeSelection::Results
-                        | TreeSelection::PhysicalGroup(_)
-                        | TreeSelection::Node(_)
-                ) {
-                    self.select(TreeSelection::Material);
-                }
-            }
+            WorkflowStep::Solve => self.select(TreeSelection::Solve),
             WorkflowStep::Results => self.select(TreeSelection::Results),
         }
     }
@@ -2016,9 +2104,10 @@ impl AppState {
         match self.selection {
             TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
             TreeSelection::Node(index) => Highlight::Node(index),
-            TreeSelection::Material | TreeSelection::Mesh | TreeSelection::BodyForce => {
-                Highlight::None
-            }
+            TreeSelection::Material
+            | TreeSelection::Mesh
+            | TreeSelection::BodyForce
+            | TreeSelection::Solve => Highlight::None,
             TreeSelection::Results => self
                 .probed_result_node
                 .map(Highlight::Node)
@@ -2671,9 +2760,11 @@ impl AppState {
             result_stale: false,
         });
         self.material_editor = MaterialEditor::draft();
-        self.workflow_step = WorkflowStep::Mesh;
         self.step_revision = self.step_revision.wrapping_add(1);
         self.select(TreeSelection::Material);
+        // A new draft always lands on the Mesh step even though the Inspector
+        // shows the Material form to guide setup.
+        self.workflow_step = WorkflowStep::Mesh;
         self.push_info(format!("New Analysis Case draft: {}", case_path.display()));
     }
 
@@ -3348,6 +3439,7 @@ pub(crate) fn step_for_selection(selection: TreeSelection) -> WorkflowStep {
         | TreeSelection::SurfaceTraction(_)
         | TreeSelection::NodalForce(_)
         | TreeSelection::BodyForce => WorkflowStep::Setup,
+        TreeSelection::Solve => WorkflowStep::Solve,
         TreeSelection::Results => WorkflowStep::Results,
     }
 }

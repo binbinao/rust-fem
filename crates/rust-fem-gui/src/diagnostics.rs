@@ -249,7 +249,7 @@ pub(crate) fn target_matches_selection(
         TreeSelection::Node(node_index) => {
             matches!(target, ValidationTarget::Node { index, .. } if *index == node_index)
         }
-        TreeSelection::Results => false,
+        TreeSelection::Solve | TreeSelection::Results => false,
     }
 }
 

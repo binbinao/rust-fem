@@ -40,8 +40,8 @@ impl eframe::App for PrePostApp {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([960.0, 640.0]),
+            .with_inner_size(ui::DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size(ui::MIN_WINDOW_SIZE),
         depth_buffer: viewport::DEPTH_BUFFER_BITS,
         multisampling: viewport::MULTISAMPLING,
         ..Default::default()
