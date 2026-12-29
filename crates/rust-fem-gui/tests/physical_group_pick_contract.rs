@@ -209,7 +209,7 @@ fn outline_and_selectors_show_descriptors_and_filter_groups() {
     assert_eq!(traction_choices, dirichlet_choices);
 
     // Filter by Geometry Descriptor.
-    let filter = harness.get_by_label("Filter Physical Groups");
+    let filter = harness.get_by_label("筛选 Physical Groups");
     filter.click();
     filter.set_text_value_accesskit("底边");
     harness.run();
@@ -223,18 +223,18 @@ fn outline_and_selectors_show_descriptors_and_filter_groups() {
             .query_by_label("left · 左侧边 (x≈0) (dim 1, tag 1)")
             .is_none()
     );
-    assert!(harness.query_by_label("Surfaces (dim 2)").is_none());
+    assert!(harness.query_by_label("曲面 (dim 2)").is_none());
 
     // Filter by dimension and tag.
     harness.state_mut().set_physical_group_filter("dim 1");
     harness.run();
-    assert!(harness.query_by_label("Curves (dim 1)").is_some());
+    assert!(harness.query_by_label("曲线 (dim 1)").is_some());
     assert!(
         harness
             .query_by_label("left · 左侧边 (x≈0) (dim 1, tag 1)")
             .is_some()
     );
-    assert!(harness.query_by_label("Surfaces (dim 2)").is_none());
+    assert!(harness.query_by_label("曲面 (dim 2)").is_none());
 
     harness.state_mut().set_physical_group_filter("tag 10");
     harness.run();
@@ -243,7 +243,7 @@ fn outline_and_selectors_show_descriptors_and_filter_groups() {
             .query_by_label("domain · 域区域 (centroid x≈0.500, y≈0.500) (dim 2, tag 10)")
             .is_some()
     );
-    assert!(harness.query_by_label("Curves (dim 1)").is_none());
+    assert!(harness.query_by_label("曲线 (dim 1)").is_none());
 
     // Filter by raw name and show a no-match state.
     harness.state_mut().set_physical_group_filter("left");
@@ -263,11 +263,7 @@ fn outline_and_selectors_show_descriptors_and_filter_groups() {
         .state_mut()
         .set_physical_group_filter("no-such-group");
     harness.run();
-    assert!(
-        harness
-            .query_by_label("No matching Physical Groups")
-            .is_some()
-    );
+    assert!(harness.query_by_label("无匹配的 Physical Groups").is_some());
 
     harness.state_mut().set_physical_group_filter("");
     harness.run();

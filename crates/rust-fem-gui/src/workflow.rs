@@ -4,6 +4,7 @@
 //! existing `AppState`/`ProjectState` values; no model state is duplicated here.
 
 use crate::app::TreeSelection;
+use crate::ui::strings;
 
 /// Fixed Primary Workflow steps shown in the App Bar stepper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,13 +56,13 @@ pub enum StepStatus {
 impl StepStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pending => "Pending",
-            Self::Active => "Active",
-            Self::Ready => "Ready",
-            Self::Running => "Running",
-            Self::Complete => "Complete",
-            Self::Blocked => "Blocked",
-            Self::Stale => "Stale",
+            Self::Pending => strings::STATUS_PENDING,
+            Self::Active => strings::STATUS_ACTIVE,
+            Self::Ready => strings::STATUS_READY,
+            Self::Running => strings::STATUS_RUNNING,
+            Self::Complete => strings::STATUS_COMPLETE,
+            Self::Blocked => strings::STATUS_BLOCKED,
+            Self::Stale => strings::STATUS_STALE,
         }
     }
 }

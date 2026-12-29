@@ -97,12 +97,9 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
 
             ui.add_space(tokens.spacing.lg);
             ui.label(
-                RichText::new(format!(
-                    "rust-fem Pre/Post Processor v{} · 帮助请参阅 README 与示例操作说明",
-                    env!("CARGO_PKG_VERSION")
-                ))
-                .small()
-                .color(tokens.colors.muted),
+                RichText::new(strings::start_screen_footer(env!("CARGO_PKG_VERSION")))
+                    .small()
+                    .color(tokens.colors.muted),
             );
         });
 }
@@ -138,7 +135,7 @@ fn recent_cases_section(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::D
                 components::secondary_button(ui, strings::CLEAR_RECENT)
             })
             .inner
-            .on_disabled_hover_text("没有可清除的最近案例");
+            .on_disabled_hover_text(strings::CLEAR_RECENT_DISABLED_HINT);
         if clear.clicked() {
             app.clear_recent_cases();
         }
@@ -151,7 +148,7 @@ fn recent_cases_section(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::D
     for (index, path) in paths.iter().enumerate() {
         let label = path.to_string_lossy().into_owned();
         let response = components::secondary_button(ui, &label)
-            .on_hover_text(format!("打开 {}", path.display()));
+            .on_hover_text(strings::open_recent_tooltip(&path.display().to_string()));
         if response.clicked() {
             app.open_recent_case_at(index);
         }
@@ -202,7 +199,7 @@ fn example_picker_modal(app: &mut AppState, ui: &mut egui::Ui) {
                         components::secondary_button(ui, example.name)
                     })
                     .inner
-                    .on_disabled_hover_text("Bundled Example 资源缺失");
+                    .on_disabled_hover_text(strings::EXAMPLE_RESOURCE_MISSING_HINT);
                 if response.clicked() {
                     chosen = Some(example.name);
                 }
@@ -234,12 +231,9 @@ fn example_conflict_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let modal = egui::Modal::new(egui::Id::unique("example_conflict")).show(ui.ctx(), |ui| {
         ui.set_min_width(460.0);
         ui.heading(strings::EXAMPLE_CONFLICT_TITLE);
-        ui.label(format!(
-            "Bundled Example '{}' 的目标目录已存在：",
-            conflict.name
-        ));
+        ui.label(strings::example_conflict_description(&conflict.name));
         ui.label(conflict.destination.display().to_string());
-        ui.label("Open existing 打开已存在副本；Copy fresh 用内置示例覆盖副本；Cancel 取消。");
+        ui.label(strings::EXAMPLE_CONFLICT_ACTION_HINT);
         ui.horizontal(|ui| {
             if components::secondary_button(ui, strings::OPEN_EXISTING).clicked() {
                 decision = Some(ExampleConflictDecision::OpenExisting);
@@ -273,7 +267,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
     let modal = egui::Modal::new(egui::Id::unique("start_cad_mesh")).show(ui.ctx(), |ui| {
         ui.set_min_width(560.0);
         ui.heading(strings::START_FROM_CAD_MESH);
-        ui.label("1. 选择新 Analysis Case 的 case.json 保存路径");
+        ui.label(strings::START_CAD_MESH_STEP_CASE);
         let mut case_text = app.start_cad_mesh_case_path_text().to_string();
         let changed = components::labeled_text_field(
             ui,
@@ -281,7 +275,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
             None,
             None,
             &mut case_text,
-            "例如 ~/Documents/rust-fem/my_case/case.json",
+            strings::START_CAD_MESH_PATH_HINT,
         )
         .changed();
         if changed {
@@ -292,7 +286,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
         }
 
         ui.add_space(8.0);
-        ui.label("2. 选择 CAD 几何或 .msh 输入文件");
+        ui.label(strings::START_CAD_MESH_STEP_INPUT);
         let mut input_text = app.start_cad_mesh_input_path_text().to_string();
         let changed = components::labeled_text_field(
             ui,
@@ -300,7 +294,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
             None,
             None,
             &mut input_text,
-            "例如 ~/geometry/plate.stp 或 ~/mesh/plate.msh",
+            strings::START_CAD_MESH_INPUT_HINT,
         )
         .changed();
         if changed {
@@ -311,13 +305,13 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
         }
         match input_kind {
             Some(StartInputKind::Cad) => {
-                ui.label("输入格式: CAD (.stp/.step/.brep/.geo) — 通过 Gmsh 生成 Mesh");
+                ui.label(strings::START_CAD_MESH_FORMAT_CAD);
             }
             Some(StartInputKind::Mesh) => {
-                ui.label("输入格式: Mesh (.msh) — 导入 Mesh");
+                ui.label(strings::START_CAD_MESH_FORMAT_MESH);
             }
             None => {
-                ui.label("输入格式: 根据扩展名自动识别（.stp/.step/.brep/.geo/.msh）");
+                ui.label(strings::START_CAD_MESH_FORMAT_AUTO);
             }
         }
 
@@ -325,7 +319,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
         if input_kind == Some(StartInputKind::Mesh) {
             ui.label(strings::START_CAD_MESH_MESH_SKIP_SIZE);
         } else {
-            ui.label("3. 可选：设置全局 MeshSizeMax（仅 CAD 输入）");
+            ui.label(strings::START_CAD_MESH_STEP_SIZE);
             let mut size_text = app.start_cad_mesh_size_text().to_string();
             let changed = components::labeled_text_field(
                 ui,
@@ -333,7 +327,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
                 None,
                 None,
                 &mut size_text,
-                "留空 = Gmsh 自动",
+                strings::START_CAD_MESH_SIZE_HINT,
             )
             .changed();
             if changed {
@@ -375,7 +369,7 @@ fn start_cad_mesh_modal(app: &mut AppState, ui: &mut egui::Ui) {
 
 fn pick_start_case_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("Analysis Case", &["json"])
+        .add_filter(strings::FILTER_ANALYSIS_CASE, &["json"])
         .set_file_name("case.json")
         .save_file()
 }
@@ -383,7 +377,7 @@ fn pick_start_case_path() -> Option<PathBuf> {
 fn pick_start_input_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter(
-            "CAD / Mesh Input (STEP/STP, BREP, GEO, MSH)",
+            strings::FILTER_CAD_MESH_INPUT,
             &["stp", "step", "brep", "geo", "msh"],
         )
         .pick_file()

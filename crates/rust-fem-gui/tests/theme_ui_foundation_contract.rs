@@ -399,7 +399,7 @@ fn app_ui_applies_selected_theme_and_still_renders_existing_shell() {
     assert_eq!(harness.state().theme_preference(), ThemePreference::Light);
     for label in [
         "Model Outline",
-        "Analysis",
+        "分析",
         "Results",
         "Inspector",
         "Diagnostics Drawer",

@@ -226,15 +226,15 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
             .query_by_label("Boundary Condition (Dirichlet)")
             .is_some()
     );
-    assert!(harness.query_by_label("Group").is_some());
-    assert!(harness.query_by_label("Value (m)").is_some());
+    assert!(harness.query_by_label("目标 Physical Group").is_some());
+    assert!(harness.query_by_label("值 (m)").is_some());
     assert!(harness.query_by_label("x").is_some());
     assert!(harness.query_by_label("y").is_some());
     assert!(harness.query_by_label("z").is_none());
     assert_eq!(harness.state().dirichlet_value_text(added), "0");
 
     // Unparseable value is a form error and blocks Save.
-    let value_field = harness.get_by_label("Value (m)");
+    let value_field = harness.get_by_label("值 (m)");
     value_field.click();
     value_field.set_text_value_accesskit("abc");
     harness.run();
@@ -245,17 +245,17 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
             .value
             .as_deref()
             .unwrap()
-            .contains("must be a number")
+            .contains("必须是数字")
     );
     assert!(
         harness
-            .query_all_by_label_contains("Value must be a number")
+            .query_all_by_label_contains("数值必须是数字")
             .next()
             .is_some()
     );
     assert!(!harness.state().can_save());
 
-    let value_field = harness.get_by_label("Value (m)");
+    let value_field = harness.get_by_label("值 (m)");
     value_field.click();
     value_field.set_text_value_accesskit("0.5");
     harness.run();
@@ -300,7 +300,7 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
     );
 
     // Switching to Node mode clears group and fills a 0-based node.
-    harness.get_by_label("Node").click();
+    harness.get_by_label("节点").click();
     harness.run();
     assert!(harness.state().dirichlet_use_node(added));
     let spec = &harness.state().project().unwrap().config().dirichlet[added];
@@ -308,7 +308,7 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
     assert_eq!(spec.node, Some(0));
     assert_eq!(harness.state().viewport_highlight(), Highlight::Node(0));
 
-    let node_field = harness.get_by_label("Node (0-based)");
+    let node_field = harness.get_by_label("节点 (0-based)");
     node_field.click();
     node_field.set_text_value_accesskit("3");
     harness.run();
@@ -319,12 +319,12 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
     assert_eq!(harness.state().viewport_highlight(), Highlight::Node(3));
     assert!(
         harness
-            .query_all_by_label_contains("node 3")
+            .query_all_by_label_contains("节点 3")
             .next()
             .is_some()
     );
 
-    let node_field = harness.get_by_label("Node (0-based)");
+    let node_field = harness.get_by_label("节点 (0-based)");
     node_field.click();
     node_field.set_text_value_accesskit("999");
     harness.run();
@@ -344,14 +344,14 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
             .is_some()
     );
 
-    harness.get_by_label("Delete Boundary Condition").click();
+    harness.get_by_label("删除 Boundary Condition").click();
     harness.run();
     assert_eq!(
         harness.state().project().unwrap().config().dirichlet.len(),
         added + 1
     );
-    assert!(harness.query_by_label("Confirm Delete").is_some());
-    harness.get_by_label("Confirm Delete").click();
+    assert!(harness.query_by_label("确认删除").is_some());
+    harness.get_by_label("确认删除").click();
     harness.run();
     assert_eq!(
         harness.state().project().unwrap().config().dirichlet.len(),
@@ -396,13 +396,13 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
         traction_index + 1
     );
     assert!(harness.query_by_label("Surface Traction").is_some());
-    assert!(harness.query_by_label("Group").is_some());
+    assert!(harness.query_by_label("目标 Physical Group").is_some());
     assert!(harness.query_by_label("Traction X (N/m²)").is_some());
     assert!(harness.query_by_label("Traction Y (N/m²)").is_some());
     assert!(harness.query_by_label("Traction Z (N/m²)").is_none());
     assert!(
         harness
-            .query_all_by_label_contains("2D Mesh: out-of-plane z component hidden")
+            .query_all_by_label_contains("2D Mesh：面外 z 分量已隐藏")
             .next()
             .is_some()
     );
@@ -460,11 +460,11 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
             .components[0]
             .as_deref()
             .unwrap()
-            .contains("finite")
+            .contains("有限数")
     );
     assert!(
         harness
-            .query_all_by_label_contains("Must be a finite number")
+            .query_all_by_label_contains("必须是有限数字")
             .next()
             .is_some()
     );
@@ -515,12 +515,12 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
     harness.run();
     assert_eq!(harness.state().selection(), TreeSelection::NodalForce(0));
     assert!(harness.query_by_label("Nodal Force").is_some());
-    assert!(harness.query_by_label("Node (0-based)").is_some());
+    assert!(harness.query_by_label("节点 (0-based)").is_some());
     assert!(harness.query_by_label("Force X (N)").is_some());
     assert!(harness.query_by_label("Force Y (N)").is_some());
     assert!(harness.query_by_label("Force Z (N)").is_none());
 
-    let node_field = harness.get_by_label("Node (0-based)");
+    let node_field = harness.get_by_label("节点 (0-based)");
     node_field.click();
     node_field.set_text_value_accesskit("999");
     harness.run();
@@ -533,7 +533,7 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
             .unwrap()
             .contains("out of bounds")
     );
-    let node_field = harness.get_by_label("Node (0-based)");
+    let node_field = harness.get_by_label("节点 (0-based)");
     node_field.click();
     node_field.set_text_value_accesskit("2");
     harness.run();
@@ -557,9 +557,9 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
     // Body Force remains global and hides z in 2D.
     harness.get_by_label("Body Force").click();
     harness.run();
-    assert!(harness.query_by_label("Body force X (N/m³)").is_some());
-    assert!(harness.query_by_label("Body force Y (N/m³)").is_some());
-    assert!(harness.query_by_label("Body force Z (N/m³)").is_none());
+    assert!(harness.query_by_label("Body Force X (N/m³)").is_some());
+    assert!(harness.query_by_label("Body Force Y (N/m³)").is_some());
+    assert!(harness.query_by_label("Body Force Z (N/m³)").is_none());
     harness.state_mut().set_body_force_component(0, 2.0);
     harness.state_mut().set_body_force_component(2, 9.0);
     let body_force = harness.state().project().unwrap().config().body_force;
@@ -619,7 +619,7 @@ fn loads_ui_enforces_dimensions_groups_and_2d_z_rules() {
     assert!(harness_3d.query_by_label("Force Z (N)").is_some());
     harness_3d.get_by_label("Body Force").click();
     harness_3d.run();
-    assert!(harness_3d.query_by_label("Body force Z (N/m³)").is_some());
+    assert!(harness_3d.query_by_label("Body Force Z (N/m³)").is_some());
     let _ = std::fs::remove_dir_all(&dir_3d);
 }
 
@@ -669,7 +669,7 @@ fn invalid_shapes_are_reported_by_form_and_core_validator() {
             .value
             .as_deref()
             .unwrap()
-            .contains("finite")
+            .contains("有限数")
     );
     let mut bad_config = state.project().unwrap().config().clone();
     bad_config.dirichlet[index].value = Some(f64::NAN);
@@ -869,7 +869,7 @@ fn opening_2d_case_forces_out_of_plane_load_components_to_zero() {
         state
             .diagnostics()
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("hidden and forced to 0"))
+            .any(|diagnostic| diagnostic.message.contains("已隐藏并强制为 0"))
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

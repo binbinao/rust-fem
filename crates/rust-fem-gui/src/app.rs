@@ -33,6 +33,7 @@ use crate::results::{
     effective_scale, parse_custom_scale, parse_manual_range, validate_result,
 };
 use crate::theme::ThemePreference;
+use crate::ui::strings;
 use crate::viewport::{GpuBufferError, Highlight, Viewport, ViewportEvent};
 pub use crate::workflow::{BlockerAction, StepBlocker, StepBlockerKind, StepStatus, WorkflowStep};
 
@@ -76,9 +77,9 @@ pub enum DiagnosticSeverity {
 impl DiagnosticSeverity {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Info => "Info",
-            Self::Warning => "Warning",
-            Self::Error => "Error",
+            Self::Info => strings::SEVERITY_INFO,
+            Self::Warning => strings::SEVERITY_WARNING,
+            Self::Error => strings::SEVERITY_ERROR,
         }
     }
 }
@@ -98,10 +99,10 @@ impl DiagnosticFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Errors => "Errors",
-            Self::Warnings => "Warnings",
-            Self::Info => "Info",
+            Self::All => strings::FILTER_ALL,
+            Self::Errors => strings::FILTER_ERRORS,
+            Self::Warnings => strings::FILTER_WARNINGS,
+            Self::Info => strings::FILTER_INFO,
         }
     }
 
@@ -314,25 +315,23 @@ impl MaterialEditor {
         let e_errors = |value_error: &str| Some(value_error.to_string());
         let youngs_modulus = if e_text.is_empty() {
             self.defined
-                .then(|| "Young's modulus is required".to_string())
+                .then(|| strings::ERR_YOUNGS_REQUIRED.to_string())
         } else {
             match e_text.parse::<f64>() {
-                Err(_) => e_errors("Young's modulus must be a number"),
+                Err(_) => e_errors(strings::ERR_YOUNGS_NUMBER),
                 Ok(value) => match LinearElastic::new(value, 0.0, self.kind) {
                     Ok(_) => None,
-                    Err(_) => Some(format!(
-                        "Young's modulus must be finite and positive, got {value}"
-                    )),
+                    Err(_) => Some(strings::err_youngs_positive(value)),
                 },
             }
         };
 
         let poisson_ratio = if nu_text.is_empty() {
             self.defined
-                .then(|| "Poisson's ratio is required".to_string())
+                .then(|| strings::ERR_POISSON_REQUIRED.to_string())
         } else {
             match nu_text.parse::<f64>() {
-                Err(_) => e_errors("Poisson's ratio must be a number"),
+                Err(_) => e_errors(strings::ERR_POISSON_NUMBER),
                 Ok(value) => match LinearElastic::new(1.0, value, self.kind) {
                     Ok(_) => None,
                     Err(error) => Some(error.to_string()),
@@ -347,15 +346,11 @@ impl MaterialEditor {
                     ElasticityKind::PlaneStress | ElasticityKind::PlaneStrain
                 ) =>
             {
-                Some(format!(
-                    "ElasticityKind {:?} is incompatible with a 2D Mesh",
-                    self.kind
-                ))
+                Some(strings::err_elasticity_2d(&format!("{:?}", self.kind)))
             }
-            Some(3) if self.kind != ElasticityKind::ThreeDimensional => Some(format!(
-                "ElasticityKind {:?} is incompatible with a 3D Mesh",
-                self.kind
-            )),
+            Some(3) if self.kind != ElasticityKind::ThreeDimensional => {
+                Some(strings::err_elasticity_3d(&format!("{:?}", self.kind)))
+            }
             _ => None,
         };
 
@@ -979,10 +974,7 @@ impl AppState {
         if let Some((path, error)) = error {
             self.push_diagnostic(
                 DiagnosticSeverity::Warning,
-                format!(
-                    "Failed to save preferences to '{}': {error}",
-                    path.display()
-                ),
+                strings::msg_prefs_save_failed(&path.display().to_string(), &error.to_string()),
             );
         }
     }
@@ -1018,10 +1010,7 @@ impl AppState {
         if let Some((path, error)) = error {
             self.push_diagnostic(
                 DiagnosticSeverity::Warning,
-                format!(
-                    "Failed to save recent cases to '{}': {error}",
-                    path.display()
-                ),
+                strings::msg_recent_save_failed(&path.display().to_string(), &error.to_string()),
             );
         }
     }
@@ -1045,10 +1034,7 @@ impl AppState {
         if let Some((path, error)) = error {
             self.push_diagnostic(
                 DiagnosticSeverity::Warning,
-                format!(
-                    "Failed to clear recent cases at '{}': {error}",
-                    path.display()
-                ),
+                strings::msg_recent_clear_failed(&path.display().to_string(), &error.to_string()),
             );
         }
     }
@@ -1061,10 +1047,7 @@ impl AppState {
         if !path.is_file() {
             self.recent_cases.remove(index);
             self.persist_recent();
-            self.push_error(format!(
-                "Recent Analysis Case '{}' no longer exists",
-                path.display()
-            ));
+            self.push_error(strings::msg_recent_missing(&path.display().to_string()));
             return false;
         }
         self.request_open_case(path);
@@ -1108,24 +1091,24 @@ impl AppState {
     /// Request opening a Bundled Example. Copies to the user examples
     /// directory, or raises conflict handling when the destination exists.
     pub fn request_open_example(&mut self, name: &str) -> bool {
-        if self.reject_while_solving("open a Bundled Example")
-            || self.reject_while_loading("open a Bundled Example")
+        if self.reject_while_solving(strings::ACTION_OPEN_EXAMPLE)
+            || self.reject_while_loading(strings::ACTION_OPEN_EXAMPLE)
         {
             return false;
         }
         if self.is_mesh_job_running() {
-            self.push_error("Cannot open a Bundled Example while a Mesh operation is in progress");
+            self.push_error(strings::MSG_EXAMPLE_BLOCKED_BY_MESH_JOB);
             return false;
         }
         let Some(source) = self.examples.dir(name) else {
-            self.push_error(format!(
-                "Bundled Example '{name}' is missing from resources '{}'",
-                self.examples.root().display()
+            self.push_error(strings::msg_example_missing(
+                name,
+                &self.examples.root().display().to_string(),
             ));
             return false;
         };
         let Some(destination_root) = self.examples_destination_root.clone() else {
-            self.push_error("Cannot resolve ~/Documents/rust-fem/examples: HOME is not set");
+            self.push_error(strings::MSG_HOME_NOT_SET);
             return false;
         };
         self.example_picker_open = false;
@@ -1143,17 +1126,16 @@ impl AppState {
 
     fn copy_and_open_example(&mut self, source: &Path, destination: &Path) -> bool {
         if let Err(error) = examples::copy_example_tree(source, destination) {
-            self.push_error(format!(
-                "Failed to copy Bundled Example to '{}': {error}",
-                destination.display()
+            self.push_error(strings::msg_example_copy_failed(
+                &destination.display().to_string(),
+                &error.to_string(),
             ));
             return false;
         }
         let case_path = destination.join("case.json");
         if !case_path.is_file() {
-            self.push_error(format!(
-                "Bundled Example copy '{}' does not contain case.json",
-                destination.display()
+            self.push_error(strings::msg_example_missing_case(
+                &destination.display().to_string(),
             ));
             return false;
         }
@@ -1168,17 +1150,15 @@ impl AppState {
         };
         match decision {
             ExampleConflictDecision::Cancel => {
-                self.push_info(format!(
-                    "Bundled Example copy cancelled: '{}' exists",
-                    conflict.destination.display()
+                self.push_info(strings::msg_example_copy_cancelled(
+                    &conflict.destination.display().to_string(),
                 ));
             }
             ExampleConflictDecision::OpenExisting => {
                 let case_path = conflict.destination.join("case.json");
                 if !case_path.is_file() {
-                    self.push_error(format!(
-                        "Existing example directory '{}' does not contain case.json",
-                        conflict.destination.display()
+                    self.push_error(strings::msg_existing_example_missing_case(
+                        &conflict.destination.display().to_string(),
                     ));
                     return;
                 }
@@ -1197,13 +1177,13 @@ impl AppState {
     }
 
     pub fn open_start_cad_mesh_dialog(&mut self) {
-        if self.reject_while_solving("start from CAD/Mesh")
-            || self.reject_while_loading("start from CAD/Mesh")
+        if self.reject_while_solving(strings::ACTION_START_CAD_MESH)
+            || self.reject_while_loading(strings::ACTION_START_CAD_MESH)
         {
             return;
         }
         if self.is_mesh_job_running() {
-            self.push_error("Cannot start from CAD/Mesh while a Mesh operation is in progress");
+            self.push_error(strings::MSG_START_CAD_BLOCKED_BY_MESH_JOB);
             return;
         }
         self.start_cad_mesh_dialog = Some(StartCadMeshDialog::default());
@@ -1283,36 +1263,34 @@ impl AppState {
         let Some(dialog) = self.start_cad_mesh_dialog.clone() else {
             return false;
         };
-        if self.reject_while_solving("start from CAD/Mesh")
-            || self.reject_while_loading("start from CAD/Mesh")
+        if self.reject_while_solving(strings::ACTION_START_CAD_MESH)
+            || self.reject_while_loading(strings::ACTION_START_CAD_MESH)
         {
             return false;
         }
         if self.is_mesh_job_running() {
-            self.set_start_cad_mesh_error("Mesh 操作进行中，请等待完成后重试");
-            self.push_error("Cannot start from CAD/Mesh while a Mesh operation is in progress");
+            self.set_start_cad_mesh_error(strings::MSG_START_CAD_MESH_JOB);
+            self.push_error(strings::MSG_START_CAD_BLOCKED_BY_MESH_JOB);
             return false;
         }
         if self.is_dirty() {
-            self.set_start_cad_mesh_error("当前 Analysis Case 有未保存修改，请先保存或处理");
-            self.push_error(
-                "Cannot start from CAD/Mesh while the current Analysis Case has unsaved changes",
-            );
+            self.set_start_cad_mesh_error(strings::MSG_START_CAD_DIRTY);
+            self.push_error(strings::MSG_START_CAD_BLOCKED_BY_DIRTY);
             return false;
         }
         let case_text = dialog.case_path_text.trim();
         let input_text = dialog.input_path_text.trim();
         if case_text.is_empty() {
-            self.set_start_cad_mesh_error("请选择新 case.json 保存路径");
+            self.set_start_cad_mesh_error(strings::MSG_START_CAD_CASE_PATH_REQUIRED);
             return false;
         }
         if input_text.is_empty() {
-            self.set_start_cad_mesh_error("请选择输入文件（.stp/.step/.brep/.geo/.msh）");
+            self.set_start_cad_mesh_error(strings::MSG_START_CAD_INPUT_REQUIRED);
             return false;
         }
         let case_path = PathBuf::from(case_text);
         if case_path.file_name().is_none() || case_path.is_dir() {
-            self.set_start_cad_mesh_error("case.json 路径需要指向一个文件");
+            self.set_start_cad_mesh_error(strings::MSG_START_CAD_CASE_PATH_FILE);
             return false;
         }
         let input = PathBuf::from(input_text);
@@ -1326,7 +1304,7 @@ impl AppState {
                 {
                     true
                 } else {
-                    self.set_start_cad_mesh_error("Mesh 导入未能启动，请查看 Diagnostics");
+                    self.set_start_cad_mesh_error(strings::MSG_START_CAD_IMPORT_NOT_STARTED);
                     false
                 }
             }
@@ -1334,7 +1312,7 @@ impl AppState {
                 self.generate_max_size_text = dialog.mesh_size_text.trim().to_string();
                 if let Err(error) = self.parse_generate_max_size() {
                     let error = GmshError::InvalidParameter(error);
-                    self.push_gmsh_error("Start from CAD/Mesh failed", &error);
+                    self.push_gmsh_error(strings::MSG_START_CAD_FAILED, &error);
                     self.set_start_cad_mesh_error(error.to_string());
                     return false;
                 }
@@ -1344,16 +1322,15 @@ impl AppState {
                 ) {
                     true
                 } else {
-                    self.set_start_cad_mesh_error("Mesh 生成未能启动，请查看 Diagnostics");
+                    self.set_start_cad_mesh_error(strings::MSG_START_CAD_GENERATE_NOT_STARTED);
                     false
                 }
             }
             None => {
-                let error = GmshError::UnsupportedGeometry(format!(
-                    "unsupported input '{}': Start from CAD/Mesh accepts .stp/.step/.brep/.geo/.msh",
-                    input.display()
-                ));
-                self.push_gmsh_error("Start from CAD/Mesh failed", &error);
+                let error = GmshError::UnsupportedGeometry(
+                    strings::msg_start_cad_unsupported_input(&input.display().to_string()),
+                );
+                self.push_gmsh_error(strings::MSG_START_CAD_FAILED, &error);
                 self.set_start_cad_mesh_error(error.to_string());
                 false
             }
@@ -1552,13 +1529,14 @@ impl AppState {
         prepared_cache: Option<ResultCache>,
     ) -> Result<(), String> {
         let mesh_dim = {
-            let project = self.project.as_ref().ok_or_else(|| {
-                "AnalysisResult arrived without an open Analysis Case".to_string()
-            })?;
+            let project = self
+                .project
+                .as_ref()
+                .ok_or_else(|| strings::MSG_ANALYSIS_RESULT_WITHOUT_CASE.to_string())?;
             let mesh = project
                 .mesh
                 .as_ref()
-                .ok_or_else(|| "AnalysisResult arrived without a Mesh".to_string())?;
+                .ok_or_else(|| strings::MSG_ANALYSIS_RESULT_WITHOUT_MESH.to_string())?;
             validate_result(mesh, &result)?;
             mesh.dim
         };
@@ -1752,29 +1730,29 @@ impl AppState {
 
     pub fn workflow_blocker(&self) -> Option<&'static str> {
         let Some(project) = &self.project else {
-            return Some("Open or create an Analysis Case first");
+            return Some(strings::BLOCKER_NO_PROJECT);
         };
         if project.mesh.is_none() {
-            return Some("Load or generate a Mesh first");
+            return Some(strings::BLOCKER_MESH_MISSING);
         }
         if self.is_loading_mesh()
             || self.is_importing_mesh()
             || self.is_generating_mesh()
             || self.pending_mesh_job.is_some()
         {
-            return Some("Wait for the current Mesh operation to finish");
+            return Some(strings::BLOCKER_MESH_RUNNING);
         }
         if self.is_solving() {
-            return Some("Solving is in progress");
+            return Some(strings::BLOCKER_SOLVE_RUNNING);
         }
         if !self.material_editor.defined() {
-            return Some("Define Material before Check Model / Solve");
+            return Some(strings::BLOCKER_MATERIAL_UNDEFINED);
         }
         if !self.material_errors().is_empty() {
-            return Some("Fix Material errors before Check Model / Solve");
+            return Some(strings::BLOCKER_MATERIAL_INVALID);
         }
         if self.has_bc_parse_errors() {
-            return Some("Fix Boundary Conditions/Loads input errors first");
+            return Some(strings::BLOCKER_BC_INPUT);
         }
         None
     }
@@ -1829,8 +1807,8 @@ impl AppState {
         Some(StepBlocker {
             step,
             kind: StepBlockerKind::MeshJobRunning,
-            message: "Wait for the current Mesh operation to finish".to_string(),
-            action_label: "View Mesh Progress",
+            message: strings::BLOCKER_MESH_RUNNING.to_string(),
+            action_label: strings::ACTION_VIEW_MESH_PROGRESS,
             action: BlockerAction::GoToStep(WorkflowStep::Mesh),
         })
     }
@@ -1844,8 +1822,8 @@ impl AppState {
             return Some(StepBlocker {
                 step,
                 kind: StepBlockerKind::MeshMissing,
-                message: "Load or generate a Mesh first".to_string(),
-                action_label: "Go to Mesh",
+                message: strings::BLOCKER_MESH_MISSING.to_string(),
+                action_label: strings::ACTION_GO_TO_MESH,
                 action: BlockerAction::GoToStep(WorkflowStep::Mesh),
             });
         }
@@ -1853,8 +1831,8 @@ impl AppState {
             return Some(StepBlocker {
                 step,
                 kind: StepBlockerKind::MaterialUndefined,
-                message: "Define Material before Check Model / Solve".to_string(),
-                action_label: "Edit Material",
+                message: strings::BLOCKER_MATERIAL_UNDEFINED.to_string(),
+                action_label: strings::ACTION_EDIT_MATERIAL,
                 action: BlockerAction::FocusSelection(TreeSelection::Material),
             });
         }
@@ -1862,8 +1840,8 @@ impl AppState {
             return Some(StepBlocker {
                 step,
                 kind: StepBlockerKind::MaterialInvalid,
-                message: "Fix Material errors before Check Model / Solve".to_string(),
-                action_label: "Edit Material",
+                message: strings::BLOCKER_MATERIAL_INVALID.to_string(),
+                action_label: strings::ACTION_EDIT_MATERIAL,
                 action: BlockerAction::FocusSelection(TreeSelection::Material),
             });
         }
@@ -1874,8 +1852,8 @@ impl AppState {
             return Some(StepBlocker {
                 step,
                 kind: StepBlockerKind::BcLoadInputError,
-                message: "Fix Boundary Conditions/Loads input errors first".to_string(),
-                action_label: "Fix Inputs",
+                message: strings::BLOCKER_BC_INPUT.to_string(),
+                action_label: strings::ACTION_FIX_INPUTS,
                 action: BlockerAction::FocusSelection(selection),
             });
         }
@@ -1920,18 +1898,17 @@ impl AppState {
         let (action, action_label) = match selection {
             Some(selection) => (
                 BlockerAction::FocusSelection(selection),
-                "Fix Validation Issue",
+                strings::ACTION_FIX_VALIDATION_ISSUE,
             ),
-            None => (BlockerAction::GoToStep(WorkflowStep::Solve), "View Solve"),
+            None => (
+                BlockerAction::GoToStep(WorkflowStep::Solve),
+                strings::ACTION_VIEW_SOLVE,
+            ),
         };
         Some(StepBlocker {
             step,
             kind: StepBlockerKind::ValidationFailed,
-            message: format!(
-                "Check Model failed — {} validation issue(s): {}",
-                issues.len(),
-                first.message
-            ),
+            message: strings::blocker_validation_failed(issues.len(), &first.message),
             action_label,
             action,
         })
@@ -1946,8 +1923,8 @@ impl AppState {
             return Some(StepBlocker {
                 step,
                 kind: StepBlockerKind::NoProject,
-                message: "Open or create an Analysis Case first".to_string(),
-                action_label: "Open Analysis Case",
+                message: strings::BLOCKER_NO_PROJECT.to_string(),
+                action_label: strings::ACTION_OPEN_ANALYSIS_CASE,
                 action: BlockerAction::OpenAnalysisCase,
             });
         };
@@ -1957,8 +1934,8 @@ impl AppState {
                     Some(StepBlocker {
                         step,
                         kind: StepBlockerKind::MeshMissing,
-                        message: "Load or generate a Mesh first".to_string(),
-                        action_label: "Go to Mesh",
+                        message: strings::BLOCKER_MESH_MISSING.to_string(),
+                        action_label: strings::ACTION_GO_TO_MESH,
                         action: BlockerAction::GoToStep(WorkflowStep::Mesh),
                     })
                 } else {
@@ -1974,8 +1951,8 @@ impl AppState {
                     return Some(StepBlocker {
                         step,
                         kind: StepBlockerKind::SolveRunning,
-                        message: "Solving is in progress".to_string(),
-                        action_label: "View Solve Progress",
+                        message: strings::BLOCKER_SOLVE_RUNNING.to_string(),
+                        action_label: strings::ACTION_VIEW_SOLVE_PROGRESS,
                         action: BlockerAction::GoToStep(WorkflowStep::Solve),
                     });
                 }
@@ -1986,8 +1963,8 @@ impl AppState {
                     return Some(StepBlocker {
                         step,
                         kind: StepBlockerKind::SolveRunning,
-                        message: "Solving is in progress".to_string(),
-                        action_label: "View Solve Progress",
+                        message: strings::BLOCKER_SOLVE_RUNNING.to_string(),
+                        action_label: strings::ACTION_VIEW_SOLVE_PROGRESS,
                         action: BlockerAction::GoToStep(WorkflowStep::Solve),
                     });
                 }
@@ -2003,16 +1980,16 @@ impl AppState {
                     Some(StepBlocker {
                         step,
                         kind: StepBlockerKind::ResultStale,
-                        message: "Analysis Result is stale — re-run Solve".to_string(),
-                        action_label: "Re-run Solve",
+                        message: strings::BLOCKER_RESULT_STALE.to_string(),
+                        action_label: strings::ACTION_RERUN_SOLVE,
                         action: BlockerAction::GoToStep(WorkflowStep::Solve),
                     })
                 } else {
                     Some(StepBlocker {
                         step,
                         kind: StepBlockerKind::ResultMissing,
-                        message: "Run Solve to generate an Analysis Result".to_string(),
-                        action_label: "Go to Solve",
+                        message: strings::BLOCKER_RESULT_MISSING.to_string(),
+                        action_label: strings::ACTION_GO_TO_SOLVE,
                         action: BlockerAction::GoToStep(WorkflowStep::Solve),
                     })
                 }
@@ -2138,11 +2115,11 @@ impl AppState {
         self.diagnostics.extend(diagnostics_to_add);
         if let Some(first) = issues.first() {
             self.focus_validation_target(&first.target);
-            self.push_info(format!("Check Model: {} validation issue(s)", issues.len()));
+            self.push_info(strings::msg_check_model_issues(issues.len()));
             self.last_validation = Some(issues);
             Some(false)
         } else {
-            self.push_info("Check Model: valid");
+            self.push_info(strings::MSG_CHECK_MODEL_VALID);
             self.last_validation = Some(Vec::new());
             Some(true)
         }
@@ -2153,7 +2130,7 @@ impl AppState {
     /// Returns `true` when the model has no validation errors.
     pub fn check_model(&mut self) -> bool {
         if let Some(blocker) = self.workflow_blocker() {
-            self.push_error(format!("Cannot check model: {blocker}"));
+            self.push_error(strings::msg_cannot_check_model(blocker));
             return false;
         }
         self.run_validation().unwrap_or(false)
@@ -2165,7 +2142,7 @@ impl AppState {
     /// through `poll_jobs`; no files are written by the GUI.
     pub fn solve(&mut self) -> bool {
         if let Some(blocker) = self.workflow_blocker() {
-            self.push_error(format!("Cannot solve: {blocker}"));
+            self.push_error(strings::msg_cannot_solve(blocker));
             return false;
         }
         match self.run_validation() {
@@ -2173,7 +2150,7 @@ impl AppState {
             Some(false) | None => return false,
         }
         let Some((mesh, config, case_path)) = self.synced_workflow_inputs() else {
-            self.push_error("Cannot solve: Material is undefined or invalid");
+            self.push_error(strings::MSG_CANNOT_SOLVE_INVALID_MATERIAL);
             return false;
         };
         if let Some(project) = &mut self.project {
@@ -2182,11 +2159,15 @@ impl AppState {
         }
         self.clear_result_view();
         let job_id = self.jobs.submit_custom(move |_control, emit| {
-            emit(JobProgress::Stage("Solving linear system…".into()));
+            emit(JobProgress::Stage(
+                strings::STAGE_SOLVING_LINEAR_SYSTEM.into(),
+            ));
             let outcome = match LinearStaticAnalysis::solve(&mesh, &config) {
                 Ok(result) => {
                     let cache = if validate_result(&mesh, &result).is_ok() {
-                        emit(JobProgress::Stage("Preparing result cache…".into()));
+                        emit(JobProgress::Stage(
+                            strings::STAGE_PREPARING_RESULT_CACHE.into(),
+                        ));
                         Some(ResultCache::prepare_all(mesh.dim, &result))
                     } else {
                         None
@@ -2209,9 +2190,9 @@ impl AppState {
             start_step_revision: self.step_revision,
         });
         self.solve_task_state = Some(SolveTaskState {
-            stage: "Solving linear system…".into(),
+            stage: strings::STAGE_SOLVING_LINEAR_SYSTEM.into(),
         });
-        self.push_info("Solving…");
+        self.push_info(strings::SOLVING);
         true
     }
 
@@ -2273,15 +2254,15 @@ impl AppState {
     }
 
     pub fn open_generate_dialog(&mut self) {
-        if self.reject_while_solving("generate a Mesh") {
+        if self.reject_while_solving(strings::ACTION_GENERATE_MESH) {
             return;
         }
         if self.project.is_none() {
-            self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_NO_CASE);
             return;
         }
         if self.is_loading_mesh() || self.is_mesh_job_running() {
-            self.push_error("Cannot generate a Mesh while a Mesh operation is in progress");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_IN_PROGRESS);
             return;
         }
         self.generate_dialog_open = true;
@@ -2306,9 +2287,9 @@ impl AppState {
         }
         let value: f64 = trimmed
             .parse()
-            .map_err(|_| "Max element size must be a number".to_string())?;
+            .map_err(|_| strings::ERR_MAX_SIZE_NUMBER.to_string())?;
         if !value.is_finite() || value <= 0.0 {
-            return Err("Max element size must be finite and greater than 0".to_string());
+            return Err(strings::ERR_MAX_SIZE_POSITIVE.to_string());
         }
         Ok(Some(value))
     }
@@ -2330,7 +2311,7 @@ impl AppState {
         if !self.open_cancelling {
             self.jobs.cancel(pending.job_id);
             self.open_cancelling = true;
-            self.push_info("Cancelling Mesh load…");
+            self.push_info(strings::CANCELLING_MESH_LOAD);
         }
     }
 
@@ -2564,15 +2545,15 @@ impl AppState {
         }
         match kind {
             FileDialogKind::NewCase => rfd::FileDialog::new()
-                .add_filter("Analysis Case", &["json"])
+                .add_filter(strings::FILTER_ANALYSIS_CASE, &["json"])
                 .set_file_name("case.json")
                 .save_file(),
             FileDialogKind::OpenCase => rfd::FileDialog::new()
-                .add_filter("Analysis Case", &["json"])
+                .add_filter(strings::FILTER_ANALYSIS_CASE, &["json"])
                 .pick_file(),
             FileDialogKind::SaveAs => {
                 let mut dialog = rfd::FileDialog::new()
-                    .add_filter("Analysis Case", &["json"])
+                    .add_filter(strings::FILTER_ANALYSIS_CASE, &["json"])
                     .set_file_name("case.json");
                 if let Some(parent) = current_case
                     .and_then(Path::parent)
@@ -2610,7 +2591,7 @@ impl AppState {
 
     pub(crate) fn reject_while_solving(&mut self, action: &str) -> bool {
         if self.is_solving() {
-            self.push_error(format!("Cannot {action} while Solve is in progress"));
+            self.push_error(strings::msg_reject_while_solving(action));
             true
         } else {
             false
@@ -2623,7 +2604,7 @@ impl AppState {
                 if let Some(state) = &mut self.solve_task_state {
                     state.stage = stage.clone();
                 }
-                self.push_info(format!("Solve stage: {stage}"));
+                self.push_info(strings::msg_solve_stage(&stage));
             }
             JobOutput::Progress(JobProgress::Log(line)) => {
                 self.push_info(line);
@@ -2642,7 +2623,7 @@ impl AppState {
                     Err(payload) => match payload.downcast::<Result<AnalysisResult, FemError>>() {
                         Ok(result) => (*result, None),
                         Err(_) => {
-                            self.push_error("Solve failed: unexpected job output");
+                            self.push_error(strings::MSG_SOLVE_UNEXPECTED_OUTPUT);
                             return;
                         }
                     },
@@ -2652,7 +2633,7 @@ impl AppState {
                     .as_ref()
                     .is_none_or(|project| project.case_path != pending.case_path)
                 {
-                    self.push_warning("Solve finished after the Analysis Case changed");
+                    self.push_warning(strings::MSG_SOLVE_FINISHED_CASE_CHANGED);
                     return;
                 }
                 match result {
@@ -2664,9 +2645,7 @@ impl AppState {
                                 .and_then(|project| project.analysis_result.as_ref())
                                 .map(|result| result.report.max_displacement_norm)
                                 .unwrap_or(0.0);
-                            self.push_info(format!(
-                                "Solve succeeded: max displacement norm {max_displacement:.6e} m"
-                            ));
+                            self.push_info(strings::msg_solve_succeeded(max_displacement));
                             if self.step_revision == start_step_revision {
                                 self.auto_advance_step(WorkflowStep::Results);
                             }
@@ -2681,7 +2660,7 @@ impl AppState {
                                 severity: DiagnosticSeverity::Error,
                                 phase: DiagnosticPhase::Solve,
                                 code: Some("RESULT_INTEGRITY_ERROR".into()),
-                                message: format!("AnalysisResult integrity check failed: {error}"),
+                                message: strings::msg_result_integrity_failed(&error),
                                 target: None,
                                 detail: None,
                             });
@@ -2702,18 +2681,8 @@ impl AppState {
     }
 
     fn reject_while_loading(&mut self, action: &str) -> bool {
-        if self.is_loading_mesh() {
-            self.push_error(format!("Cannot {action} while a Mesh is loading"));
-            true
-        } else if self.is_importing_mesh() {
-            self.push_error(format!(
-                "Cannot {action} while a Mesh import is in progress"
-            ));
-            true
-        } else if self.is_generating_mesh() {
-            self.push_error(format!(
-                "Cannot {action} while a Mesh generation is in progress"
-            ));
+        if self.is_loading_mesh() || self.is_importing_mesh() || self.is_generating_mesh() {
+            self.push_error(strings::msg_reject_while_loading(action));
             true
         } else {
             false
@@ -2735,35 +2704,32 @@ impl AppState {
         start_success: Option<StartSuccessTarget>,
     ) -> bool {
         let input = input.into();
-        if self.reject_while_solving("import a Mesh") {
+        if self.reject_while_solving(strings::ACTION_IMPORT_MESH) {
             return false;
         }
         if self.is_loading_mesh() {
-            self.push_error("Cannot import a Mesh while a Mesh is loading");
+            self.push_error(strings::MSG_CANNOT_IMPORT_MESH_WHILE_LOADING);
             return false;
         }
         if self.is_importing_mesh() {
-            self.push_error("Cannot import a Mesh while a Mesh import is in progress");
+            self.push_error(strings::MSG_CANNOT_IMPORT_MESH_WHILE_IMPORTING);
             return false;
         }
         if self.is_generating_mesh() {
-            self.push_error("Cannot import a Mesh while a Mesh generation is in progress");
+            self.push_error(strings::MSG_CANNOT_IMPORT_MESH_WHILE_GENERATING);
             return false;
         }
         if self.project.is_none() {
-            self.push_error("Cannot import a Mesh: open or create an Analysis Case first");
+            self.push_error(strings::MSG_CANNOT_IMPORT_MESH_NO_CASE);
             return false;
         }
         if !input.is_file() {
-            let error = GmshError::Io(format!(
-                "Mesh file '{}' does not exist or is not a regular file",
-                input.display()
-            ));
+            let error = GmshError::Io(strings::msg_mesh_file_missing(&input.display().to_string()));
             self.push_gmsh_error("", &error);
             return false;
         }
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
-            self.push_error("Cannot import a Mesh: input path has no file name");
+            self.push_error(strings::MSG_CANNOT_IMPORT_NO_FILENAME);
             return false;
         };
         let project_dir = self.project_dir();
@@ -2796,42 +2762,41 @@ impl AppState {
         start_success: Option<StartSuccessTarget>,
     ) -> bool {
         let geometry = geometry.into();
-        if self.reject_while_solving("generate a Mesh") {
+        if self.reject_while_solving(strings::ACTION_GENERATE_MESH) {
             return false;
         }
         if self.is_loading_mesh() {
-            self.push_error("Cannot generate a Mesh while a Mesh is loading");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_WHILE_LOADING);
             return false;
         }
         if self.is_importing_mesh() {
-            self.push_error("Cannot generate a Mesh while a Mesh import is in progress");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_WHILE_IMPORTING);
             return false;
         }
         if self.is_generating_mesh() {
-            self.push_error("Cannot generate a Mesh while a Mesh generation is in progress");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_WHILE_GENERATING);
             return false;
         }
         if self.project.is_none() {
-            self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_NO_CASE);
             return false;
         }
         let max_element_size = match self.parse_generate_max_size() {
             Ok(value) => value,
             Err(error) => {
-                self.push_error(format!("Cannot generate Mesh: {error}"));
+                self.push_error(format!("无法生成 Mesh：{error}"));
                 return false;
             }
         };
         if let Err(error) = gmsh::classify_geometry(&geometry) {
-            self.push_gmsh_error("Mesh generation failed", &error);
+            self.push_gmsh_error(strings::MSG_MESH_GENERATION_FAILED, &error);
             return false;
         }
         if !geometry.is_file() {
-            let error = GmshError::Io(format!(
-                "geometry file '{}' does not exist or is not a regular file",
-                geometry.display()
+            let error = GmshError::Io(strings::msg_geometry_file_missing(
+                &geometry.display().to_string(),
             ));
-            self.push_gmsh_error("Mesh generation failed", &error);
+            self.push_gmsh_error(strings::MSG_MESH_GENERATION_FAILED, &error);
             return false;
         }
         let project_dir = self.project_dir();
@@ -2839,7 +2804,7 @@ impl AppState {
             match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.push_gmsh_error("Mesh generation failed", &error);
+                    self.push_gmsh_error(strings::MSG_MESH_GENERATION_FAILED, &error);
                     return false;
                 }
             };
@@ -2872,12 +2837,12 @@ impl AppState {
         };
         if !overwrite {
             let operation = match pending.action {
-                PendingOverwriteAction::Import { .. } => "Mesh import",
-                PendingOverwriteAction::Generate { .. } => "Mesh generation",
+                PendingOverwriteAction::Import { .. } => strings::MSG_MESH_IMPORT_OPERATION,
+                PendingOverwriteAction::Generate { .. } => strings::MSG_MESH_GENERATION_OPERATION,
             };
-            self.push_info(format!(
-                "{operation} cancelled: '{}' already exists",
-                pending.target.display()
+            self.push_info(strings::msg_mesh_overwrite_cancelled(
+                operation,
+                &pending.target.display().to_string(),
             ));
             return;
         }
@@ -2918,12 +2883,12 @@ impl AppState {
         start_success: Option<StartSuccessTarget>,
     ) -> bool {
         let Some(project) = self.project.as_ref() else {
-            self.push_error("Cannot import a Mesh: open or create an Analysis Case first");
+            self.push_error(strings::MSG_CANNOT_IMPORT_MESH_NO_CASE);
             return false;
         };
         let case_path = project.case_path.clone();
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
-            self.push_error("Cannot import a Mesh: input path has no file name");
+            self.push_error(strings::MSG_CANNOT_IMPORT_NO_FILENAME);
             return false;
         };
         let target = project_dir.join(file_name);
@@ -2964,11 +2929,11 @@ impl AppState {
         });
         self.mesh_task_state = Some(MeshTaskState {
             kind: MeshJobKind::Import,
-            stage: "Starting Mesh import…".into(),
+            stage: strings::MSG_START_IMPORTING.into(),
             logs: Vec::new(),
             cancelling: false,
         });
-        self.push_info(format!("Importing Mesh: {}", input.display()));
+        self.push_info(strings::msg_importing_mesh(&input.display().to_string()));
         true
     }
 
@@ -2981,7 +2946,7 @@ impl AppState {
         start_success: Option<StartSuccessTarget>,
     ) -> bool {
         let Some(project) = self.project.as_ref() else {
-            self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
+            self.push_error(strings::MSG_CANNOT_GENERATE_MESH_NO_CASE);
             return false;
         };
         let case_path = project.case_path.clone();
@@ -2989,7 +2954,7 @@ impl AppState {
             match mesh_generate::generated_mesh_target(&geometry, &project_dir) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.push_gmsh_error("Mesh generation failed", &error);
+                    self.push_gmsh_error(strings::MSG_MESH_GENERATION_FAILED, &error);
                     return false;
                 }
             };
@@ -3031,11 +2996,13 @@ impl AppState {
         });
         self.mesh_task_state = Some(MeshTaskState {
             kind: MeshJobKind::Generate,
-            stage: "Starting Mesh generation…".into(),
+            stage: strings::MSG_START_GENERATING.into(),
             logs: Vec::new(),
             cancelling: false,
         });
-        self.push_info(format!("Generating Mesh from {}", geometry.display()));
+        self.push_info(strings::msg_generating_mesh(
+            &geometry.display().to_string(),
+        ));
         true
     }
 
@@ -3052,12 +3019,12 @@ impl AppState {
         {
             if let Some(state) = &mut self.mesh_task_state {
                 state.stage = match state.kind {
-                    MeshJobKind::Import => "Cancelling Mesh import…".into(),
-                    MeshJobKind::Generate => "Cancelling Mesh generation…".into(),
+                    MeshJobKind::Import => strings::CANCELLING_MESH_IMPORT.into(),
+                    MeshJobKind::Generate => strings::CANCELLING_MESH_GENERATION.into(),
                 };
                 state.cancelling = true;
             }
-            self.push_info("Cancelling Mesh job…");
+            self.push_info(strings::MSG_CANCELLING_MESH_JOB);
         }
     }
 
@@ -3066,8 +3033,8 @@ impl AppState {
     /// If the current project is dirty, this opens the unsaved-changes prompt
     /// instead of applying the action immediately.
     pub fn request_new_case(&mut self, case_path: impl Into<PathBuf>) {
-        if self.reject_while_solving("create a new Analysis Case")
-            || self.reject_while_loading("create a new Analysis Case")
+        if self.reject_while_solving(strings::ACTION_CREATE_NEW_CASE)
+            || self.reject_while_loading(strings::ACTION_CREATE_NEW_CASE)
         {
             return;
         }
@@ -3134,13 +3101,15 @@ impl AppState {
         // A new draft always lands on the Mesh step even though the Inspector
         // shows the Material form to guide setup.
         self.workflow_step = WorkflowStep::Mesh;
-        self.push_info(format!("New Analysis Case draft: {}", case_path.display()));
+        self.push_info(strings::msg_new_case_draft(
+            &case_path.display().to_string(),
+        ));
     }
 
     /// Request opening an Analysis Case at `case_path`, prompting if dirty.
     pub fn request_open_case(&mut self, case_path: impl Into<PathBuf>) {
-        if self.reject_while_solving("open another Analysis Case")
-            || self.reject_while_loading("open another Analysis Case")
+        if self.reject_while_solving(strings::ACTION_OPEN_ANOTHER_CASE)
+            || self.reject_while_loading(strings::ACTION_OPEN_ANOTHER_CASE)
         {
             return;
         }
@@ -3180,7 +3149,7 @@ impl AppState {
         let input = config.mesh_path.clone();
         let gmsh_config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {
-            emit(JobProgress::Stage("Loading mesh…".into()));
+            emit(JobProgress::Stage(strings::MSG_LOADING_MESH_STAGE.into()));
             let mut progress = |event: ImportProgress| {
                 emit_import_progress(&mut *emit, event);
             };
@@ -3197,13 +3166,16 @@ impl AppState {
                 }
                 Err(GmshError::Cancelled) => OpenMeshOutcome::Cancelled,
                 Err(error) => {
-                    let message = format!("failed to load Mesh '{}': {error}", input.display());
+                    let message = strings::msg_failed_to_load_mesh(
+                        &input.display().to_string(),
+                        &error.to_string(),
+                    );
                     OpenMeshOutcome::Failed { error, message }
                 }
             };
             Box::new(outcome) as crate::jobs::JobPayload
         });
-        self.open_mesh_stage = Some("Loading mesh…".into());
+        self.open_mesh_stage = Some(strings::MSG_LOADING_MESH_STAGE.into());
         self.pending_open = Some(PendingOpen {
             job_id,
             case_path: case_path.clone(),
@@ -3211,7 +3183,7 @@ impl AppState {
             start_step_revision: self.step_revision,
         });
         self.open_cancelling = false;
-        self.push_info(format!("Opening Analysis Case: {}", case_path.display()));
+        self.push_info(strings::msg_opening_case(&case_path.display().to_string()));
     }
 
     /// Poll completed background jobs on the UI thread and apply their effects.
@@ -3272,7 +3244,7 @@ impl AppState {
             JobOutput::Progress(JobProgress::Stage(stage)) => {
                 self.pending_open = Some(pending);
                 self.open_mesh_stage = Some(stage.clone());
-                self.push_info(format!("Mesh load stage: {stage}"));
+                self.push_info(strings::msg_mesh_load_stage(&stage));
             }
             JobOutput::Progress(JobProgress::Log(line)) => {
                 self.pending_open = Some(pending);
@@ -3284,16 +3256,15 @@ impl AppState {
                 let outcome = match payload.downcast::<OpenMeshOutcome>() {
                     Ok(outcome) => *outcome,
                     Err(_) => {
-                        self.push_error("Internal error: unexpected Mesh load job output");
+                        self.push_error(strings::MSG_UNEXPECTED_MESH_LOAD_OUTPUT);
                         return;
                     }
                 };
                 match outcome {
                     OpenMeshOutcome::Loaded(prepared) => self.apply_opened_mesh(pending, *prepared),
                     OpenMeshOutcome::Cancelled => {
-                        let message = format!(
-                            "Mesh load cancelled: {}",
-                            pending.config.mesh_path.display()
+                        let message = strings::msg_mesh_load_cancelled(
+                            &pending.config.mesh_path.display().to_string(),
                         );
                         self.push_gmsh_message(
                             DiagnosticSeverity::Warning,
@@ -3380,19 +3351,19 @@ impl AppState {
             self.select(TreeSelection::Mesh);
         }
         self.record_recent_case(&pending.case_path);
-        self.push_info(format!(
-            "Opened Analysis Case: {}",
-            pending.case_path.display()
+        self.push_info(strings::msg_opened_case(
+            &pending.case_path.display().to_string(),
         ));
-        self.push_info(format!(
-            "Mesh loaded from {}: {node_count} nodes, {element_count} domain elements",
-            mesh_path.display()
+        self.push_info(strings::msg_mesh_loaded_from(
+            &mesh_path.display().to_string(),
+            node_count,
+            element_count,
         ));
         if normalized_body_force {
-            self.push_warning("2D Mesh: body force z component hidden and forced to 0");
+            self.push_warning(strings::MSG_2D_BODY_FORCE_NORMALIZED);
         }
         if normalized_loads {
-            self.push_warning("2D Mesh: out-of-plane components hidden and forced to 0");
+            self.push_warning(strings::MSG_2D_LOADS_NORMALIZED);
         }
     }
 
@@ -3405,7 +3376,7 @@ impl AppState {
                 }
                 if let Some(kind) = kind {
                     let label = operation_label(kind);
-                    self.push_info(format!("Mesh {label} stage: {stage}"));
+                    self.push_info(strings::msg_mesh_job_stage(label, &stage));
                 }
             }
             JobOutput::Progress(JobProgress::Log(line)) => {
@@ -3423,15 +3394,17 @@ impl AppState {
                 let result = match payload.downcast::<Result<PreparedImportedMesh, GmshError>>() {
                     Ok(result) => *result,
                     Err(_) => {
-                        self.push_error(format!("Mesh {operation} failed: unexpected job output"));
+                        self.push_error(strings::msg_mesh_job_unexpected_output(operation));
                         return;
                     }
                 };
                 match result {
                     Ok(imported) => self.apply_mesh_job_result(pending, imported),
                     Err(GmshError::Cancelled) => {
-                        let message =
-                            format!("Mesh {operation} cancelled: {}", pending.input.display());
+                        let message = strings::msg_mesh_job_cancelled(
+                            operation,
+                            &pending.input.display().to_string(),
+                        );
                         self.push_gmsh_message(
                             DiagnosticSeverity::Warning,
                             "GMSH_CANCELLED",
@@ -3440,7 +3413,7 @@ impl AppState {
                     }
                     Err(error) => {
                         let diagnostic = diagnostics::gmsh_error_diagnostic(
-                            &format!("Mesh {operation} failed"),
+                            &strings::msg_mesh_job_failed_prefix(operation),
                             &error,
                             DiagnosticSeverity::Error,
                         );
@@ -3470,15 +3443,11 @@ impl AppState {
         let metrics = Some(metrics);
         let operation = operation_label(pending.kind);
         let Some(project) = self.project.as_mut() else {
-            self.push_warning(format!(
-                "Mesh {operation} finished after the Analysis Case was closed"
-            ));
+            self.push_warning(strings::msg_mesh_job_finished_case_closed(operation));
             return;
         };
         if project.case_path != pending.case_path {
-            self.push_warning(format!(
-                "Mesh {operation} finished after the Analysis Case changed"
-            ));
+            self.push_warning(strings::msg_mesh_job_finished_case_changed(operation));
             return;
         }
         self.viewport.set_prepared_mesh(mesh_dim, scene);
@@ -3498,29 +3467,24 @@ impl AppState {
         match pending.kind {
             MeshJobKind::Import => {
                 if converted {
-                    self.push_info(format!(
-                        "Converted Mesh '{}' to Gmsh 2.2 ASCII",
-                        pending.input.display()
+                    self.push_info(strings::msg_converted_mesh(
+                        &pending.input.display().to_string(),
                     ));
                 }
-                self.push_info(format!(
-                    "Imported Mesh '{}' saved to {}",
-                    relative_mesh_path.display(),
-                    pending.target.display()
+                self.push_info(strings::msg_imported_mesh(
+                    &pending.input.display().to_string(),
+                    &pending.target.display().to_string(),
                 ));
             }
             MeshJobKind::Generate => {
-                self.push_info(format!(
-                    "Generated Mesh from {} ({}) saved to {}",
-                    pending.input.display(),
-                    relative_mesh_path.display(),
-                    pending.target.display()
+                self.push_info(strings::msg_generated_mesh(
+                    &pending.input.display().to_string(),
+                    &relative_mesh_path.display().to_string(),
+                    &pending.target.display().to_string(),
                 ));
             }
         }
-        self.push_info(format!(
-            "Mesh loaded: {node_count} nodes / {element_count} elements — run Check Model"
-        ));
+        self.push_info(strings::msg_mesh_loaded_counts(node_count, element_count));
         if auto_advance {
             match pending.start_success {
                 Some(StartSuccessTarget::CadSetupMaterial) => {
@@ -3559,13 +3523,13 @@ impl AppState {
             return false;
         }
         let Some(mesh_dim) = self.mesh_dim() else {
-            self.push_error("Cannot select ElasticityKind before a Mesh is loaded");
+            self.push_error(strings::MSG_CANNOT_SELECT_ELASTICITY_BEFORE_MESH);
             return false;
         };
         if !allowed_material_kinds(mesh_dim).contains(&kind) {
-            self.push_error(format!(
-                "ElasticityKind {:?} is incompatible with a {mesh_dim}D Mesh",
-                kind
+            self.push_error(strings::msg_elasticity_incompatible(
+                &format!("{kind:?}"),
+                mesh_dim,
             ));
             return false;
         }
@@ -3626,24 +3590,22 @@ impl AppState {
         target: Option<PathBuf>,
     ) -> Result<(CaseConfig, PathBuf), String> {
         let Some(project) = &self.project else {
-            return Err("Cannot save: no Analysis Case is open".into());
+            return Err(strings::MSG_SAVE_NO_CASE.into());
         };
         let Some(mesh) = &project.mesh else {
-            return Err("Cannot save: a Mesh is required".into());
+            return Err(strings::MSG_SAVE_NEEDS_MESH.into());
         };
         if self.is_solving() {
-            return Err("Cannot save while Solve is in progress".into());
+            return Err(strings::MSG_SAVE_WHILE_SOLVING.into());
         }
         let Some(material) = self.material_editor.spec(Some(mesh.dim)) else {
-            return Err("Cannot save: Material is undefined or invalid".into());
+            return Err(strings::MSG_SAVE_INVALID_MATERIAL.into());
         };
         if self.has_bc_parse_errors() {
-            return Err("Cannot save: fix Boundary Conditions/Loads input errors first".into());
+            return Err(strings::MSG_SAVE_FIX_BC_ERRORS.into());
         }
         if self.has_non_finite_bc_load_values() {
-            return Err(
-                "Cannot save: fix non-finite Boundary Conditions/Loads values first".into(),
-            );
+            return Err(strings::MSG_SAVE_FIX_NONFINITE.into());
         }
         let mut config = project.config.clone();
         config.material = material;
@@ -3668,7 +3630,7 @@ impl AppState {
             project.dirty = false;
         }
         self.record_recent_case(&case_path);
-        self.push_info(format!("Saved Analysis Case: {}", case_path.display()));
+        self.push_info(strings::msg_saved_case(&case_path.display().to_string()));
         Ok(())
     }
 
@@ -3691,12 +3653,16 @@ impl AppState {
             project.dirty = false;
         }
         self.record_recent_case(&target_path);
-        self.push_info(format!("Saved Analysis Case As: {}", target_path.display()));
+        self.push_info(strings::msg_saved_case_as(
+            &target_path.display().to_string(),
+        ));
         Ok(())
     }
 
     pub fn request_close(&mut self) {
-        if self.reject_while_solving("close") || self.reject_while_loading("close") {
+        if self.reject_while_solving(strings::ACTION_CLOSE)
+            || self.reject_while_loading(strings::ACTION_CLOSE)
+        {
             return;
         }
         if self.is_dirty() {
@@ -3819,8 +3785,8 @@ pub(crate) fn step_for_selection(selection: TreeSelection) -> WorkflowStep {
 
 fn operation_label(kind: MeshJobKind) -> &'static str {
     match kind {
-        MeshJobKind::Import => "import",
-        MeshJobKind::Generate => "generation",
+        MeshJobKind::Import => strings::OPERATION_IMPORT,
+        MeshJobKind::Generate => strings::OPERATION_GENERATE,
     }
 }
 

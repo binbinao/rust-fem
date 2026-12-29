@@ -25,11 +25,11 @@ pub const BUNDLED_EXAMPLES: [BundledExample; 3] = [
     },
     BundledExample {
         name: "stp_plate_2d",
-        description: "2D STP plate · Gmsh Mesh 生成",
+        description: "2D STP 平板 · Gmsh Mesh 生成",
     },
     BundledExample {
         name: "stp_box_3d",
-        description: "3D STP box · Gmsh 3D Tet4",
+        description: "3D STP 立方体 · Gmsh 3D Tet4",
     },
 ];
 
@@ -106,10 +106,7 @@ pub fn copy_example_tree(source: &Path, destination: &Path) -> io::Result<()> {
     if !source.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!(
-                "example resource directory '{}' does not exist",
-                source.display()
-            ),
+            format!("示例资源目录 '{}' 不存在", source.display()),
         ));
     }
     if destination.is_dir() {

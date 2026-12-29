@@ -108,7 +108,7 @@ fn open_case_displays_background_stage_text_and_prepares_before_apply() {
     );
     state.open_case_at(&case_path);
     assert!(state.is_loading_mesh());
-    assert_eq!(state.open_mesh_stage(), Some("Loading mesh…"));
+    assert_eq!(state.open_mesh_stage(), Some("准备加载 Mesh…"));
     assert!(state.project().is_none());
 
     let mut harness = ui_harness(state);
@@ -117,13 +117,7 @@ fn open_case_displays_background_stage_text_and_prepares_before_apply() {
     assert!(harness.state().is_loading_mesh());
     assert!(
         harness
-            .query_all_by_label_contains("Loading Mesh…")
-            .next()
-            .is_some()
-    );
-    assert!(
-        harness
-            .query_all_by_label_contains("Loading mesh…")
+            .query_all_by_label_contains("正在加载 Mesh…")
             .next()
             .is_some()
     );
@@ -141,17 +135,17 @@ fn open_case_displays_background_stage_text_and_prepares_before_apply() {
     assert!(harness.state().diagnostics().iter().any(|diagnostic| {
         diagnostic
             .message
-            .contains("Mesh load stage: Building picking index…")
+            .contains("Mesh 加载阶段: 正在构建拾取索引…")
     }));
     assert!(harness.state().diagnostics().iter().any(|diagnostic| {
         diagnostic
             .message
-            .contains("Mesh load stage: Computing mesh metrics…")
+            .contains("Mesh 加载阶段: 正在计算 Mesh 指标…")
     }));
     harness.run();
     assert!(
         harness
-            .query_all_by_label_contains("Domain elements: 1")
+            .query_all_by_label_contains("域单元: 1")
             .next()
             .is_some()
     );
@@ -176,12 +170,12 @@ fn import_job_prepares_view_in_background_and_emits_stages() {
     assert!(state.diagnostics().iter().any(|diagnostic| {
         diagnostic
             .message
-            .contains("Mesh import stage: Building picking index…")
+            .contains("Mesh 导入阶段: 正在构建拾取索引…")
     }));
     assert!(state.diagnostics().iter().any(|diagnostic| {
         diagnostic
             .message
-            .contains("Mesh import stage: Computing mesh metrics…")
+            .contains("Mesh 导入阶段: 正在计算 Mesh 指标…")
     }));
     let _ = std::fs::remove_dir_all(&input_dir);
     let _ = std::fs::remove_dir_all(&project_dir);
@@ -200,9 +194,7 @@ fn solve_emits_background_result_cache_stage_and_results_remain_cached() {
     assert!(!state.is_solving());
     assert!(state.has_displayable_result());
     assert!(state.diagnostics().iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("Solve stage: Preparing result cache…")
+        diagnostic.message.contains("Solve 阶段: 正在准备结果缓存…")
     }));
     for field in [
         rust_fem_gui::results::ResultField::DisplacementMagnitude,

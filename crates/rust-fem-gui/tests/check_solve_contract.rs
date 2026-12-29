@@ -209,15 +209,10 @@ fn check_model_reports_all_validation_issues_and_clicking_jumps_to_target() {
             .next()
             .is_some()
     );
+    assert!(harness.query_all_by_label_contains("个校验问题").count() >= 2);
     assert!(
         harness
-            .query_all_by_label_contains("validation issue(s)")
-            .count()
-            >= 2
-    );
-    assert!(
-        harness
-            .query_all_by_label_contains("Validation: 2 issue(s)")
+            .query_all_by_label_contains("校验: 2 个问题")
             .next()
             .is_some()
     );
@@ -281,7 +276,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
     assert!(harness.state().can_solve());
     assert!(
         harness
-            .query_all_by_label_contains("Check passed")
+            .query_all_by_label_contains("Check Model 通过")
             .next()
             .is_some()
     );
@@ -294,7 +289,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
             .is_none()
     );
 
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     let solve = harness.get_by_label("Solve");
     assert!(!solve.accesskit_node().is_disabled());
@@ -314,7 +309,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
     assert!(result.report.max_displacement_norm > 0.0);
     assert!(
         harness
-            .query_all_by_label_contains("Analysis Result ready")
+            .query_all_by_label_contains("Analysis Result 已就绪")
             .next()
             .is_some()
     );
@@ -340,7 +335,7 @@ fn check_model_valid_and_solve_success_store_result_without_writing_files() {
     assert!(!harness.state().project().unwrap().result_stale());
     assert!(
         harness
-            .query_all_by_label_contains("No Analysis Result")
+            .query_all_by_label_contains("暂无 Analysis Result")
             .next()
             .is_some()
     );
@@ -355,7 +350,7 @@ fn solve_blocks_on_validation_errors_without_submitting_a_job() {
     let mut harness = ui_harness(state);
     harness.run();
 
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
@@ -400,7 +395,7 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
     harness.run();
 
     // Static validation passes; the solver fails on missing constraints.
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
@@ -436,7 +431,7 @@ fn solve_failure_preserves_inputs_clears_result_and_emits_solve_diagnostic() {
     );
     assert!(
         harness
-            .query_all_by_label_contains("No Analysis Result")
+            .query_all_by_label_contains("暂无 Analysis Result")
             .next()
             .is_some()
     );
@@ -450,7 +445,7 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     let mut harness = ui_harness(state);
     harness.run();
 
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
@@ -480,13 +475,13 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     assert!(harness.state().validation_report().is_none());
     assert!(
         harness
-            .query_all_by_label_contains("Model changed — re-run Solve")
+            .query_all_by_label_contains("模型已更改 — 请重新 Solve")
             .next()
             .is_some()
     );
 
     // Solve again, then edit a load and verify stale is set again.
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     harness.get_by_label("Solve").click();
     harness.run();
@@ -513,7 +508,7 @@ fn model_change_after_solve_clears_result_and_shows_stale_status() {
     assert!(harness.state().project().unwrap().result_stale());
     assert!(
         harness
-            .query_all_by_label_contains("Model changed — re-run Solve")
+            .query_all_by_label_contains("模型已更改 — 请重新 Solve")
             .next()
             .is_some()
     );
@@ -528,25 +523,22 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
     let mut harness = ui_harness(state);
     harness.run();
 
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     harness.get_by_label("Solve").click();
     harness.step();
     harness.step();
     assert_eq!(submitted.load(Ordering::SeqCst), 1);
     assert!(harness.state().is_solving());
-    assert_eq!(
-        harness.state().solve_stage(),
-        Some("Solving linear system…")
-    );
-    assert!(harness.query_all_by_label("Solving…").next().is_some());
+    assert_eq!(harness.state().solve_stage(), Some("正在求解线性系统…"));
+    assert!(harness.query_all_by_label("正在求解…").next().is_some());
     assert!(
         harness
-            .query_all_by_label_contains("Solving linear system…")
+            .query_all_by_label_contains("正在求解线性系统…")
             .next()
             .is_some()
     );
-    for label in ["Check Model", "Solve", "Save"] {
+    for label in ["Check Model", "Solve", "保存"] {
         let node = harness.get_by_label(label);
         assert!(
             node.accesskit_node().is_disabled(),
@@ -554,20 +546,20 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
         );
     }
     // Step navigation stays free while Solving and mesh actions remain disabled.
-    harness.get_by_label("Workflow step Mesh").click();
+    harness.get_by_label("流程步骤 Mesh").click();
     harness.step();
     assert_eq!(
         harness.state().workflow_step(),
         rust_fem_gui::workflow::WorkflowStep::Mesh
     );
-    for label in ["Import Mesh", "Generate Mesh"] {
+    for label in ["导入 Mesh", "生成 Mesh"] {
         let node = harness.get_by_label(label);
         assert!(
             node.accesskit_node().is_disabled(),
             "{label} should be disabled while Solving"
         );
     }
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.step();
     assert!(harness.query_by_label("Cancel Solve").is_none());
     assert!(
@@ -606,7 +598,7 @@ fn solving_ui_shows_progress_and_disables_model_editing() {
     // Inspector fields are disabled while solving.
     harness.state_mut().select(TreeSelection::Material);
     harness.step();
-    let e_field = harness.get_by_label("Young's modulus (Pa)");
+    let e_field = harness.get_by_label("杨氏模量 (Pa)");
     assert!(e_field.accesskit_node().is_disabled());
     let _ = std::fs::remove_dir_all(&dir);
 }

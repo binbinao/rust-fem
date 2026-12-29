@@ -626,10 +626,10 @@ fn start_screen_exposes_actions_recent_cases_and_gmsh_status() {
         "打开 Analysis Case",
         "打开示例",
         "从 CAD / Mesh 开始…",
-        "Clear Recent",
+        "清除最近案例",
     ] {
         assert!(
-            harness.query_by_label(label).is_some(),
+            harness.query_all_by_label(label).next().is_some(),
             "expected Start Screen label '{label}'"
         );
     }
@@ -666,7 +666,7 @@ fn start_screen_exposes_actions_recent_cases_and_gmsh_status() {
             .is_none()
     );
 
-    harness.get_by_label("Clear Recent").click();
+    harness.get_by_label("清除最近案例").click();
     harness.run();
     assert!(harness.state().recent_cases().is_empty());
     assert!(
@@ -675,7 +675,7 @@ fn start_screen_exposes_actions_recent_cases_and_gmsh_status() {
             .is_empty()
     );
     assert!(harness.query_by_label("暂无最近案例").is_some());
-    let clear = harness.get_by_label("Clear Recent");
+    let clear = harness.get_by_label("清除最近案例");
     assert!(clear.accesskit_node().is_disabled());
 
     // With a usable Gmsh executable the status is read-only ready.
@@ -759,13 +759,13 @@ fn open_example_modal_copies_and_handles_conflict_in_ui() {
     harness.run();
     harness.get_by_label("cantilever_q4").click();
     harness.run();
-    for label in ["Open existing", "Copy fresh", "Cancel"] {
+    for label in ["打开已有副本", "重新复制", "取消"] {
         assert!(
             harness.query_by_label(label).is_some(),
             "expected conflict action '{label}'"
         );
     }
-    harness.get_by_label("Cancel").click();
+    harness.get_by_label("取消").click();
     harness.run();
     assert!(harness.state().project().is_none());
     assert!(harness.state().example_conflict().is_none());
@@ -775,7 +775,7 @@ fn open_example_modal_copies_and_handles_conflict_in_ui() {
     harness.run();
     harness.get_by_label("cantilever_q4").click();
     harness.run();
-    harness.get_by_label("Open existing").click();
+    harness.get_by_label("打开已有副本").click();
     harness.run();
     harness.run();
     assert_eq!(harness.state().project().unwrap().case_path(), copied_case);
@@ -798,7 +798,7 @@ fn open_example_modal_copies_and_handles_conflict_in_ui() {
     harness.run();
     harness.get_by_label("cantilever_q4").click();
     harness.run();
-    harness.get_by_label("Copy fresh").click();
+    harness.get_by_label("重新复制").click();
     harness.run();
     harness.run();
     assert_eq!(harness.state().project().unwrap().case_path(), copied_case);

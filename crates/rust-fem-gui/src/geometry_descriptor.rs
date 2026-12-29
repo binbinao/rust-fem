@@ -10,6 +10,8 @@
 
 use rust_fem::mesh::{Mesh, PhysicalGroup};
 
+use crate::ui::strings;
+
 /// Fraction of the Mesh bounding-box diagonal used as the bbox-alignment
 /// tolerance for Geometry Descriptor classification.
 pub const BBOX_TOLERANCE_FRACTION: f64 = 0.01;
@@ -145,7 +147,7 @@ pub fn describe_mesh_groups(mesh: &Mesh) -> Vec<GroupDescriptor> {
         .enumerate()
         .map(|(index, group)| {
             let descriptor = geometry_descriptor(mesh, index);
-            let raw_display = group.name.as_deref().unwrap_or("(unnamed)");
+            let raw_display = group.name.as_deref().unwrap_or(strings::GROUP_UNNAMED);
             let detail_label = format!("{raw_display} · {descriptor}");
             let display_label = format!(
                 "{detail_label} (dim {}, tag {})",
@@ -171,7 +173,7 @@ pub fn geometry_descriptor(mesh: &Mesh, group_index: usize) -> String {
     };
     let noun = neutral_noun(mesh.dim, group.dimension);
     let Some(geometry) = group_geometry(mesh, group) else {
-        return format!("{noun} (无几何单元)");
+        return format!("{noun} ({})", strings::GROUP_NO_GEOMETRY_CELLS);
     };
     let Some(bounds) = mesh_bounds(mesh) else {
         return format!(
@@ -208,11 +210,14 @@ fn classify_group_side(
     geometry: &GroupGeometry,
 ) -> Option<(usize, bool, &'static str)> {
     let axes: &[(usize, &str, &str)] = match mesh.dim {
-        2 if group.dimension == 1 => &[(0, "左侧边", "右侧边"), (1, "底边", "顶边")],
+        2 if group.dimension == 1 => &[
+            (0, strings::SIDE_LEFT_EDGE, strings::SIDE_RIGHT_EDGE),
+            (1, strings::SIDE_BOTTOM_EDGE, strings::SIDE_TOP_EDGE),
+        ],
         3 if group.dimension == 2 => &[
-            (0, "左侧面", "右侧面"),
-            (1, "前侧面", "后侧面"),
-            (2, "底面", "顶面"),
+            (0, strings::SIDE_LEFT_FACE, strings::SIDE_RIGHT_FACE),
+            (1, strings::SIDE_FRONT_FACE, strings::SIDE_BACK_FACE),
+            (2, strings::SIDE_BOTTOM_FACE, strings::SIDE_TOP_FACE),
         ],
         _ => return None,
     };
@@ -243,7 +248,7 @@ pub fn group_raw_name(mesh: &Mesh, group_index: usize) -> String {
     mesh.physical_groups
         .get(group_index)
         .and_then(|group| group.name.clone())
-        .unwrap_or_else(|| "(unnamed)".into())
+        .unwrap_or_else(|| strings::GROUP_UNNAMED.into())
 }
 
 /// `{raw name} · {descriptor}` used by the Mesh Inspector summary.
@@ -255,7 +260,7 @@ pub fn group_detail_label(mesh: &Mesh, group_index: usize) -> String {
 /// `{raw name} · {descriptor} (dim D, tag T)` used by outline and selectors.
 pub fn group_display_label(mesh: &Mesh, group_index: usize) -> String {
     let Some(group) = mesh.physical_groups.get(group_index) else {
-        return "(missing Physical Group)".into();
+        return strings::GROUP_MISSING.into();
     };
     format!(
         "{} (dim {}, tag {})",
@@ -299,7 +304,7 @@ pub fn matches_group_filter_parts(
     if query.is_empty() {
         return true;
     }
-    let raw = raw_name.unwrap_or("(unnamed)").to_lowercase();
+    let raw = raw_name.unwrap_or(strings::GROUP_UNNAMED).to_lowercase();
     let descriptor = descriptor.to_lowercase();
     let tokens = [
         raw.clone(),

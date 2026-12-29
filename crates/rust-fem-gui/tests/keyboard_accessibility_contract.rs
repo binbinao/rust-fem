@@ -244,10 +244,10 @@ fn f_shortcut_fits_view_and_is_suppressed_while_text_edit_is_focused() {
     );
 
     // Focus a text field: single-key F is typed text, not a viewport shortcut.
-    let field = harness.get_by_label("Young's modulus (Pa)");
+    let field = harness.get_by_label("杨氏模量 (Pa)");
     field.focus();
     harness.run();
-    assert!(harness.get_by_label("Young's modulus (Pa)").is_focused());
+    assert!(harness.get_by_label("杨氏模量 (Pa)").is_focused());
     harness.key_press(Key::F);
     harness.run();
     assert_close(projection(harness.state(), 0), zoomed);
@@ -270,12 +270,12 @@ fn escape_closes_each_modal_and_cancels_pending_delete() {
     assert!(state.dirty_prompt().is_some());
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_by_label("Unsaved changes").is_some());
+    assert!(harness.query_by_label("未保存的更改").is_some());
     harness.key_press(Key::Escape);
     harness.run();
     assert!(harness.state().dirty_prompt().is_none());
     assert!(!harness.state().close_approved());
-    assert!(harness.query_by_label("Unsaved changes").is_none());
+    assert!(harness.query_by_label("未保存的更改").is_none());
     assert!(harness.state().project().is_some());
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -288,7 +288,7 @@ fn escape_closes_each_modal_and_cancels_pending_delete() {
     harness.key_press(Key::Escape);
     harness.run();
     assert!(!harness.state().generate_dialog_open());
-    assert!(harness.query_by_label("Generate Mesh").is_none());
+    assert!(harness.query_by_label("生成 Mesh").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 
     // Start Screen example picker and Start from CAD/Mesh dialogs.
@@ -314,11 +314,11 @@ fn escape_closes_each_modal_and_cancels_pending_delete() {
     state.request_delete(TreeSelection::Dirichlet(0));
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_by_label("Confirm Delete").is_some());
+    assert!(harness.query_by_label("确认删除").is_some());
     harness.key_press(Key::Escape);
     harness.run();
     assert!(harness.state().pending_delete().is_none());
-    assert!(harness.query_by_label("Confirm Delete").is_none());
+    assert!(harness.query_by_label("确认删除").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -419,17 +419,17 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     assert!(harness.unnamed_widgets().is_empty());
 
     for label in [
-        "Workflow step Mesh",
-        "Workflow step Setup",
-        "Workflow step Solve",
-        "Workflow step Results",
-        "Theme: Dark",
-        "Save",
+        "流程步骤 Mesh",
+        "流程步骤 Setup",
+        "流程步骤 Solve",
+        "流程步骤 Results",
+        "主题: 深色",
+        "保存",
         "Material",
-        "Delete Boundary Condition",
+        "删除 Boundary Condition",
         "从视口拾取",
-        "Fit",
-        "X axis view",
+        "适配",
+        "X 轴视图",
         "Diagnostics Drawer",
     ] {
         let node = harness.get_by_role_and_label(Role::Button, label);
@@ -441,12 +441,7 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     assert!(harness.query_by_label("Model Outline").is_some());
 
     // Focusable controls accept keyboard focus and report it.
-    for label in [
-        "Workflow step Results",
-        "Filter Physical Groups",
-        "Value (m)",
-        "Fit",
-    ] {
+    for label in ["流程步骤 Results", "筛选 Physical Groups", "值 (m)", "适配"] {
         let node = harness.get_by_label(label);
         node.focus();
         harness.run();
@@ -457,11 +452,11 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     }
 
     // Selected outline rows and the current step expose a text marker and selected state.
-    harness.get_by_label("Workflow step Setup").click();
+    harness.get_by_label("流程步骤 Setup").click();
     harness.run();
     assert_eq!(
         harness
-            .get_by_role_and_label(Role::Button, "Workflow step Setup")
+            .get_by_role_and_label(Role::Button, "流程步骤 Setup")
             .accesskit_node()
             .toggled(),
         Some(Toggled::True)
@@ -469,8 +464,8 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     let material = harness.get_by_label("Material");
     assert_eq!(material.accesskit_node().toggled(), Some(Toggled::True));
     assert!(
-        harness.query_by_label("Setup: Active").is_some()
-            || harness.query_by_label("Setup: Complete").is_some(),
+        harness.query_by_label("Setup: 当前").is_some()
+            || harness.query_by_label("Setup: 已完成").is_some(),
         "active step should expose its status as text"
     );
 
@@ -478,7 +473,7 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     harness.state_mut().set_diagnostics_expanded(true);
     harness.run();
     assert!(harness.unnamed_widgets().is_empty());
-    for label in ["All", "Errors", "Warnings", "Info", "Clear"] {
+    for label in ["全部", "错误", "警告", "信息", "清除"] {
         assert!(
             harness
                 .query_by_role_and_label(Role::Button, label)
@@ -500,7 +495,7 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
         .select_workflow_step(WorkflowStep::Results);
     harness.run();
     assert!(harness.unnamed_widgets().is_empty());
-    for label in ["Display", "Probe", "Analysis Report"] {
+    for label in ["显示", "探针", "Analysis Report"] {
         assert!(
             harness.query_all_by_label_contains(label).next().is_some(),
             "expected results section {label}"
@@ -508,7 +503,7 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     }
     assert!(
         harness
-            .query_by_role_and_label(Role::Button, "Fit")
+            .query_by_role_and_label(Role::Button, "适配")
             .is_some()
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -571,7 +566,7 @@ fn theme_focus_rings_are_visible_in_dark_and_light() {
         harness.run();
         let expected = DesignTokens::for_theme(preference.resolved(None));
         assert_eq!(theme::tokens(&harness.ctx), expected);
-        let label = format!("Theme: {}", preference.label());
+        let label = format!("主题: {}", preference.label());
         let node = harness.get_by_label(&label);
         node.focus();
         harness.run();
@@ -605,46 +600,46 @@ fn tab_focus_order_traverses_top_chrome_outline_inspector_and_viewport() {
     }
 
     let expected = [
-        "File",
-        "Analysis",
-        "Help",
-        "Workflow step Mesh",
-        "Workflow step Setup",
-        "Workflow step Solve",
-        "Workflow step Results",
-        "Theme: Dark",
-        "Save",
+        "文件",
+        "分析",
+        "帮助",
+        "流程步骤 Mesh",
+        "流程步骤 Setup",
+        "流程步骤 Solve",
+        "流程步骤 Results",
+        "主题: 深色",
+        "保存",
         "Check Model",
         "Diagnostics Drawer",
-        "Collapse Model Outline",
-        "Mesh stage",
+        "折叠 Model Outline",
+        "Mesh 阶段",
         "Mesh",
         "Physical Groups",
-        "Filter Physical Groups",
-        "Curves (dim 1)",
-        "Setup stage",
+        "筛选 Physical Groups",
+        "曲线 (dim 1)",
+        "Setup 阶段",
         "Material",
         "+ Dirichlet",
-        "Solve stage",
-        "Validation Summary",
-        "Results stage",
+        "Solve 阶段",
+        "校验摘要",
+        "Results 阶段",
         "Results",
-        "Collapse Inspector",
+        "折叠 Inspector",
         "Physical Group",
-        "Node",
-        "Group",
+        "节点",
+        "目标 Physical Group",
         "从视口拾取",
         "x",
         "y",
-        "Value (m)",
-        "Delete Boundary Condition",
-        "Go to Solve",
-        "Fit View",
-        "3D Viewport canvas",
-        "Fit",
+        "值 (m)",
+        "删除 Boundary Condition",
+        "前往 Solve",
+        "适配视图",
+        "3D 视口画布",
+        "适配",
         "XY",
-        "X axis view",
-        "Y axis view",
+        "X 轴视图",
+        "Y 轴视图",
     ];
     let mut cursor = 0usize;
     for wanted in expected {
@@ -659,13 +654,13 @@ fn tab_focus_order_traverses_top_chrome_outline_inspector_and_viewport() {
         cursor += found + 1;
     }
     // Tab cycles back to the top chrome instead of trapping focus in the viewport.
-    assert_eq!(labels[0], "File");
+    assert_eq!(labels[0], "文件");
     assert!(
-        labels[cursor..].iter().any(|label| label == "File"),
+        labels[cursor..].iter().any(|label| label == "文件"),
         "tab focus should cycle back to the menu bar: {labels:?}"
     );
     assert!(
-        labels.iter().any(|label| label == "3D Viewport canvas"),
+        labels.iter().any(|label| label == "3D 视口画布"),
         "viewport canvas should have an accessible name"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -693,30 +688,26 @@ fn status_severity_blocked_and_selected_states_include_text_cues() {
     // Blocked context banner exposes a text tone label, not only color.
     assert!(
         harness
-            .query_all_by_label_contains("[Error]")
+            .query_all_by_label_contains("[错误]")
             .next()
             .is_some()
     );
     assert!(
         harness
-            .query_by_label_contains("Check Model failed")
+            .query_by_label_contains("Check Model 未通过")
             .is_some(),
         "blocked banner should carry a visible reason"
     );
     let outline_status = harness
-        .query_all_by_label_contains("blocked")
+        .query_all_by_label_contains("已阻塞")
         .next()
-        .is_some()
-        || harness
-            .query_all_by_label_contains("Blocked")
-            .next()
-            .is_some();
+        .is_some();
     assert!(outline_status, "blocked state should expose text status");
 
     // Diagnostics severities carry text badges in addition to color.
     harness.state_mut().set_diagnostics_expanded(true);
     harness.run();
-    for badge in ["ERROR", "WARNING", "INFO"] {
+    for badge in ["错误", "警告", "信息"] {
         assert!(
             harness.query_all_by_label(badge).next().is_some(),
             "expected severity text badge {badge}"
@@ -726,7 +717,7 @@ fn status_severity_blocked_and_selected_states_include_text_cues() {
     // Current step and selected outline row expose selected state metadata.
     assert_eq!(
         harness
-            .get_by_role_and_label(Role::Button, "Workflow step Setup")
+            .get_by_role_and_label(Role::Button, "流程步骤 Setup")
             .accesskit_node()
             .toggled(),
         Some(Toggled::True)
@@ -746,7 +737,7 @@ fn escape_closes_overwrite_and_example_conflict_modals() {
     assert!(state.mesh_overwrite_prompt().is_some());
     let mut harness = ui_harness(state);
     harness.run();
-    assert!(harness.query_by_label("Mesh file already exists").is_some());
+    assert!(harness.query_by_label("Mesh 文件已存在").is_some());
     let old_mesh = std::fs::read_to_string(dir.join("mesh.msh")).unwrap();
     harness.key_press(Key::Escape);
     harness.run();

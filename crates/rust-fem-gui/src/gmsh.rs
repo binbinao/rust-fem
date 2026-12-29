@@ -83,9 +83,9 @@ pub enum GmshStage {
 impl fmt::Display for GmshStage {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Probe => formatter.write_str("probe"),
-            Self::Convert => formatter.write_str("convert"),
-            Self::Generate => formatter.write_str("generate"),
+            Self::Probe => formatter.write_str("探测 (probe)"),
+            Self::Convert => formatter.write_str("转换 (convert)"),
+            Self::Generate => formatter.write_str("生成 (generate)"),
         }
     }
 }
@@ -161,15 +161,15 @@ impl fmt::Display for GmshError {
         match self {
             Self::GmshNotFound => write!(
                 formatter,
-                "Gmsh CLI not found. Install Gmsh (>= {MIN_GMSH_VERSION}) with `brew install gmsh` (or from gmsh.info), ensure `gmsh` is on PATH, or set `RUST_FEM_GMSH` to the executable path."
+                "未找到 Gmsh CLI。请安装 Gmsh (>= {MIN_GMSH_VERSION})（`brew install gmsh`，或从 gmsh.info 获取），确保 `gmsh` 位于 PATH，或将 `RUST_FEM_GMSH` 设置为可执行文件路径。"
             ),
             Self::GmshUnsupportedVersion { found, minimum } => write!(
                 formatter,
-                "Gmsh CLI version '{found}' is not supported (required >= {minimum}). Install or upgrade Gmsh with `brew install gmsh`, or set `RUST_FEM_GMSH` to a Gmsh >= {minimum} executable."
+                "Gmsh CLI 版本 '{found}' 不受支持（要求 >= {minimum}）。请使用 `brew install gmsh` 安装或升级 Gmsh，或将 `RUST_FEM_GMSH` 指向 >= {minimum} 的 Gmsh 可执行文件。"
             ),
             Self::GmshSpawnFailed { program, message } => write!(
                 formatter,
-                "failed to start Gmsh executable '{}': {message}",
+                "启动 Gmsh 可执行文件 '{}' 失败: {message}",
                 program.display()
             ),
             Self::GmshNonZeroExit {
@@ -179,27 +179,27 @@ impl fmt::Display for GmshError {
             } => {
                 let exit = exit_code
                     .map(|code| code.to_string())
-                    .unwrap_or_else(|| "signal".to_string());
+                    .unwrap_or_else(|| "信号".to_string());
                 let tail = if log_tail.trim().is_empty() {
-                    "<no output>"
+                    "<无输出>"
                 } else {
                     log_tail.trim()
                 };
                 write!(
                     formatter,
-                    "Gmsh failed during {stage} (exit code {exit}):\n{tail}"
+                    "Gmsh 在 {stage} 阶段失败（退出码 {exit}）：\n{tail}"
                 )
             }
-            Self::MeshParse(error) => write!(formatter, "failed to parse Mesh: {error}"),
-            Self::Cancelled => formatter.write_str("Gmsh operation cancelled"),
+            Self::MeshParse(error) => write!(formatter, "解析 Mesh 失败: {error}"),
+            Self::Cancelled => formatter.write_str("Gmsh 操作已取消"),
             Self::InvalidParameter(message) => {
-                write!(formatter, "invalid mesh generation parameter: {message}")
+                write!(formatter, "无效的 Mesh 生成参数: {message}")
             }
             Self::UnsupportedGeometry(message) => {
-                write!(formatter, "unsupported geometry input: {message}")
+                write!(formatter, "不支持的几何输入: {message}")
             }
-            Self::Geometry(message) => write!(formatter, "invalid geometry: {message}"),
-            Self::Io(message) => write!(formatter, "Gmsh I/O error: {message}"),
+            Self::Geometry(message) => write!(formatter, "无效几何: {message}"),
+            Self::Io(message) => write!(formatter, "Gmsh I/O 错误: {message}"),
         }
     }
 }
@@ -285,7 +285,7 @@ pub fn convert_to_msh22(
 ) -> Result<(), GmshError> {
     let info = probe_gmsh(config)?;
     on_log(&format!(
-        "Using Gmsh {} ({})",
+        "使用 Gmsh {} ({})",
         info.version,
         info.program.display()
     ));
@@ -321,8 +321,7 @@ pub fn classify_geometry(path: &Path) -> Result<GeometryKind, GmshError> {
         .map(str::to_ascii_lowercase);
     let Some(extension) = extension else {
         return Err(GmshError::UnsupportedGeometry(
-            "geometry input has no file extension; supported formats are STEP/STP, BREP, and .geo"
-                .into(),
+            "几何输入没有文件扩展名；支持的格式为 STEP/STP、BREP 和 .geo".into(),
         ));
     };
     match extension.as_str() {
@@ -330,11 +329,11 @@ pub fn classify_geometry(path: &Path) -> Result<GeometryKind, GmshError> {
         "brep" => Ok(GeometryKind::Brep),
         "geo" => Ok(GeometryKind::Geo),
         "iges" | "igs" => Err(GmshError::UnsupportedGeometry(
-            "IGES/IGS is not supported: Gmsh/OCC imports IGES as surface-only geometry (no volumes), so 3D solid meshing cannot work. Use STEP/STP, BREP, or .geo instead."
+            "不支持 IGES/IGS：Gmsh/OCC 会将其作为仅曲面几何（无体积）导入，无法生成三维实体 Mesh。请改用 STEP/STP、BREP 或 .geo。"
                 .into(),
         )),
         other => Err(GmshError::UnsupportedGeometry(format!(
-            "unsupported geometry format '.{other}': supported formats are STEP/STP, BREP, and .geo"
+            "不支持的几何格式 '.{other}'：支持的格式为 STEP/STP、BREP 和 .geo"
         ))),
     }
 }
@@ -357,19 +356,19 @@ pub fn generate_mesh(
         && (!size.is_finite() || size <= 0.0)
     {
         return Err(GmshError::InvalidParameter(format!(
-            "max element size must be finite and greater than 0, got {size}"
+            "最大单元尺寸必须为有限正数，当前为 {size}"
         )));
     }
     let geometry_kind = classify_geometry(input)?;
     if !input.is_file() {
         return Err(GmshError::Io(format!(
-            "geometry file '{}' does not exist or is not a regular file",
+            "几何文件 '{}' 不存在或不是普通文件",
             input.display()
         )));
     }
     let info = probe_gmsh(config)?;
     on_log(&format!(
-        "Using Gmsh {} ({})",
+        "使用 Gmsh {} ({})",
         info.version,
         info.program.display()
     ));
@@ -381,7 +380,7 @@ pub fn generate_mesh(
     let probe_script = work_dir.path().join("probe.geo");
     std::fs::write(&probe_script, build_probe_script(input, geometry_kind)?).map_err(|error| {
         GmshError::Io(format!(
-            "failed to write geometry probe script '{}': {error}",
+            "写入几何探测脚本 '{}' 失败: {error}",
             probe_script.display()
         ))
     })?;
@@ -410,7 +409,7 @@ pub fn generate_mesh(
             let script_text = build_geo_mesh_script(input, max_element_size)?;
             std::fs::write(&mesh_script, script_text).map_err(|error| {
                 GmshError::Io(format!(
-                    "failed to write mesh generation script '{}': {error}",
+                    "写入 Mesh 生成脚本 '{}' 失败: {error}",
                     mesh_script.display()
                 ))
             })?;
@@ -447,7 +446,7 @@ pub fn generate_mesh(
             let script_text = build_cad_mesh_script(input, &probe, max_element_size)?;
             std::fs::write(&mesh_script, script_text).map_err(|error| {
                 GmshError::Io(format!(
-                    "failed to write mesh generation script '{}': {error}",
+                    "写入 Mesh 生成脚本 '{}' 失败: {error}",
                     mesh_script.display()
                 ))
             })?;
@@ -476,9 +475,7 @@ pub fn generate_mesh(
         return Err(GmshError::Cancelled);
     }
     if !output_path.is_file() {
-        return Err(GmshError::Geometry(
-            "Gmsh finished without writing the output Mesh file".into(),
-        ));
+        return Err(GmshError::Geometry("Gmsh 未写出输出 Mesh 文件".into()));
     }
     Ok(GeneratedMeshInfo {
         geometry_kind,
@@ -496,8 +493,7 @@ struct GeometryProbe {
 }
 
 fn temp_dir(tag: &str) -> Result<TempDir, GmshError> {
-    TempDir::new(tag)
-        .map_err(|error| GmshError::Io(format!("failed to create temporary directory: {error}")))
+    TempDir::new(tag).map_err(|error| GmshError::Io(format!("创建临时目录失败: {error}")))
 }
 
 fn build_probe_script(input: &Path, geometry_kind: GeometryKind) -> Result<String, GmshError> {
@@ -580,13 +576,13 @@ fn parse_probe_output(stdout: &str, require_boundary: bool) -> Result<GeometryPr
     }
     let Some(dim) = dim else {
         return Err(GmshError::Geometry(format!(
-            "no dimension found in geometry probe output: {}",
+            "几何探测输出中未找到维度: {}",
             tail(stdout.trim(), 512)
         )));
     };
     if dim != 2 && dim != 3 {
         return Err(GmshError::Geometry(format!(
-            "unsupported geometry dimension {dim}; expected 2D surfaces or 3D volumes"
+            "不支持的几何维度 {dim}；期望 2D 曲面或 3D 体"
         )));
     }
     let domain_entities: Vec<u32> = if dim == 3 {
@@ -596,13 +592,11 @@ fn parse_probe_output(stdout: &str, require_boundary: bool) -> Result<GeometryPr
     };
     let boundary_entities: Vec<u32> = boundary.into_iter().collect();
     if domain_entities.is_empty() {
-        return Err(GmshError::Geometry(format!(
-            "geometry contains no {dim}D domain entities"
-        )));
+        return Err(GmshError::Geometry(format!("几何不包含 {dim}D 域实体")));
     }
     if require_boundary && boundary_entities.is_empty() {
         return Err(GmshError::Geometry(format!(
-            "geometry contains no boundary entities for its {dim}D domain"
+            "几何不包含 {dim}D 域的边界实体"
         )));
     }
     Ok(GeometryProbe {
@@ -671,7 +665,7 @@ fn build_cad_mesh_script(
 fn gmsh_quote(path: &Path) -> Result<String, GmshError> {
     let Some(path_text) = path.to_str() else {
         return Err(GmshError::InvalidParameter(format!(
-            "geometry path '{}' is not valid UTF-8",
+            "几何路径 '{}' 不是有效 UTF-8",
             path.display()
         )));
     };
@@ -814,7 +808,7 @@ fn run_command(
                 let _ = child.wait();
                 return Err(GmshError::GmshSpawnFailed {
                     program: program.to_path_buf(),
-                    message: format!("failed while waiting for Gmsh: {error}"),
+                    message: format!("等待 Gmsh 时失败: {error}"),
                 });
             }
         }
@@ -1039,7 +1033,7 @@ exit 0"#
                 "-save",
             ]
         );
-        assert!(logs.iter().any(|line| line.contains("Using Gmsh 5.0.0")));
+        assert!(logs.iter().any(|line| line.contains("使用 Gmsh 5.0.0")));
         assert!(logs.iter().any(|line| line.contains("converting input")));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1145,7 +1139,7 @@ exec sleep 60"#,
         assert!(matches!(iges, GmshError::UnsupportedGeometry(_)));
         let message = iges.to_string();
         assert!(message.contains("IGES"), "got: {message}");
-        assert!(message.contains("surface-only"), "got: {message}");
+        assert!(message.contains("仅曲面"), "got: {message}");
         assert!(matches!(
             classify_geometry(Path::new("box.igs")),
             Err(GmshError::UnsupportedGeometry(_))
@@ -1169,7 +1163,7 @@ exec sleep 60"#,
         let path = PathBuf::from(OsString::from_vec(vec![b'/', b'x', 0xff]));
         let error = gmsh_quote(&path).unwrap_err();
         assert!(matches!(error, GmshError::InvalidParameter(_)));
-        assert!(error.to_string().contains("not valid UTF-8"));
+        assert!(error.to_string().contains("UTF-8"));
     }
 
     #[test]
@@ -1248,7 +1242,7 @@ exit 0"#,
         );
         assert!(
             logs.iter()
-                .any(|line| line.contains("Using Gmsh 5.0.0-fake"))
+                .any(|line| line.contains("使用 Gmsh 5.0.0-fake"))
         );
         assert!(logs.iter().any(|line| line.contains("meshing 3d")));
 
@@ -1463,7 +1457,7 @@ exit 1"#,
         )
         .unwrap_err();
         assert!(matches!(error, GmshError::Geometry(_)));
-        assert!(error.to_string().contains("no dimension found"));
+        assert!(error.to_string().contains("未找到维度"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

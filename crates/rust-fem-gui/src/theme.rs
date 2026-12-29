@@ -10,6 +10,8 @@ use egui::{
     Visuals,
 };
 
+use crate::ui::strings;
+
 /// Persisted user theme preference; Dark is the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,9 +27,9 @@ impl ThemePreference {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
-            Self::System => "System",
+            Self::Dark => strings::THEME_DARK,
+            Self::Light => strings::THEME_LIGHT,
+            Self::System => strings::THEME_SYSTEM,
         }
     }
 

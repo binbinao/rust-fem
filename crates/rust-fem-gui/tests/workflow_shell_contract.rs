@@ -176,7 +176,7 @@ fn workflow_steps_derive_status_and_blockers_from_existing_state() {
     let blocker = state.context_blocker().expect("no-project blocker");
     assert_eq!(blocker.kind, StepBlockerKind::NoProject);
     assert_eq!(blocker.action, BlockerAction::OpenAnalysisCase);
-    assert!(blocker.message.contains("Open or create an Analysis Case"));
+    assert!(blocker.message.contains("打开或新建 Analysis Case"));
 
     let draft_dir = temp_dir("draft");
     let draft_case = draft_dir.join("case.json");
@@ -252,7 +252,7 @@ fn workflow_steps_derive_status_and_blockers_from_existing_state() {
         blocker.action,
         BlockerAction::FocusSelection(TreeSelection::Dirichlet(0))
     );
-    assert!(blocker.message.contains("Check Model failed"));
+    assert!(blocker.message.contains("Check Model 未通过"));
     invalid.select_workflow_step(WorkflowStep::Mesh);
     assert!(invalid.activate_blocker(&blocker));
     assert_eq!(invalid.selection(), TreeSelection::Dirichlet(0));
@@ -298,13 +298,13 @@ fn app_bar_and_step_action_bar_expose_step_specific_actions() {
     let mut harness = ui_harness(inline_state());
     harness.run();
 
-    for label in ["File", "Analysis", "Help"] {
+    for label in ["文件", "分析", "帮助"] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "expected menu label '{label}'"
         );
     }
-    for label in ["Save", "Theme: Dark"] {
+    for label in ["保存", "主题: 深色"] {
         assert!(
             harness.query_by_label(label).is_some(),
             "expected app bar label '{label}'"
@@ -313,33 +313,33 @@ fn app_bar_and_step_action_bar_expose_step_specific_actions() {
     for step in WorkflowStep::ALL {
         assert!(
             harness
-                .query_by_label(&format!("Workflow step {}", step.label()))
+                .query_by_label(&format!("流程步骤 {}", step.label()))
                 .is_some(),
             "expected stepper button for {step:?}"
         );
     }
     // Secondary file actions live in File, not the top chrome.
-    assert!(harness.query_by_label("New Analysis Case").is_none());
-    assert!(harness.query_by_label("Save As").is_none());
+    assert!(harness.query_by_label("另存为").is_none());
+    assert!(harness.query_by_label("退出").is_none());
     // Context banner exposes the disabled reason and action.
     assert!(
         harness
-            .query_by_label_contains("Open or create an Analysis Case first")
+            .query_by_label_contains("请先打开或新建 Analysis Case")
             .is_some()
     );
-    assert!(harness.query_by_label("Open Analysis Case").is_some());
-    let generate = harness.get_by_label("Generate Mesh");
+    assert!(harness.query_by_label("选择 Analysis Case…").is_some());
+    let generate = harness.get_by_label("生成 Mesh");
     assert!(generate.accesskit_node().is_disabled());
-    let import = harness.get_by_label("Import Mesh");
+    let import = harness.get_by_label("导入 Mesh");
     assert!(import.accesskit_node().is_disabled());
     assert!(harness.query_by_label("Check Model").is_none());
     assert!(harness.query_by_label("Solve").is_none());
 
     // Theme toggle cycles and persists through AppState.
-    harness.get_by_label("Theme: Dark").click();
+    harness.get_by_label("主题: 深色").click();
     harness.run();
     assert_eq!(harness.state().theme_preference(), ThemePreference::Light);
-    assert!(harness.query_by_label("Theme: Light").is_some());
+    assert!(harness.query_by_label("主题: 浅色").is_some());
 
     let mut state = inline_state();
     let dir = open_valid_case(&mut state, "actions");
@@ -349,17 +349,17 @@ fn app_bar_and_step_action_bar_expose_step_specific_actions() {
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Setup);
     assert!(harness.query_by_label("Check Model").is_some());
     assert!(harness.query_by_label("Solve").is_none());
-    assert!(harness.query_by_label("Generate Mesh").is_none());
-    assert!(harness.query_by_label("Import Mesh").is_none());
+    assert!(harness.query_by_label("生成 Mesh").is_none());
+    assert!(harness.query_by_label("导入 Mesh").is_none());
 
     // Navigating to Solve exposes Solve primary + Check Model secondary.
-    harness.get_by_label("Workflow step Solve").click();
+    harness.get_by_label("流程步骤 Solve").click();
     harness.run();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Solve);
     let solve = harness.get_by_label("Solve");
     assert!(!solve.accesskit_node().is_disabled());
     assert!(harness.query_by_label("Check Model").is_some());
-    assert!(harness.query_by_label("Generate Mesh").is_none());
+    assert!(harness.query_by_label("生成 Mesh").is_none());
     solve.click();
     harness.run();
     harness.run();
@@ -367,7 +367,7 @@ fn app_bar_and_step_action_bar_expose_step_specific_actions() {
     assert_eq!(harness.state().selection(), TreeSelection::Results);
     assert!(!harness.state().is_solving());
     // Results has no relocated primary action.
-    for label in ["Solve", "Check Model", "Generate Mesh", "Import Mesh"] {
+    for label in ["Solve", "Check Model", "生成 Mesh", "导入 Mesh"] {
         assert!(
             harness.query_by_label(label).is_none(),
             "Results step should not expose '{label}'"
@@ -375,12 +375,12 @@ fn app_bar_and_step_action_bar_expose_step_specific_actions() {
     }
 
     // Manual navigation still works after auto-advance and unlocks Mesh actions.
-    harness.get_by_label("Workflow step Mesh").click();
+    harness.get_by_label("流程步骤 Mesh").click();
     harness.run();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Mesh);
     assert_eq!(harness.state().selection(), TreeSelection::Mesh);
-    assert!(harness.query_by_label("Generate Mesh").is_some());
-    assert!(harness.query_by_label("Import Mesh").is_some());
+    assert!(harness.query_by_label("生成 Mesh").is_some());
+    assert!(harness.query_by_label("导入 Mesh").is_some());
     assert!(harness.query_by_label("Check Model").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -404,12 +404,12 @@ fn context_banner_action_resolves_missing_material_and_validation_errors() {
     harness.run();
     assert!(
         harness
-            .query_by_label_contains("Define Material before Check Model / Solve")
+            .query_by_label_contains("请先定义 Material，再运行 Check Model / Solve")
             .is_some()
     );
     let check = harness.get_by_label("Check Model");
     assert!(check.accesskit_node().is_disabled());
-    let edit_material = harness.get_by_label("Edit Material");
+    let edit_material = harness.get_by_label("编辑 Material");
     edit_material.click();
     harness.run();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Setup);
@@ -435,12 +435,12 @@ fn context_banner_action_resolves_missing_material_and_validation_errors() {
     );
     assert!(
         harness
-            .query_by_label_contains("Check Model failed")
+            .query_by_label_contains("Check Model 未通过")
             .is_some()
     );
     harness.state_mut().select_workflow_step(WorkflowStep::Mesh);
     harness.run();
-    harness.get_by_label("Fix Validation Issue").click();
+    harness.get_by_label("修复校验问题").click();
     harness.run();
     assert_eq!(harness.state().selection(), TreeSelection::Dirichlet(0));
     let _ = std::fs::remove_dir_all(&dir);
@@ -473,18 +473,18 @@ fn background_mesh_and_solve_progress_surfaces_near_step_actions_and_app_bar() {
     harness.step();
     harness.step();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Mesh);
-    assert!(harness.query_by_label("Importing Mesh…").is_some());
-    assert!(harness.query_by_label("Starting Mesh import…").is_some());
-    assert!(harness.query_by_label("Cancel Import").is_some());
-    assert!(harness.query_by_label("Mesh: Running").is_some());
+    assert!(harness.query_by_label("正在导入 Mesh…").is_some());
+    assert!(harness.query_by_label("正在启动 Mesh 导入…").is_some());
+    assert!(harness.query_by_label("取消导入").is_some());
+    assert!(harness.query_by_label("Mesh: 运行中").is_some());
 
-    harness.get_by_label("Workflow step Setup").click();
+    harness.get_by_label("流程步骤 Setup").click();
     harness.step();
     harness.step();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Setup);
-    assert!(harness.query_by_label("Cancel Import").is_some());
-    assert!(harness.query_by_label("Importing Mesh…").is_none());
-    harness.get_by_label("Cancel Import").click();
+    assert!(harness.query_by_label("取消导入").is_some());
+    assert!(harness.query_by_label("正在导入 Mesh…").is_none());
+    harness.get_by_label("取消导入").click();
     harness.step();
     harness.step();
     assert!(harness.state().import_state().unwrap().is_cancelling());
@@ -511,20 +511,16 @@ fn background_mesh_and_solve_progress_surfaces_near_step_actions_and_app_bar() {
     let mut harness = ui_harness(state);
     harness.step();
     harness.step();
-    assert!(harness.query_all_by_label("Solving…").next().is_some());
+    assert!(harness.query_all_by_label("正在求解…").next().is_some());
     assert!(
         harness
-            .query_all_by_label_contains("Solving linear system…")
+            .query_all_by_label_contains("正在求解线性系统…")
             .next()
             .is_some()
     );
-    assert!(
-        harness
-            .query_by_label("Solve: Solving linear system…")
-            .is_some()
-    );
+    assert!(harness.query_by_label("Solve: 正在求解线性系统…").is_some());
 
-    harness.get_by_label("Workflow step Setup").click();
+    harness.get_by_label("流程步骤 Setup").click();
     harness.step();
     assert_eq!(harness.state().workflow_step(), WorkflowStep::Setup);
     hold.release();
@@ -554,15 +550,15 @@ fn app_bar_reports_project_saved_and_unsaved_state() {
             .query_by_label_contains("Analysis Case: case.json")
             .is_some()
     );
-    assert!(harness.query_by_label("Saved").is_some());
-    assert!(harness.query_by_label("Unsaved").is_none());
-    let save = harness.get_by_label("Save");
+    assert!(harness.query_by_label("已保存").is_some());
+    assert!(harness.query_by_label("未保存").is_none());
+    let save = harness.get_by_label("保存");
     assert!(!save.accesskit_node().is_disabled());
     save.click();
     harness.run();
     harness.state_mut().set_youngs_modulus_text("210000000000");
     harness.run();
-    assert!(harness.query_by_label("Unsaved").is_some());
-    assert!(harness.query_by_label("Saved").is_none());
+    assert!(harness.query_by_label("未保存").is_some());
+    assert!(harness.query_by_label("已保存").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
