@@ -9,11 +9,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::app::{
-    AppState, DirtyDecision, MaterialErrors, PendingAction, TreeSelection, allowed_material_kinds,
-    step_for_selection,
+    AppState, DirtyDecision, MaterialErrors, PendingAction, TargetPickTarget, TreeSelection,
+    allowed_material_kinds, step_for_selection,
 };
 use crate::bc_loads::PhysicalGroupChoice;
 use crate::fonts;
+use crate::geometry_descriptor;
 use crate::results::{RangeMode, ResultField, ScaleMode, contour_color, format_result_value};
 use crate::theme;
 use crate::viewport::{Axis, ScaleReference, ViewChrome, ViewPreset};
@@ -59,6 +60,9 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn handle_shortcuts(app: &mut AppState, ui: &mut egui::Ui) {
+    if app.is_picking_target() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        app.cancel_target_pick();
+    }
     let save_shortcut =
         ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S));
     if save_shortcut && app.dirty_prompt.is_none() && app.can_save() {
@@ -647,6 +651,29 @@ fn physical_dimension_title(dimension: usize) -> String {
     format!("{name} (dim {dimension})")
 }
 
+struct PhysicalGroupRow {
+    index: usize,
+    dimension: usize,
+    tag: i32,
+    raw_name: Option<String>,
+    descriptor: String,
+    label: String,
+}
+
+fn physical_group_rows(app: &AppState) -> Vec<PhysicalGroupRow> {
+    app.group_descriptors()
+        .iter()
+        .map(|info| PhysicalGroupRow {
+            index: info.index,
+            dimension: info.dimension,
+            tag: info.tag,
+            raw_name: info.raw_name.clone(),
+            descriptor: info.descriptor.clone(),
+            label: info.display_label.clone(),
+        })
+        .collect()
+}
+
 fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection: bool) {
     if app.project().is_none() {
         ui.label("No Analysis Case open");
@@ -667,16 +694,13 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
             .unwrap_or(0);
         ui.label(format!("Nodes: {nodes}"));
         ui.label(format!("Domain elements: {domain_elements}"));
-        let physical_groups = app
-            .project()
-            .and_then(|project| project.mesh())
-            .map(|mesh| mesh.physical_groups.clone())
-            .unwrap_or_default();
+        let rows = physical_group_rows(app);
         let reveal_dimension = if reveal_selection {
             match app.selection {
-                TreeSelection::PhysicalGroup(index) => {
-                    physical_groups.get(index).map(|group| group.dimension)
-                }
+                TreeSelection::PhysicalGroup(index) => rows
+                    .iter()
+                    .find(|row| row.index == index)
+                    .map(|row| row.dimension),
                 _ => None,
             }
         } else {
@@ -689,22 +713,49 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
             true,
             reveal_dimension.map(|_| true),
             |ui| {
-                if physical_groups.is_empty() {
+                let mut filter = app.physical_group_filter().to_string();
+                ui.horizontal(|ui| {
+                    let label = ui.label("Filter Physical Groups");
+                    let response = ui
+                        .add(
+                            TextEdit::singleline(&mut filter)
+                                .hint_text("名称/描述/dim/tag")
+                                .desired_width(ui.available_width().max(64.0)),
+                        )
+                        .labelled_by(label.id);
+                    if response.changed() {
+                        app.set_physical_group_filter(filter.clone());
+                    }
+                });
+                if rows.is_empty() {
                     ui.label("No Physical Groups");
+                    return;
                 }
-                let mut dimensions: Vec<usize> = physical_groups
+                let visible: Vec<&PhysicalGroupRow> = rows
                     .iter()
-                    .map(|group| group.dimension)
+                    .filter(|row| {
+                        geometry_descriptor::matches_group_filter_parts(
+                            row.raw_name.as_deref(),
+                            row.dimension,
+                            row.tag,
+                            &row.descriptor,
+                            &filter,
+                        )
+                    })
                     .collect();
+                if visible.is_empty() {
+                    ui.label("No matching Physical Groups");
+                    return;
+                }
+                let mut dimensions: Vec<usize> = visible.iter().map(|row| row.dimension).collect();
                 dimensions.sort_unstable();
                 dimensions.dedup();
                 for dimension in dimensions {
                     let title = physical_dimension_title(dimension);
-                    let groups: Vec<(usize, PhysicalGroup)> = physical_groups
+                    let groups: Vec<&PhysicalGroupRow> = visible
                         .iter()
-                        .cloned()
-                        .enumerate()
-                        .filter(|(_, group)| group.dimension == dimension)
+                        .copied()
+                        .filter(|row| row.dimension == dimension)
                         .collect();
                     collapsible_with_open(
                         ui,
@@ -713,12 +764,25 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                         true,
                         (reveal_dimension == Some(dimension)).then_some(true),
                         |ui| {
-                            for (index, group) in &groups {
-                                let name = group_display_name(group);
-                                let label =
-                                    format!("{name} (dim {}, tag {})", group.dimension, group.tag);
-                                tree_row(app, ui, TreeSelection::PhysicalGroup(*index), &label);
-                                validation_marker(app, ui, TreeSelection::PhysicalGroup(*index));
+                            let pick_dimension = app.target_pick_dimension();
+                            for row in &groups {
+                                let selection = TreeSelection::PhysicalGroup(row.index);
+                                let incompatible = pick_dimension
+                                    .is_some_and(|required| required != row.dimension);
+                                if incompatible {
+                                    ui.add_enabled_ui(false, |ui| {
+                                        ui.selectable_label(false, &row.label)
+                                    })
+                                    .inner
+                                    .on_disabled_hover_text(format!(
+                                        "当前视口拾取模式仅支持 dim {} 边界组",
+                                        pick_dimension.unwrap_or(0)
+                                    ));
+                                    validation_marker(app, ui, selection);
+                                } else {
+                                    tree_row(app, ui, selection, &row.label);
+                                    validation_marker(app, ui, selection);
+                                }
                             }
                         },
                     );
@@ -1023,27 +1087,31 @@ fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
     }
     inspector_section(ui, "Physical Groups");
     ui.label(format!("Physical Groups: {}", mesh.physical_groups.len()));
-    for group in &mesh.physical_groups {
+    for info in app.group_descriptors() {
         ui.label(format!(
             "  dim {} tag {} {}",
-            group.dimension,
-            group.tag,
-            group_display_name(group)
+            info.dimension, info.tag, info.detail_label
         ));
     }
 }
 
 fn physical_group_inspector(app: &AppState, ui: &mut egui::Ui, index: usize) {
     ui.label(RichText::new("Physical Group").heading());
-    let Some(group) = app
-        .project()
-        .and_then(|project| project.mesh())
-        .and_then(|mesh| mesh.physical_groups.get(index))
-    else {
+    let Some(mesh) = app.project().and_then(|project| project.mesh()) else {
         ui.label("Physical Group not available");
         return;
     };
+    let Some(group) = mesh.physical_groups.get(index) else {
+        ui.label("Physical Group not available");
+        return;
+    };
+    let descriptor = app
+        .group_descriptors()
+        .get(index)
+        .map(|info| info.descriptor.clone())
+        .unwrap_or_else(|| geometry_descriptor::geometry_descriptor(mesh, index));
     ui.label(format!("Name: {}", group_display_name(group)));
+    ui.label(format!("Geometry Descriptor: {descriptor}"));
     ui.label(format!("Dimension: {}", group.dimension));
     ui.label(format!("Tag: {}", group.tag));
 }
@@ -1225,6 +1293,48 @@ fn selected_group_label(choices: &[PhysicalGroupChoice], reference: Option<&str>
         .unwrap_or_else(|| format!("Missing: {reference}"))
 }
 
+fn pick_button_compatible_dimension(app: &AppState) -> Option<usize> {
+    let dimension = app.mesh_dim()?.checked_sub(1)?;
+    let has_compatible = app
+        .project()
+        .and_then(|project| project.mesh())
+        .is_some_and(|mesh| {
+            mesh.physical_groups
+                .iter()
+                .any(|group| group.dimension == dimension)
+        });
+    has_compatible.then_some(dimension)
+}
+
+fn target_pick_controls(app: &mut AppState, ui: &mut egui::Ui, target: TargetPickTarget) {
+    let compatible_dimension = pick_button_compatible_dimension(app);
+    let active = app.target_pick().is_some_and(|pick| pick.target == target);
+    ui.horizontal_wrapped(|ui| {
+        let response = ui
+            .add_enabled_ui(compatible_dimension.is_some(), |ui| {
+                components::secondary_button(ui, "从视口拾取")
+            })
+            .inner;
+        let response = match compatible_dimension {
+            Some(dimension) => response.on_hover_text(format!(
+                "在视口点击 dim {dimension} 兼容边界 Physical Group 以设置目标组"
+            )),
+            None => response.on_disabled_hover_text("当前 Mesh 没有维度兼容的边界 Physical Group"),
+        };
+        if response.clicked() {
+            app.start_target_pick();
+        }
+        if active {
+            let tokens = theme::tokens(ui.ctx());
+            ui.label(
+                RichText::new("拾取中：在视口点击兼容边界，Esc 取消")
+                    .small()
+                    .color(tokens.colors.accent),
+            );
+        }
+    });
+}
+
 fn delete_controls(
     app: &mut AppState,
     ui: &mut egui::Ui,
@@ -1283,6 +1393,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         .unwrap_or(spec);
     let choices = app.dirichlet_group_choices();
     let errors = app.dirichlet_errors(index);
+    let pick_dimension = app.target_pick_dimension();
     if !mode {
         let selected = selected_group_label(&choices, spec.group.as_deref());
         components::labeled_field(
@@ -1301,13 +1412,21 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
                             app.set_dirichlet_group(index, None);
                         }
                         for choice in &choices {
-                            if ui
-                                .selectable_label(
-                                    spec.group.as_deref() == Some(choice.key.as_str()),
-                                    &choice.label,
-                                )
-                                .clicked()
-                            {
+                            let compatible =
+                                pick_dimension.is_none_or(|required| choice.dimension == required);
+                            let label = if compatible {
+                                choice.label.clone()
+                            } else {
+                                format!("{} (不可用)", choice.label)
+                            };
+                            let selected = spec.group.as_deref() == Some(choice.key.as_str());
+                            let clicked = ui
+                                .add_enabled_ui(compatible, |ui| {
+                                    ui.selectable_label(selected, &label)
+                                })
+                                .inner
+                                .clicked();
+                            if compatible && clicked {
                                 app.set_dirichlet_group(index, Some(choice.key.clone()));
                             }
                         }
@@ -1316,6 +1435,7 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
                     .labelled_by(label_id)
             },
         );
+        target_pick_controls(app, ui, TargetPickTarget::Dirichlet(index));
     } else {
         let mut node_text = app.dirichlet_node_text(index);
         let response = components::labeled_text_field(
@@ -1383,6 +1503,7 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let choices = app.surface_traction_group_choices();
     let errors = app.surface_traction_errors(index);
+    let pick_dimension = app.target_pick_dimension();
 
     inspector_section(ui, "Target");
     let selected = if spec.group.is_empty() {
@@ -1406,10 +1527,19 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
                         app.set_surface_traction_group(index, None);
                     }
                     for choice in &choices {
-                        if ui
-                            .selectable_label(spec.group == choice.key, &choice.label)
-                            .clicked()
-                        {
+                        let compatible =
+                            pick_dimension.is_none_or(|required| choice.dimension == required);
+                        let label = if compatible {
+                            choice.label.clone()
+                        } else {
+                            format!("{} (不可用)", choice.label)
+                        };
+                        let selected = spec.group == choice.key;
+                        let clicked = ui
+                            .add_enabled_ui(compatible, |ui| ui.selectable_label(selected, &label))
+                            .inner
+                            .clicked();
+                        if compatible && clicked {
                             app.set_surface_traction_group(index, Some(choice.key.clone()));
                         }
                     }
@@ -1418,6 +1548,7 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
                 .labelled_by(label_id)
         },
     );
+    target_pick_controls(app, ui, TargetPickTarget::SurfaceTraction(index));
 
     inspector_section(ui, "Traction");
     ui.label("Traction in global coordinates (N/m²)");
@@ -2260,6 +2391,35 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
         });
         ui.label("Drag: orbit · Right/Middle drag: pan · Scroll: zoom · F / Fit View: fit");
 
+        if let Some(pick) = app.target_pick() {
+            let target_label = match pick.target {
+                TargetPickTarget::Dirichlet(index) => format!("Dirichlet #{index}"),
+                TargetPickTarget::SurfaceTraction(index) => {
+                    format!("Surface Traction #{index}")
+                }
+            };
+            let mut cancel = false;
+            components::banner_with(ui, components::Tone::Info, |ui| {
+                let tokens = theme::tokens(ui.ctx());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "[拾取中] 视口目标拾取（{target_label}）：请在视口点击 dim {} 兼容边界 Physical Group；不兼容边界不可选。",
+                            pick.dimension
+                        ))
+                        .strong()
+                        .color(tokens.colors.text),
+                    );
+                    if components::secondary_button(ui, "取消拾取 (Esc)").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if cancel {
+                app.cancel_target_pick();
+            }
+        }
+
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let viewport_size = [rect.width() as f64, rect.height() as f64];
@@ -2286,6 +2446,20 @@ fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
                 if scroll.abs() > f32::EPSILON {
                     viewport.zoom(scroll as f64);
                 }
+            }
+        }
+        if app.is_picking_target() {
+            if response.hovered()
+                && !response.dragged()
+                && let Some(pointer) = response.hover_pos()
+            {
+                let local = [
+                    (pointer.x - rect.min.x) as f64,
+                    (pointer.y - rect.min.y) as f64,
+                ];
+                app.hover_target_pick(local, viewport_size);
+            } else if !response.hovered() {
+                app.clear_target_pick_hover();
             }
         }
         if response.clicked()

@@ -113,11 +113,20 @@ fn model_outline_groups_stages_physical_groups_and_collapses() {
             "expected stage section '{stage}'"
         );
     }
-    // Physical Groups are grouped by dimension with their raw names preserved.
+    // Physical Groups are grouped by dimension and show raw name + Geometry
+    // Descriptor + dim/tag.
     assert!(harness.query_by_label("Curves (dim 1)").is_some());
     assert!(harness.query_by_label("Surfaces (dim 2)").is_some());
-    assert!(harness.query_by_label("left (dim 1, tag 1)").is_some());
-    assert!(harness.query_by_label("domain (dim 2, tag 10)").is_some());
+    assert!(
+        harness
+            .query_by_label("left · 左侧边 (x≈0) (dim 1, tag 1)")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("domain · 域区域 (centroid x≈0.500, y≈0.500) (dim 2, tag 10)")
+            .is_some()
+    );
     for label in [
         "Material",
         "Boundary Conditions",
@@ -137,7 +146,9 @@ fn model_outline_groups_stages_physical_groups_and_collapses() {
 
     // Selecting an outline item updates the Inspector and the active stage.
     let left_index = group_index(harness.state(), "left");
-    harness.get_by_label("left (dim 1, tag 1)").click();
+    harness
+        .get_by_label("left · 左侧边 (x≈0) (dim 1, tag 1)")
+        .click();
     harness.run();
     assert_eq!(
         harness.state().selection(),
@@ -283,7 +294,7 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
     assert_eq!(harness.state().selection(), TreeSelection::Mesh);
 
     // Surface Traction requires confirmation as well.
-    harness.get_by_label("+ Surface Traction").click();
+    harness.get_by_label("+ Surface Traction").click_accesskit();
     harness.run();
     let traction_count = harness
         .state()
@@ -294,7 +305,9 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
         .len();
     assert_eq!(traction_count, 2);
     assert!(harness.query_by_label("Traction section").is_some());
-    harness.get_by_label("Delete Surface Traction").click();
+    harness
+        .get_by_label("Delete Surface Traction")
+        .click_accesskit();
     harness.run();
     assert_eq!(
         harness
@@ -320,7 +333,7 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
     );
 
     // Nodal Force requires confirmation as well.
-    harness.get_by_label("+ Nodal Force").click();
+    harness.get_by_label("+ Nodal Force").click_accesskit();
     harness.run();
     let nodal_count = harness
         .state()
@@ -331,7 +344,7 @@ fn inspector_forms_use_sections_units_errors_and_delete_confirmation() {
         .len();
     assert_eq!(nodal_count, 1);
     assert!(harness.query_by_label("Force section").is_some());
-    harness.get_by_label("Delete Nodal Force").click();
+    harness.get_by_label("Delete Nodal Force").click_accesskit();
     harness.run();
     assert_eq!(
         harness

@@ -238,6 +238,28 @@ impl Viewport {
             .map(ViewportEvent::SelectPhysicalGroup)
     }
 
+    /// Pick only a boundary Physical Group with the requested dimension.
+    ///
+    /// Nodes and incompatible groups are ignored; used by Viewport Target Pick.
+    pub fn pick_group_filtered(
+        &self,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+        dimension: usize,
+    ) -> Option<usize> {
+        if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        scene.pick_group_in_dimension(
+            &self.camera,
+            screen,
+            viewport_size,
+            scene::EDGE_PICK_TOLERANCE_PX,
+            dimension,
+        )
+    }
+
     /// Project a 0-based mesh node index to viewport point coordinates.
     pub fn project_node(&self, node_index: usize, viewport_size: [f64; 2]) -> Option<[f64; 2]> {
         let scene = self.scene.as_ref()?;
