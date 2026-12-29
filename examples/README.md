@@ -24,6 +24,7 @@
 |---|---|---|
 | 2D Q4 悬臂梁（线性，内置示例） | 2D `PlaneStress` / `LinearElastic` / Quad4 | [README.md](cantilever_q4/README.md) · [操作说明.md](cantilever_q4/操作说明.md) |
 | 3D Hex8 悬臂梁（线性） | 3D `ThreeDimensional` / `LinearElastic` / Hex8 | [README.md](cantilever_3d/README.md) · [操作说明.md](cantilever_3d/操作说明.md) |
+| 3D 浅拱屈曲模态演示（线性） | 3D `ThreeDimensional` / `LinearElastic` / Tet4（固定两端 + 向下体力，GUI 可打开） | [README.md](shallow_arch_buckling_3d/README.md) · [操作说明.md](shallow_arch_buckling_3d/操作说明.md) |
 | 2D STP 导入全流程（线性，内置示例） | 2D `PlaneStress` / `LinearElastic` / Tri3（GUI `生成 Mesh` 从 STP 生成） | [README.md](stp_plate_2d/README.md) · [操作说明.md](stp_plate_2d/操作说明.md) |
 | 3D STP 导入全流程（线性，内置示例） | 3D `ThreeDimensional` / `LinearElastic` / Tet4（GUI `生成 Mesh` 从 STP 生成） | [README.md](stp_box_3d/README.md) · [操作说明.md](stp_box_3d/操作说明.md) |
 | 2D Q4 塑性悬臂梁 | 2D `PlaneStrain` / `J2Plasticity` / Quad4（越过屈服） | [README.md](cantilever_plastic_2d/README.md) · [操作说明.md](cantilever_plastic_2d/操作说明.md) |

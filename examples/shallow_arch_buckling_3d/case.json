@@ -1,0 +1,37 @@
+{
+  "mesh_path": "mesh.msh",
+  "material": {
+    "youngs_modulus": 70000000000.0,
+    "poisson_ratio": 0.33,
+    "kind": "ThreeDimensional"
+  },
+  "dirichlet": [
+    {
+      "group": "left_support",
+      "components": [
+        0,
+        1,
+        2
+      ],
+      "value": 0.0
+    },
+    {
+      "group": "right_support",
+      "components": [
+        0,
+        1,
+        2
+      ],
+      "value": 0.0
+    }
+  ],
+  "surface_tractions": [],
+  "nodal_forces": [],
+  "body_force": [
+    0.0,
+    -20000000.0,
+    0.0
+  ],
+  "output_vtu": "shallow_arch_buckling_out.vtu",
+  "output_json": null
+}
