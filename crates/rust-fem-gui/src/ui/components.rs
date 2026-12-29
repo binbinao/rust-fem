@@ -220,10 +220,41 @@ pub fn collapsible_section<R>(
     default_open: bool,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> CollapsingResponse<R> {
-    CollapsingHeader::new(title)
+    let response = CollapsingHeader::new(title)
         .id_salt(id_salt)
         .default_open(default_open)
-        .show(ui, add_contents)
+        .show(ui, add_contents);
+    let accessible = title.to_string();
+    response.header_response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, accessible.as_str())
+    });
+    response
+}
+
+/// Aligned two-column key/value rows.
+///
+/// Each value label carries an accessible `"key: value"` name so assistive
+/// technology reads the complete pair while the visual columns stay aligned.
+pub fn key_value_rows(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    rows: &[(String, String)],
+) {
+    let tokens = theme::tokens(ui.ctx());
+    egui::Grid::new(id_salt)
+        .num_columns(2)
+        .spacing([tokens.spacing.md, tokens.spacing.xs])
+        .show(ui, |ui| {
+            for (key, value) in rows {
+                ui.label(RichText::new(key).color(tokens.colors.muted));
+                let accessible = format!("{key}: {value}");
+                let response = ui.label(RichText::new(value).color(tokens.colors.text));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str())
+                });
+                ui.end_row();
+            }
+        });
 }
 
 /// Horizontal filter tabs; returns true when the selection changed.
