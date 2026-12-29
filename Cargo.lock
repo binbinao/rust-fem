@@ -3308,6 +3308,7 @@ dependencies = [
  "pollster",
  "rfd",
  "rust-fem",
+ "serde",
  "serde_json",
 ]
 

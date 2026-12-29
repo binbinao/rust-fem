@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use rust_fem_gui::app::AppState;
+use rust_fem_gui::theme;
 use rust_fem_gui::ui;
 use rust_fem_gui::viewport;
 
@@ -13,9 +14,10 @@ impl PrePostApp {
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
             viewport::install_gpu(render_state);
         }
-        Self {
-            state: AppState::new(),
-        }
+        let state = AppState::new();
+        rust_fem_gui::fonts::install(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, state.theme_preference());
+        Self { state }
     }
 }
 
