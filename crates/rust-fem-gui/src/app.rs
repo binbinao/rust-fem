@@ -17,6 +17,7 @@ use rust_fem::validation::{ValidationDetail, ValidationIssue, ValidationTarget, 
 
 use crate::bc_loads::BcFormDraft;
 use crate::diagnostics;
+use crate::examples::{self, BUNDLED_EXAMPLES, BundledExample, BundledExamples};
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
 use crate::mesh_generate;
@@ -25,6 +26,7 @@ use crate::mesh_metrics::{self, MeshMetrics};
 use crate::mesh_prepare::{self, PreparedMesh};
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::project_io;
+use crate::recent::{RecentStore, record_recent_path};
 use crate::results::{
     RangeMode, ResultCache, ResultDisplayState, ResultField, ResultProbe, ScaleMode,
     effective_scale, parse_custom_scale, parse_manual_range, validate_result,
@@ -94,6 +96,80 @@ pub enum DirtyDecision {
     Save,
     Discard,
     Cancel,
+}
+
+/// Input classification for the unified Start from CAD/Mesh flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartInputKind {
+    Cad,
+    Mesh,
+}
+
+impl StartInputKind {
+    /// Classify a supported input path by extension (case-insensitive).
+    pub fn detect(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "msh" => Some(Self::Mesh),
+            "stp" | "step" | "brep" | "geo" => Some(Self::Cad),
+            _ => None,
+        }
+    }
+}
+
+/// Resolution of an `Open Example` conflict when the destination already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExampleConflictDecision {
+    OpenExisting,
+    CopyFresh,
+    Cancel,
+}
+
+/// Pending `Open Example` conflict between bundled resources and a user copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExampleConflict {
+    pub name: String,
+    pub source: PathBuf,
+    pub destination: PathBuf,
+}
+
+/// Read-only Gmsh Prerequisite status shown on the Start Screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GmshPrerequisiteStatus {
+    Available(PathBuf),
+    Missing,
+}
+
+impl GmshPrerequisiteStatus {
+    pub fn is_available(&self) -> bool {
+        matches!(self, Self::Available(_))
+    }
+
+    /// Chinese-first status line with install guidance when Gmsh is missing.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Available(program) => {
+                format!("Gmsh 外部前提: 已就绪 — {}", program.display())
+            }
+            Self::Missing => format!(
+                "Gmsh 外部前提: 未找到 — 请安装 Gmsh (>= {})：`brew install gmsh`，或将 `RUST_FEM_GMSH` 设置为可执行文件路径",
+                gmsh::MIN_GMSH_VERSION
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct StartCadMeshDialog {
+    case_path_text: String,
+    input_path_text: String,
+    mesh_size_text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartSuccessTarget {
+    CadSetupMaterial,
+    MeshStep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -316,8 +392,13 @@ pub enum MeshJobKind {
 
 #[derive(Debug, Clone, PartialEq)]
 enum PendingOverwriteAction {
-    Import,
-    Generate { max_element_size: Option<f64> },
+    Import {
+        start_success: Option<StartSuccessTarget>,
+    },
+    Generate {
+        max_element_size: Option<f64>,
+        start_success: Option<StartSuccessTarget>,
+    },
 }
 
 /// Overwrite confirmation for an imported or generated Mesh whose file name
@@ -364,6 +445,7 @@ struct PendingMeshJob {
     input: PathBuf,
     target: PathBuf,
     start_step_revision: u64,
+    start_success: Option<StartSuccessTarget>,
 }
 
 /// Progress shown while a background Solve job is running.
@@ -418,6 +500,15 @@ pub struct AppState {
     open_cancelling: bool,
     close_approved: bool,
     should_close: bool,
+    recent_store: Option<RecentStore>,
+    recent_cases: Vec<PathBuf>,
+    examples: BundledExamples,
+    examples_destination_root: Option<PathBuf>,
+    example_picker_open: bool,
+    example_conflict: Option<ExampleConflict>,
+    start_cad_mesh_dialog: Option<StartCadMeshDialog>,
+    start_cad_mesh_error: Option<String>,
+    gmsh_status: GmshPrerequisiteStatus,
 }
 
 impl Default for AppState {
@@ -433,12 +524,17 @@ impl AppState {
             .as_ref()
             .map(PreferencesStore::load)
             .unwrap_or_default();
-        Self::with_runner_gmsh_and_preferences(
+        let mut state = Self::with_runner_gmsh_and_preferences(
             Box::new(ThreadJobRunner),
             GmshConfig::from_env(),
             preferences,
             store,
-        )
+        );
+        if let Some(recent_store) = RecentStore::at_default_path() {
+            state.recent_cases = recent_store.load_and_prune();
+            state.recent_store = Some(recent_store);
+        }
+        state
     }
 
     pub fn with_job_runner(runner: Box<dyn JobRunner>) -> Self {
@@ -466,6 +562,10 @@ impl AppState {
         preferences: Preferences,
         preferences_store: Option<PreferencesStore>,
     ) -> Self {
+        let gmsh_status = match gmsh::discover_gmsh(&gmsh_config) {
+            Ok(program) => GmshPrerequisiteStatus::Available(program),
+            Err(_) => GmshPrerequisiteStatus::Missing,
+        };
         Self {
             project: None,
             selection: TreeSelection::Mesh,
@@ -500,7 +600,35 @@ impl AppState {
             open_cancelling: false,
             close_approved: false,
             should_close: false,
+            recent_store: None,
+            recent_cases: Vec::new(),
+            examples: BundledExamples::from_environment(),
+            examples_destination_root: examples::default_examples_destination_root(),
+            example_picker_open: false,
+            example_conflict: None,
+            start_cad_mesh_dialog: None,
+            start_cad_mesh_error: None,
+            gmsh_status,
         }
+    }
+
+    /// Inject the Recent Case JSON store path (tests use a temporary directory).
+    pub fn with_recent_store_path(mut self, path: impl Into<PathBuf>) -> Self {
+        let store = RecentStore::new(path);
+        self.recent_cases = store.load_and_prune();
+        self.recent_store = Some(store);
+        self
+    }
+
+    /// Inject bundled-example resource and user destination roots for tests.
+    pub fn with_examples_paths(
+        mut self,
+        source_root: impl Into<PathBuf>,
+        destination_root: impl Into<PathBuf>,
+    ) -> Self {
+        self.examples = BundledExamples::new(source_root);
+        self.examples_destination_root = Some(destination_root.into());
+        self
     }
 
     pub fn theme_preference(&self) -> ThemePreference {
@@ -540,6 +668,379 @@ impl AppState {
                     path.display()
                 ),
             );
+        }
+    }
+
+    // ---- Start Screen: Gmsh Prerequisite ----
+
+    pub fn gmsh_status(&self) -> &GmshPrerequisiteStatus {
+        &self.gmsh_status
+    }
+
+    pub fn gmsh_available(&self) -> bool {
+        self.gmsh_status.is_available()
+    }
+
+    // ---- Start Screen: Recent Cases ----
+
+    pub fn recent_cases(&self) -> &[PathBuf] {
+        &self.recent_cases
+    }
+
+    pub fn recent_store_path(&self) -> Option<&Path> {
+        self.recent_store.as_ref().map(RecentStore::path)
+    }
+
+    fn persist_recent(&mut self) {
+        let error = match self.recent_store.as_ref() {
+            Some(store) => store
+                .save(&self.recent_cases)
+                .err()
+                .map(|error| (store.path().to_path_buf(), error)),
+            None => None,
+        };
+        if let Some((path, error)) = error {
+            self.push_diagnostic(
+                DiagnosticSeverity::Warning,
+                format!(
+                    "Failed to save recent cases to '{}': {error}",
+                    path.display()
+                ),
+            );
+        }
+    }
+
+    /// Record an Analysis Case as the newest Recent Case and persist the list.
+    pub fn record_recent_case(&mut self, path: impl AsRef<Path>) {
+        record_recent_path(&mut self.recent_cases, path.as_ref());
+        self.persist_recent();
+    }
+
+    /// Clear the Recent Case list and persist the empty list.
+    pub fn clear_recent_cases(&mut self) {
+        self.recent_cases.clear();
+        let error = match self.recent_store.as_ref() {
+            Some(store) => store
+                .clear()
+                .err()
+                .map(|error| (store.path().to_path_buf(), error)),
+            None => None,
+        };
+        if let Some((path, error)) = error {
+            self.push_diagnostic(
+                DiagnosticSeverity::Warning,
+                format!(
+                    "Failed to clear recent cases at '{}': {error}",
+                    path.display()
+                ),
+            );
+        }
+    }
+
+    /// Open a Recent Case by list index, pruning it when the file disappeared.
+    pub fn open_recent_case_at(&mut self, index: usize) -> bool {
+        let Some(path) = self.recent_cases.get(index).cloned() else {
+            return false;
+        };
+        if !path.is_file() {
+            self.recent_cases.remove(index);
+            self.persist_recent();
+            self.push_error(format!(
+                "Recent Analysis Case '{}' no longer exists",
+                path.display()
+            ));
+            return false;
+        }
+        self.request_open_case(path);
+        true
+    }
+
+    // ---- Start Screen: Bundled Examples ----
+
+    pub fn bundled_examples(&self) -> &'static [BundledExample] {
+        &BUNDLED_EXAMPLES
+    }
+
+    pub fn bundled_example_dir(&self, name: &str) -> Option<PathBuf> {
+        self.examples.dir(name)
+    }
+
+    pub fn examples_source_root(&self) -> &Path {
+        self.examples.root()
+    }
+
+    pub fn examples_destination_root(&self) -> Option<&Path> {
+        self.examples_destination_root.as_deref()
+    }
+
+    pub fn example_picker_open(&self) -> bool {
+        self.example_picker_open
+    }
+
+    pub fn open_example_picker(&mut self) {
+        self.example_picker_open = true;
+    }
+
+    pub fn close_example_picker(&mut self) {
+        self.example_picker_open = false;
+    }
+
+    pub fn example_conflict(&self) -> Option<&ExampleConflict> {
+        self.example_conflict.as_ref()
+    }
+
+    /// Request opening a Bundled Example. Copies to the user examples
+    /// directory, or raises conflict handling when the destination exists.
+    pub fn request_open_example(&mut self, name: &str) -> bool {
+        if self.reject_while_solving("open a Bundled Example")
+            || self.reject_while_loading("open a Bundled Example")
+        {
+            return false;
+        }
+        if self.is_mesh_job_running() {
+            self.push_error("Cannot open a Bundled Example while a Mesh operation is in progress");
+            return false;
+        }
+        let Some(source) = self.examples.dir(name) else {
+            self.push_error(format!(
+                "Bundled Example '{name}' is missing from resources '{}'",
+                self.examples.root().display()
+            ));
+            return false;
+        };
+        let Some(destination_root) = self.examples_destination_root.clone() else {
+            self.push_error("Cannot resolve ~/Documents/rust-fem/examples: HOME is not set");
+            return false;
+        };
+        self.example_picker_open = false;
+        let destination = destination_root.join(name);
+        if destination.exists() {
+            self.example_conflict = Some(ExampleConflict {
+                name: name.to_string(),
+                source,
+                destination,
+            });
+            return true;
+        }
+        self.copy_and_open_example(&source, &destination)
+    }
+
+    fn copy_and_open_example(&mut self, source: &Path, destination: &Path) -> bool {
+        if let Err(error) = examples::copy_example_tree(source, destination) {
+            self.push_error(format!(
+                "Failed to copy Bundled Example to '{}': {error}",
+                destination.display()
+            ));
+            return false;
+        }
+        let case_path = destination.join("case.json");
+        if !case_path.is_file() {
+            self.push_error(format!(
+                "Bundled Example copy '{}' does not contain case.json",
+                destination.display()
+            ));
+            return false;
+        }
+        self.request_open_case(case_path);
+        true
+    }
+
+    /// Resolve an existing-destination `Open Example` conflict.
+    pub fn resolve_example_conflict(&mut self, decision: ExampleConflictDecision) {
+        let Some(conflict) = self.example_conflict.take() else {
+            return;
+        };
+        match decision {
+            ExampleConflictDecision::Cancel => {
+                self.push_info(format!(
+                    "Bundled Example copy cancelled: '{}' exists",
+                    conflict.destination.display()
+                ));
+            }
+            ExampleConflictDecision::OpenExisting => {
+                let case_path = conflict.destination.join("case.json");
+                if !case_path.is_file() {
+                    self.push_error(format!(
+                        "Existing example directory '{}' does not contain case.json",
+                        conflict.destination.display()
+                    ));
+                    return;
+                }
+                self.request_open_case(case_path);
+            }
+            ExampleConflictDecision::CopyFresh => {
+                self.copy_and_open_example(&conflict.source, &conflict.destination);
+            }
+        }
+    }
+
+    // ---- Start Screen: Start from CAD/Mesh ----
+
+    pub fn start_cad_mesh_dialog_open(&self) -> bool {
+        self.start_cad_mesh_dialog.is_some()
+    }
+
+    pub fn open_start_cad_mesh_dialog(&mut self) {
+        if self.reject_while_solving("start from CAD/Mesh")
+            || self.reject_while_loading("start from CAD/Mesh")
+        {
+            return;
+        }
+        if self.is_mesh_job_running() {
+            self.push_error("Cannot start from CAD/Mesh while a Mesh operation is in progress");
+            return;
+        }
+        self.start_cad_mesh_dialog = Some(StartCadMeshDialog::default());
+        self.start_cad_mesh_error = None;
+    }
+
+    pub fn close_start_cad_mesh_dialog(&mut self) {
+        self.start_cad_mesh_dialog = None;
+    }
+
+    pub fn start_cad_mesh_case_path_text(&self) -> &str {
+        self.start_cad_mesh_dialog
+            .as_ref()
+            .map(|dialog| dialog.case_path_text.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn set_start_cad_mesh_case_path_text(&mut self, text: impl Into<String>) {
+        if let Some(dialog) = &mut self.start_cad_mesh_dialog {
+            dialog.case_path_text = text.into();
+        }
+        self.start_cad_mesh_error = None;
+    }
+
+    pub fn start_cad_mesh_input_path_text(&self) -> &str {
+        self.start_cad_mesh_dialog
+            .as_ref()
+            .map(|dialog| dialog.input_path_text.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn set_start_cad_mesh_input_path_text(&mut self, text: impl Into<String>) {
+        if let Some(dialog) = &mut self.start_cad_mesh_dialog {
+            dialog.input_path_text = text.into();
+        }
+        self.start_cad_mesh_error = None;
+    }
+
+    pub fn start_cad_mesh_size_text(&self) -> &str {
+        self.start_cad_mesh_dialog
+            .as_ref()
+            .map(|dialog| dialog.mesh_size_text.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn set_start_cad_mesh_size_text(&mut self, text: impl Into<String>) {
+        if let Some(dialog) = &mut self.start_cad_mesh_dialog {
+            dialog.mesh_size_text = text.into();
+        }
+        self.start_cad_mesh_error = None;
+    }
+
+    pub fn start_cad_mesh_error(&self) -> Option<&str> {
+        self.start_cad_mesh_error.as_deref()
+    }
+
+    pub fn start_cad_mesh_input_kind(&self) -> Option<StartInputKind> {
+        let input = self.start_cad_mesh_input_path_text().trim();
+        if input.is_empty() {
+            return None;
+        }
+        StartInputKind::detect(Path::new(input))
+    }
+
+    fn set_start_cad_mesh_error(&mut self, message: impl Into<String>) {
+        self.start_cad_mesh_error = Some(message.into());
+    }
+
+    /// Confirm the guided Start from CAD/Mesh modal.
+    ///
+    /// A new empty Analysis Case is created from the chosen `case.json` path
+    /// before the existing background Mesh job starts; any validation or job
+    /// failure therefore leaves a clean empty project plus structured
+    /// diagnostics. Returns `true` when a background job or overwrite prompt
+    /// was started.
+    pub fn confirm_start_cad_mesh(&mut self) -> bool {
+        let Some(dialog) = self.start_cad_mesh_dialog.clone() else {
+            return false;
+        };
+        if self.reject_while_solving("start from CAD/Mesh")
+            || self.reject_while_loading("start from CAD/Mesh")
+        {
+            return false;
+        }
+        if self.is_mesh_job_running() {
+            self.set_start_cad_mesh_error("Mesh 操作进行中，请等待完成后重试");
+            self.push_error("Cannot start from CAD/Mesh while a Mesh operation is in progress");
+            return false;
+        }
+        if self.is_dirty() {
+            self.set_start_cad_mesh_error("当前 Analysis Case 有未保存修改，请先保存或处理");
+            self.push_error(
+                "Cannot start from CAD/Mesh while the current Analysis Case has unsaved changes",
+            );
+            return false;
+        }
+        let case_text = dialog.case_path_text.trim();
+        let input_text = dialog.input_path_text.trim();
+        if case_text.is_empty() {
+            self.set_start_cad_mesh_error("请选择新 case.json 保存路径");
+            return false;
+        }
+        if input_text.is_empty() {
+            self.set_start_cad_mesh_error("请选择输入文件（.stp/.step/.brep/.geo/.msh）");
+            return false;
+        }
+        let case_path = PathBuf::from(case_text);
+        if case_path.file_name().is_none() || case_path.is_dir() {
+            self.set_start_cad_mesh_error("case.json 路径需要指向一个文件");
+            return false;
+        }
+        let input = PathBuf::from(input_text);
+        let kind = StartInputKind::detect(&input);
+        self.start_cad_mesh_dialog = None;
+        self.new_case_at(&case_path);
+        match kind {
+            Some(StartInputKind::Mesh) => {
+                self.generate_max_size_text.clear();
+                if self.request_import_mesh_with_success(input, Some(StartSuccessTarget::MeshStep))
+                {
+                    true
+                } else {
+                    self.set_start_cad_mesh_error("Mesh 导入未能启动，请查看 Diagnostics");
+                    false
+                }
+            }
+            Some(StartInputKind::Cad) => {
+                self.generate_max_size_text = dialog.mesh_size_text.trim().to_string();
+                if let Err(error) = self.parse_generate_max_size() {
+                    let error = GmshError::InvalidParameter(error);
+                    self.push_gmsh_error("Start from CAD/Mesh failed", &error);
+                    self.set_start_cad_mesh_error(error.to_string());
+                    return false;
+                }
+                if self.request_generate_mesh_with_success(
+                    input,
+                    Some(StartSuccessTarget::CadSetupMaterial),
+                ) {
+                    true
+                } else {
+                    self.set_start_cad_mesh_error("Mesh 生成未能启动，请查看 Diagnostics");
+                    false
+                }
+            }
+            None => {
+                let error = GmshError::UnsupportedGeometry(format!(
+                    "unsupported input '{}': Start from CAD/Mesh accepts .stp/.step/.brep/.geo/.msh",
+                    input.display()
+                ));
+                self.push_gmsh_error("Start from CAD/Mesh failed", &error);
+                self.set_start_cad_mesh_error(error.to_string());
+                false
+            }
         }
     }
 
@@ -1769,25 +2270,33 @@ impl AppState {
     /// If the target file name already exists in the project directory (and is
     /// not the same file as the input), an overwrite prompt is raised first.
     pub fn request_import_mesh(&mut self, input: impl Into<PathBuf>) {
+        let _ = self.request_import_mesh_with_success(input, None);
+    }
+
+    fn request_import_mesh_with_success(
+        &mut self,
+        input: impl Into<PathBuf>,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let input = input.into();
         if self.reject_while_solving("import a Mesh") {
-            return;
+            return false;
         }
         if self.is_loading_mesh() {
             self.push_error("Cannot import a Mesh while a Mesh is loading");
-            return;
+            return false;
         }
         if self.is_importing_mesh() {
             self.push_error("Cannot import a Mesh while a Mesh import is in progress");
-            return;
+            return false;
         }
         if self.is_generating_mesh() {
             self.push_error("Cannot import a Mesh while a Mesh generation is in progress");
-            return;
+            return false;
         }
         if self.project.is_none() {
             self.push_error("Cannot import a Mesh: open or create an Analysis Case first");
-            return;
+            return false;
         }
         if !input.is_file() {
             let error = GmshError::Io(format!(
@@ -1795,11 +2304,11 @@ impl AppState {
                 input.display()
             ));
             self.push_gmsh_error("", &error);
-            return;
+            return false;
         }
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
             self.push_error("Cannot import a Mesh: input path has no file name");
-            return;
+            return false;
         };
         let project_dir = self.project_dir();
         let target = project_dir.join(&file_name);
@@ -1808,12 +2317,12 @@ impl AppState {
                 input,
                 target,
                 project_dir,
-                action: PendingOverwriteAction::Import,
+                action: PendingOverwriteAction::Import { start_success },
             });
-            return;
+            return true;
         }
         let allow_overwrite = target.exists();
-        self.start_import_mesh(input, project_dir, allow_overwrite);
+        self.start_import_mesh(input, project_dir, allow_overwrite, start_success)
     }
 
     /// Request generating a Mesh from STEP/STP, BREP, or `.geo`.
@@ -1822,36 +2331,44 @@ impl AppState {
     /// draft (empty = Gmsh auto). Validation and overwrite confirmation happen
     /// before a background job is submitted.
     pub fn request_generate_mesh(&mut self, geometry: impl Into<PathBuf>) {
+        let _ = self.request_generate_mesh_with_success(geometry, None);
+    }
+
+    fn request_generate_mesh_with_success(
+        &mut self,
+        geometry: impl Into<PathBuf>,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let geometry = geometry.into();
         if self.reject_while_solving("generate a Mesh") {
-            return;
+            return false;
         }
         if self.is_loading_mesh() {
             self.push_error("Cannot generate a Mesh while a Mesh is loading");
-            return;
+            return false;
         }
         if self.is_importing_mesh() {
             self.push_error("Cannot generate a Mesh while a Mesh import is in progress");
-            return;
+            return false;
         }
         if self.is_generating_mesh() {
             self.push_error("Cannot generate a Mesh while a Mesh generation is in progress");
-            return;
+            return false;
         }
         if self.project.is_none() {
             self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
-            return;
+            return false;
         }
         let max_element_size = match self.parse_generate_max_size() {
             Ok(value) => value,
             Err(error) => {
                 self.push_error(format!("Cannot generate Mesh: {error}"));
-                return;
+                return false;
             }
         };
         if let Err(error) = gmsh::classify_geometry(&geometry) {
             self.push_gmsh_error("Mesh generation failed", &error);
-            return;
+            return false;
         }
         if !geometry.is_file() {
             let error = GmshError::Io(format!(
@@ -1859,7 +2376,7 @@ impl AppState {
                 geometry.display()
             ));
             self.push_gmsh_error("Mesh generation failed", &error);
-            return;
+            return false;
         }
         let project_dir = self.project_dir();
         let (target, _relative) =
@@ -1867,7 +2384,7 @@ impl AppState {
                 Ok(target) => target,
                 Err(error) => {
                     self.push_gmsh_error("Mesh generation failed", &error);
-                    return;
+                    return false;
                 }
             };
         self.generate_dialog_open = false;
@@ -1876,11 +2393,20 @@ impl AppState {
                 input: geometry,
                 target,
                 project_dir,
-                action: PendingOverwriteAction::Generate { max_element_size },
+                action: PendingOverwriteAction::Generate {
+                    max_element_size,
+                    start_success,
+                },
             });
-            return;
+            return true;
         }
-        self.start_generate_mesh(geometry, project_dir, max_element_size, false);
+        self.start_generate_mesh(
+            geometry,
+            project_dir,
+            max_element_size,
+            false,
+            start_success,
+        )
     }
 
     /// Resolve the overwrite confirmation for import or mesh generation.
@@ -1890,7 +2416,7 @@ impl AppState {
         };
         if !overwrite {
             let operation = match pending.action {
-                PendingOverwriteAction::Import => "Mesh import",
+                PendingOverwriteAction::Import { .. } => "Mesh import",
                 PendingOverwriteAction::Generate { .. } => "Mesh generation",
             };
             self.push_info(format!(
@@ -1900,15 +2426,20 @@ impl AppState {
             return;
         }
         match pending.action {
-            PendingOverwriteAction::Import => {
-                self.start_import_mesh(pending.input, pending.project_dir, true);
+            PendingOverwriteAction::Import { start_success } => {
+                let _ =
+                    self.start_import_mesh(pending.input, pending.project_dir, true, start_success);
             }
-            PendingOverwriteAction::Generate { max_element_size } => {
-                self.start_generate_mesh(
+            PendingOverwriteAction::Generate {
+                max_element_size,
+                start_success,
+            } => {
+                let _ = self.start_generate_mesh(
                     pending.input,
                     pending.project_dir,
                     max_element_size,
                     true,
+                    start_success,
                 );
             }
         }
@@ -1923,15 +2454,21 @@ impl AppState {
             .to_path_buf()
     }
 
-    fn start_import_mesh(&mut self, input: PathBuf, project_dir: PathBuf, allow_overwrite: bool) {
+    fn start_import_mesh(
+        &mut self,
+        input: PathBuf,
+        project_dir: PathBuf,
+        allow_overwrite: bool,
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let Some(project) = self.project.as_ref() else {
             self.push_error("Cannot import a Mesh: open or create an Analysis Case first");
-            return;
+            return false;
         };
         let case_path = project.case_path.clone();
         let Some(file_name) = input.file_name().map(ToOwned::to_owned) else {
             self.push_error("Cannot import a Mesh: input path has no file name");
-            return;
+            return false;
         };
         let target = project_dir.join(file_name);
         let input_for_worker = input.clone();
@@ -1967,6 +2504,7 @@ impl AppState {
             input: input.clone(),
             target,
             start_step_revision: self.step_revision,
+            start_success,
         });
         self.mesh_task_state = Some(MeshTaskState {
             kind: MeshJobKind::Import,
@@ -1975,6 +2513,7 @@ impl AppState {
             cancelling: false,
         });
         self.push_info(format!("Importing Mesh: {}", input.display()));
+        true
     }
 
     fn start_generate_mesh(
@@ -1983,10 +2522,11 @@ impl AppState {
         project_dir: PathBuf,
         max_element_size: Option<f64>,
         allow_overwrite: bool,
-    ) {
+        start_success: Option<StartSuccessTarget>,
+    ) -> bool {
         let Some(project) = self.project.as_ref() else {
             self.push_error("Cannot generate a Mesh: open or create an Analysis Case first");
-            return;
+            return false;
         };
         let case_path = project.case_path.clone();
         let (target, _relative) =
@@ -1994,7 +2534,7 @@ impl AppState {
                 Ok(target) => target,
                 Err(error) => {
                     self.push_gmsh_error("Mesh generation failed", &error);
-                    return;
+                    return false;
                 }
             };
         let geometry_for_worker = geometry.clone();
@@ -2031,6 +2571,7 @@ impl AppState {
             input: geometry.clone(),
             target,
             start_step_revision: self.step_revision,
+            start_success,
         });
         self.mesh_task_state = Some(MeshTaskState {
             kind: MeshJobKind::Generate,
@@ -2039,6 +2580,7 @@ impl AppState {
             cancelling: false,
         });
         self.push_info(format!("Generating Mesh from {}", geometry.display()));
+        true
     }
 
     /// Request cancellation of the running Mesh import or generation job.
@@ -2374,6 +2916,7 @@ impl AppState {
         } else {
             self.select(TreeSelection::Mesh);
         }
+        self.record_recent_case(&pending.case_path);
         self.push_info(format!(
             "Opened Analysis Case: {}",
             pending.case_path.display()
@@ -2515,7 +3058,17 @@ impl AppState {
             "Mesh loaded: {node_count} nodes / {element_count} elements — run Check Model"
         ));
         if auto_advance {
-            self.auto_advance_step(WorkflowStep::Setup);
+            match pending.start_success {
+                Some(StartSuccessTarget::CadSetupMaterial) => {
+                    self.auto_advance_step(WorkflowStep::Setup);
+                    self.select(TreeSelection::Material);
+                }
+                Some(StartSuccessTarget::MeshStep) => {
+                    self.auto_advance_step(WorkflowStep::Mesh);
+                    self.select(TreeSelection::Mesh);
+                }
+                None => self.auto_advance_step(WorkflowStep::Setup),
+            }
         }
     }
 
@@ -2650,6 +3203,7 @@ impl AppState {
             project.config = config;
             project.dirty = false;
         }
+        self.record_recent_case(&case_path);
         self.push_info(format!("Saved Analysis Case: {}", case_path.display()));
         Ok(())
     }
@@ -2672,6 +3226,7 @@ impl AppState {
             project.case_path = target_path.clone();
             project.dirty = false;
         }
+        self.record_recent_case(&target_path);
         self.push_info(format!("Saved Analysis Case As: {}", target_path.display()));
         Ok(())
     }
