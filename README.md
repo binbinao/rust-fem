@@ -31,7 +31,7 @@ A verified 2D/3D linear-elastic, linear shell, small-strain contact, and nonline
   - Phase-Field Fracture: stdout JSON extends the `AnalysisReport` fields with `n_load_steps`, `n_staggers`, `n_cutbacks`, `final_load_factor`, `max_damage`, and `load_steps` (per converged step: `load_factor`, `staggers`, `max_damage`, `relative_residual`, `displacement_increment_norm`, `max_displacement_norm`). The final converged state is written to VTU with reference-configuration nodes, `Displacement`, `NodalVonMises` (from degraded stress), and `Damage`; optional `output_json` preserves `u_full`, `reaction_sum`, and `n_free_dof`, and adds `nodal_damage`. The History Field is never written. Phase 1/2 output shapes remain unchanged.
   - Shell: stdout JSON extends the `AnalysisReport` fields with `shell_element_count`, `shell_dof_per_node` (6), `shell_n_total_dof`, `shell_n_free_dof`, `shell_final_residual`, `shell_thickness`, and `shell_pressure`; `n_total_dof = 6 * n_nodes` and `max_displacement_norm` uses translation magnitude only (rotations are reported separately). The final VTU writes 3-component `Displacement` and `Rotation` point data (no `NodalVonMises`, stress resultants, or shell internal forces). Optional `output_json` writes `u_full` (length `6 * n_nodes`, node-interleaved `[u_x, u_y, u_z, θ_x, θ_y, θ_z]`), `reaction_sum`, `n_free_dof`, and `shell` metadata (`n_elements`, `n_nodes`, `n_total_dof`, `dof_per_node`, `thickness`, `pressure`).
   - Contact: stdout JSON extends the `AnalysisReport` fields with `n_load_steps`, `n_newton_iterations`, `n_cutbacks`, `final_load_factor`, `load_steps`, and `contact` (`n_contact_pairs`, final `n_active_contacts`, `max_penetration`, and per-converged-step `load_steps` with `n_active_contacts`/`max_penetration` aligned to the main load steps). The final VTU adds node scalar `ContactPressure` point data after `Displacement`/`NodalVonMises` (and after `EquivalentPlasticStrain` for J2). Optional `output_json` preserves `u_full`, `reaction_sum`, and `n_free_dof`, and adds `nodal_contact_pressure` (length `n_nodes`, zero on free/inactive nodes) and `contact`; `LinearElastic` contact omits `nodal_equivalent_plastic_strain`, while J2 contact retains it. Non-contact outputs omit both contact fields and remain byte-compatible.
-- **Desktop GUI (`rust-fem Pre-Post`):** Phase 1 linear workflow is preserved (open, edit, save, Check Model, Solve, Results, node probe). In Phase 2 the GUI remains linear-only: opening a nonlinear `case.json` (`material.model` = `J2Plasticity` or `NeoHookean`) displays a diagnostic telling the user to run it with the CLI and leaves the current project unchanged. In Phase 3 the GUI remains linear-only and CLI-only for phase-field: opening a `case.json` with a top-level `fracture` block is safely rejected before modifying the current project or writing files, with a diagnostic stating that Phase-Field Fracture only supports the `rust-fem` CLI. Phase-Field editing, solving, and visualization are not provided in the GUI. In Phase 4B, opening a shell `case.json` (`material.kind = "Shell"` or a top-level `shell` block) is similarly rejected before modifying the current project or writing files, with a diagnostic stating that shell analyses only support the `rust-fem` CLI; shell editing, solving, and visualization are not provided in the GUI. In Phase 4C, opening a `case.json` with a top-level `contact` block is similarly rejected before modifying the current project or writing files, with a diagnostic stating that contact analyses only support the `rust-fem` CLI; contact editing, solving, and visualization are not provided in the GUI.
+- **Desktop GUI (`rust-fem Pre-Post`):** Chinese-first, workflow-guided **Pre/Post Workbench** for the existing linear-elastic workflow. A **Start Screen** offers `新建 Analysis Case` / `打开 Analysis Case` / `打开示例` (bundled Examples copied to `~/Documents/rust-fem/examples/<name>`) / `从 CAD / Mesh 开始…`, recent cases (max 8) and read-only Gmsh availability status. The workspace uses a compact App Bar with project identity/`已保存`/`未保存`, a non-blocking four-step Workflow Stepper (`Mesh → Setup → Solve → Results`), step-specific primary actions, Save and a Dark/Light/System theme toggle; the left Model Outline is grouped by workflow stage, the right Inspector is context-sensitive, and a collapsible Diagnostics Drawer (collapsed by default), context Step Blocker banner, Results sections (`显示`, `探针`, `Analysis Report`), compact viewport legend with Min/Max node controls, and viewport navigation (`适配`/`F`, `前视`/`顶视`/`右视`/`等轴测` (Front/Top/Right/Iso) or `XY` in 2D, XYZ orientation gizmo, 2D scale reference) keep the existing open/edit/save/Check Model/Solve/Results/node-probe workflow. Physical Groups display read-only Geometry Descriptors alongside raw names and support filtering plus `从视口拾取` (Viewport Target Pick) for Dirichlet/Surface Traction targets. UI copy is Chinese-first while retaining canonical English domain terms, and a bundled Noto Sans SC fallback font (SIL OFL 1.1, see `NOTICE`) renders CJK text. Nonlinear (`J2Plasticity`/`NeoHookean`), Phase-Field Fracture (`fracture`), shell (`material.kind = "Shell"`/`shell`) and contact (`contact`) cases remain CLI-only and are safely rejected with a localized diagnostic before modifying the current project or files. GUI preferences/recent cases persist under `~/Library/Application Support/rust-fem Pre-Post/`; core, CLI, `case.json`, VTU/JSON and solver contracts are unchanged.
 
 ## Quickstart (CLI)
 
@@ -76,6 +76,55 @@ cargo build --release --locked
 ```
 
 Relative paths in `case.json` (`mesh_path`, `output_vtu`, `output_json`) are resolved relative to the directory containing `case.json`. The CLI dispatches automatically: a top-level `fracture` block uses the Phase 3 phase-field path; shell cases (`material.kind = "Shell"` or a top-level `shell` block) use the Phase 4B linear shell path; cases with a top-level `contact` block use the Phase 4C load-stepped active-set contact path (CLI-only, GUI safe rejection); otherwise without `fracture`, `LinearElastic` (or omitted `material.model`) uses the Phase 1 linear path and `J2Plasticity` / `NeoHookean` use the Phase 2 nonlinear path. Validation and solve failures exit non-zero and write no partial output files.
+
+## Desktop GUI (`rust-fem Pre-Post`)
+
+Run the desktop Pre/Post Workbench from the repository root:
+
+```bash
+cargo run --release --locked -p rust-fem-gui
+```
+
+Or build the packaged macOS `.app` + `.dmg` (ad-hoc signed, arm64, macOS 11.0+; Gmsh CLI >= 4.0 is external and never bundled):
+
+```bash
+cargo install cargo-packager --version 0.11.8 --locked
+cargo packager --release -p rust-fem-gui
+```
+
+The packaged bundle ships `Contents/Resources/examples/cantilever_q4`, `Contents/Resources/examples/stp_plate_2d`, `Contents/Resources/examples/stp_box_3d`, and font attribution under `Contents/Resources/assets/fonts/NotoSansSC-VF.ttf`, `Contents/Resources/assets/fonts/OFL.txt`, and `Contents/Resources/NOTICE`.
+
+### Start Screen, bundled examples and recent cases
+
+- With no Analysis Case open, the **Start Screen** shows `新建 Analysis Case`, `打开 Analysis Case`, `打开示例`, `从 CAD / Mesh 开始…`, recent cases (up to 8, missing paths pruned at startup, `清除最近案例`), Gmsh Prerequisite status/guidance (non-blocking), and the application version/help footer.
+- `打开示例` lists the three **Bundled Examples**: `cantilever_q4` (2D Quad4), `stp_plate_2d` (2D STP/Tri3), and `stp_box_3d` (3D STP/Tet4). Selecting one copies the example directory to `~/Documents/rust-fem/examples/<name>` and opens the copied `case.json`; the bundled `.app` resources are only read and never modified. If the destination already exists, the modal offers `打开已有副本` (open existing), `重新复制` (copy fresh), or `取消`.
+- `从 CAD / Mesh 开始…` is the guided new-case flow: choose the new `case.json` path, choose a `.stp`/`.step`/`.brep`/`.geo`/`.msh` input, optionally enter `MeshSizeMax` (blank = Gmsh automatic; hidden for `.msh` input), then click `开始`. The existing background Mesh generate/import job runs; on success a CAD input opens the new project at `Setup` with `Material` selected while `.msh` input opens at `Mesh`; failure leaves a clean empty project with a structured diagnostic. Missing Gmsh shows the existing `brew install gmsh` / `RUST_FEM_GMSH` guidance.
+- Recent cases persist to `~/Library/Application Support/rust-fem Pre-Post/recent.json`; GUI preferences (theme, panel collapse state, Diagnostics Drawer state) persist to `~/Library/Application Support/rust-fem Pre-Post/preferences.json`. Neither file is part of `case.json`.
+
+### Workbench layout and workflow
+
+- **App Bar**: project name and `已保存`/`未保存` badge; the non-blocking Workflow Stepper `Mesh → Setup → Solve → Results` (click any step at any time; statuses include `待处理`, `当前`, `就绪`, `运行中`, `已完成`, `已阻塞`, `已过期`); background job progress; `保存`; theme toggle (`深色 → 浅色 → 跟随系统`).
+- **Step Action Bar**: current step actions only — `Mesh`: `生成 Mesh` / `导入 Mesh` (with cancel while running); `Setup`: `Check Model`; `Solve`: `Solve` / `Check Model`; `Results`: hint to inspect the Analysis Result. Disabled actions expose their reason through tooltips and the context **Step Blocker** banner.
+- **Model Outline** (left, resizable/collapsible): stage groups `Mesh` (mesh summary + filterable Physical Groups grouped by dimension), `Setup` (`Material`, `Boundary Conditions`, `Loads`, `Body Force`), `Solve` (`校验摘要`), and `Results` (result status). Physical Group rows show the raw name plus a read-only **Geometry Descriptor** derived from boundary-cell bounds and the mesh bounding box, e.g. `curve_4 · 左侧边 (x≈0) (dim 1, tag 4)` or `surface_5 · 底面 (z≈0) (dim 2, tag 5)`; groups that do not align with a bounding-box side fall back to a neutral centroid descriptor. Filtering matches raw name, descriptor, dimension and tag.
+- **Inspector** (right, resizable/collapsible): context fields for Material, Dirichlet, Surface Traction, Nodal Force, Body Force, Mesh/Physical Group, node, Solve and Results with section headers, units, inline errors and validation markers. Edits sync immediately to the Analysis Case; deleting a Boundary Condition/Surface Traction/Nodal Force requires confirmation. In Dirichlet and Surface Traction inspectors, `从视口拾取` enters **Viewport Target Pick** for compatible boundary groups (`mesh.dim - 1`): incompatible groups are disabled/dimmed, clicking a compatible boundary fills the target group and exits pick mode, and `Esc` cancels.
+- **Diagnostics Drawer** (bottom, 32 px collapsed by default): expand to filter `全部`/`错误`/`警告`/`信息`, inspect details, jump to a diagnostic target, or `清除`. Clearing preserves active validation state and Step Blockers.
+- **Results**: status banner plus collapsible `显示` (result field, `变形`/`未变形`, scale mode `真实 (1.0)`/`自动`/`自定义`, effective scale, color range `自动`/`手动`, manual min/max, `重置自动`), `探针` (`Node Probe` coordinates, displacement components/magnitude, Nodal von Mises, reactions, current field value, or a hint), and `Analysis Report` (nodes, domain elements, total/free DOFs, relative residual, equilibrium relative error, max displacement norm, reaction sum). The compact legend remains bottom-left with field/unit, color bar, min/max, deformation scale and `Min 节点`/`Max 节点` controls; clicking a node in the viewport probes it.
+- **Viewport navigation**: existing drag-rotate, right/middle-drag pan, wheel zoom and node/group picking remain. The top-right overlay provides `适配` (`F`), view presets (`前视`/`顶视`/`右视`/`等轴测` for 3D, `XY` reset for 2D), a clickable XYZ/XY **Orientation Gizmo**, and a 2D XY axes/scale reference. No default 3D ground grid is added.
+- **CLI-only configurations**: opening a `case.json` with `material.model` = `J2Plasticity`/`NeoHookean`, a top-level `fracture` block, `material.kind = "Shell"`/`shell`, or `contact` is rejected with a localized diagnostic telling the user to run it with the `rust-fem` CLI, leaving the current project and files unchanged.
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Mod+N` | New Analysis Case |
+| `Mod+O` | Open Analysis Case |
+| `Mod+S` | Save (when the Analysis Case can be saved) |
+| `Mod+Shift+S` | Save As |
+| `Mod+1` … `Mod+4` | Switch Workflow Step: `Mesh`, `Setup`, `Solve`, `Results` |
+| `F` | Fit View (when no text field is focused) |
+| `Esc` | Close modal / cancel Viewport Target Pick / cancel pending delete confirmation |
+
+Every interactive control has an accessible name and participates in keyboard focus order with a visible focus ring in both themes; disabled controls show their reason via tooltip and the context banner.
 
 ## JSON Case Schema
 
@@ -286,11 +335,11 @@ Run formatting, linting, and the Rust test suite:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test --workspace --offline
 ```
 
-Default tests do not depend on a GPU or on Gmsh.
+Default tests do not depend on a GPU or on Gmsh. GUI contract tests use `egui_kittest` on CPU; `crates/rust-fem-gui/tests/packaging_contract.rs` verifies the packaged resources contract for the three Bundled Examples plus CJK font/license attribution.
 
 Opt-in real-Gmsh GUI tests cover CAD mesh generation and the 2D/3D `.stp` end-to-end flow (Generate Mesh → material/BC/load → Check Model → Solve → Results probe → Save):
 
@@ -316,3 +365,4 @@ The Rust test suite also includes the GUI Phase-Field rejection contract (`crate
 4. **Phase 4A (complete):** Performance foundation — shared `FemWorkspace`/element kernel, deterministic CSR sparse pattern + symbolic LLT reuse, `rayon` parallel assembly/residual, `MeshTopology` with unified boundary integration, variable per-node DOF layout, and opt-in benchmark harness.
 5. **Phase 4B (complete):** Linear shell elements — Quad4 MITC4 flat-facet shell with 6 DOF/node, single-layer isotropic thickness, shell solver/CLI/VTU/JSON output, verification benchmarks (rigid modes, patch tests, Navier plate, shear-locking convergence, MMS), independent Python shell oracle, CLI-only GUI rejection, and runnable `shell_plate_quad4` example with documentation.
 6. **Phase 4C (complete):** Contact mechanics — small-strain frictionless penalty NTS contact with active-set Newton, explicit master/slave boundary pair configuration and automatic/explicit penalty, `LinearElastic`/`J2Plasticity` support, CLI/VTU/JSON contact fields, verification/benchmarks (2D/3D patches, active-set cycles, J2 coupling, SPD tangents, cutback/failure paths), independent Python contact oracle, CLI-only GUI rejection, and runnable `contact_compression_2d`/`contact_compression_3d` examples with documentation.
+7. **Phase 5 (complete):** Chinese-first, workflow-guided Pre/Post Workbench — Start Screen with bundled Examples/recent cases/Start from CAD/Mesh, non-blocking Workflow Stepper, stage-grouped Model Outline, structured Inspector, Geometry Descriptor/Viewport Target Pick for Physical Groups, collapsible Diagnostics Drawer and Step Blocker banner, reorganized Results sections with compact legend, viewport Fit/view presets/Orientation Gizmo/2D scale reference, Dark/Light/System Design Tokens with bundled Noto Sans SC CJK font fallback, keyboard shortcuts/accessibility, macOS packaged resources for examples and font attribution, and unchanged core/CLI/`case.json`/result contracts.

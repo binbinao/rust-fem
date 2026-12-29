@@ -80,7 +80,7 @@ The CLI prints the base `AnalysisReport` fields flattened at top level plus the 
 Shell analyses are CLI-only. Opening `examples/shell_plate_quad4/case.json` in the desktop GUI (`rust-fem Pre-Post`) is safely rejected before changing the current project or writing files, with a diagnostic such as:
 
 ```text
-failed to open Analysis Case 'examples/shell_plate_quad4/case.json': shell configuration (material.kind = "Shell") is not supported by the desktop GUI — shell analyses only support the rust-fem CLI; use the rust-fem CLI to run this Analysis Case
+打开 Analysis Case 'examples/shell_plate_quad4/case.json' 失败：桌面 GUI 不支持壳（shell）配置（material.kind = "Shell"）— 壳分析仅支持 rust-fem CLI；请使用 rust-fem CLI 运行此 Analysis Case
 ```
 
 Use the CLI command above to run this case.

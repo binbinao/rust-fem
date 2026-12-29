@@ -23,6 +23,9 @@ resources = [
   { src = "../../examples/cantilever_q4", target = "examples/cantilever_q4" },
   { src = "../../examples/stp_plate_2d", target = "examples/stp_plate_2d" },
   { src = "../../examples/stp_box_3d", target = "examples/stp_box_3d" },
+  { src = "../../assets/fonts/NotoSansSC-VF.ttf", target = "assets/fonts/NotoSansSC-VF.ttf" },
+  { src = "../../assets/fonts/OFL.txt", target = "assets/fonts/OFL.txt" },
+  { src = "../../NOTICE", target = "NOTICE" },
 ]
 before-packaging-command = "MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p rust-fem-gui --target aarch64-apple-darwin"
 
