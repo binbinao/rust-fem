@@ -102,7 +102,7 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
     for label in [
         "Model Outline",
         "分析",
-        "Results",
+        "流程步骤 Results",
         "Inspector",
         "Start Screen",
     ] {
@@ -557,7 +557,7 @@ fn viewport_renders_fit_controls_in_headless_harness() {
     );
     assert!(
         harness
-            .query_all_by_label_contains("拖动: 旋转")
+            .query_all_by_label_contains("拖动旋转")
             .next()
             .is_some()
     );

@@ -15,158 +15,309 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(tokens.spacing.lg);
+            let full_width = ui.available_width();
+            let content_width = (full_width - 32.0).clamp(320.0, 1040.0);
+            let gutter = ((full_width - content_width) * 0.5).max(16.0);
+            ui.add_space(tokens.spacing.xl);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(strings::START_SCREEN_TITLE)
-                        .font(FontId::new(
-                            tokens.typography.page_heading,
-                            FontFamily::Proportional,
-                        ))
-                        .strong()
-                        .color(tokens.colors.text),
-                );
-                components::badge(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), Tone::Info);
-            });
-            ui.label(RichText::new(strings::START_SCREEN_SUBTITLE).color(tokens.colors.muted));
-            ui.add_space(tokens.spacing.md);
-
-            let mut new_case = false;
-            let mut open_case = false;
-            egui::Grid::new("start_screen_actions")
-                .num_columns(2)
-                .spacing([tokens.spacing.md, tokens.spacing.md])
-                .show(ui, |ui| {
-                    action_card(ui, |ui| {
-                        if components::primary_button(ui, strings::NEW_ANALYSIS_CASE).clicked() {
-                            new_case = true;
-                        }
-                        ui.label(
-                            RichText::new(strings::NEW_ANALYSIS_CASE_HINT)
-                                .small()
-                                .color(tokens.colors.muted),
-                        );
-                    });
-                    action_card(ui, |ui| {
-                        if components::secondary_button(ui, strings::OPEN_ANALYSIS_CASE).clicked() {
-                            open_case = true;
-                        }
-                        ui.label(
-                            RichText::new(strings::OPEN_ANALYSIS_CASE_HINT)
-                                .small()
-                                .color(tokens.colors.muted),
-                        );
-                    });
-                    ui.end_row();
-                    action_card(ui, |ui| {
-                        if components::secondary_button(ui, strings::OPEN_EXAMPLE).clicked() {
-                            app.open_example_picker();
-                        }
-                        ui.label(
-                            RichText::new(strings::OPEN_EXAMPLE_HINT)
-                                .small()
-                                .color(tokens.colors.muted),
-                        );
-                    });
-                    action_card(ui, |ui| {
-                        if components::secondary_button(ui, strings::START_FROM_CAD_MESH).clicked()
-                        {
-                            app.open_start_cad_mesh_dialog();
-                        }
-                        ui.label(
-                            RichText::new(strings::START_FROM_CAD_MESH_HINT)
-                                .small()
-                                .color(tokens.colors.muted),
-                        );
-                    });
-                    ui.end_row();
+                ui.add_space(gutter);
+                ui.vertical(|ui| {
+                    ui.set_width(content_width);
+                    start_screen_header(ui, &tokens);
+                    ui.add_space(tokens.spacing.lg);
+                    if ui.available_width() >= 620.0 {
+                        let gap = tokens.spacing.lg;
+                        let column_width = ((ui.available_width() - gap) * 0.5).max(280.0);
+                        let left_width = column_width;
+                        let right_width = column_width;
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(left_width, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(left_width);
+                                    actions_panel(app, ui, &tokens);
+                                },
+                            );
+                            ui.add_space(gap);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(right_width, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(right_width);
+                                    recent_cases_section(app, ui, &tokens);
+                                    ui.add_space(tokens.spacing.md);
+                                    gmsh_section(app, ui, &tokens);
+                                },
+                            );
+                        });
+                    } else {
+                        actions_panel(app, ui, &tokens);
+                        ui.add_space(tokens.spacing.md);
+                        recent_cases_section(app, ui, &tokens);
+                        ui.add_space(tokens.spacing.md);
+                        gmsh_section(app, ui, &tokens);
+                    }
+                    ui.add_space(tokens.spacing.xl);
+                    ui.label(
+                        RichText::new(strings::start_screen_footer(env!("CARGO_PKG_VERSION")))
+                            .small()
+                            .color(tokens.colors.muted),
+                    );
                 });
-
-            if new_case && let Some(path) = app.pick_new_case_path() {
-                app.request_new_case(path);
-            }
-            if open_case && let Some(path) = app.pick_open_case_path() {
-                app.request_open_case(path);
-            }
-
-            ui.add_space(tokens.spacing.lg);
-            recent_cases_section(app, ui, &tokens);
-
-            ui.add_space(tokens.spacing.lg);
-            gmsh_section(app, ui, &tokens);
-
-            ui.add_space(tokens.spacing.lg);
-            ui.label(
-                RichText::new(strings::start_screen_footer(env!("CARGO_PKG_VERSION")))
-                    .small()
-                    .color(tokens.colors.muted),
-            );
+            });
         });
 }
 
-fn action_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let tokens = theme::tokens(ui.ctx());
-    ui.allocate_ui_with_layout(
-        egui::vec2(
-            (ui.available_width() * 0.5 - tokens.spacing.md).max(220.0),
-            84.0,
-        ),
-        Layout::top_down(Align::LEFT),
-        |ui| {
-            egui::Frame::new()
-                .fill(tokens.colors.surface)
-                .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
-                .corner_radius(tokens.radii.lg)
-                .inner_margin(tokens.spacing.md)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    add_contents(ui);
-                });
-        },
-    );
+fn start_screen_header(ui: &mut egui::Ui, tokens: &theme::DesignTokens) {
+    ui.horizontal(|ui| {
+        let (mark_rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(mark_rect, egui::CornerRadius::same(9), tokens.colors.accent);
+        ui.painter().text(
+            mark_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "F",
+            FontId::new(18.0, FontFamily::Proportional),
+            tokens.colors.on_accent,
+        );
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(strings::APP_BRAND)
+                    .size(tokens.typography.small)
+                    .strong()
+                    .color(tokens.colors.accent),
+            );
+            ui.label(
+                RichText::new(strings::START_SCREEN_TITLE)
+                    .font(FontId::new(
+                        tokens.typography.page_heading + 4.0,
+                        FontFamily::Proportional,
+                    ))
+                    .strong()
+                    .color(tokens.colors.text),
+            );
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            components::badge(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), Tone::Info);
+        });
+    });
+    ui.add_space(tokens.spacing.xs);
+    ui.label(RichText::new(strings::START_SCREEN_SUBTITLE).color(tokens.colors.text_secondary));
+}
+
+fn actions_panel(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::DesignTokens) {
+    let mut new_case = false;
+    let mut open_case = false;
+    egui::Frame::new()
+        .fill(tokens.colors.panel)
+        .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
+        .corner_radius(tokens.radii.lg)
+        .inner_margin(tokens.spacing.lg)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(strings::START_ACTIONS_SECTION)
+                    .size(tokens.typography.small)
+                    .strong()
+                    .color(tokens.colors.muted),
+            );
+            ui.add_space(tokens.spacing.sm);
+            if action_row(
+                ui,
+                strings::NEW_ANALYSIS_CASE,
+                strings::NEW_ANALYSIS_CASE_HINT,
+                true,
+                tokens,
+            ) {
+                new_case = true;
+            }
+            ui.add_space(tokens.spacing.xs);
+            if action_row(
+                ui,
+                strings::OPEN_ANALYSIS_CASE,
+                strings::OPEN_ANALYSIS_CASE_HINT,
+                false,
+                tokens,
+            ) {
+                open_case = true;
+            }
+            ui.add_space(tokens.spacing.xs);
+            if action_row(
+                ui,
+                strings::OPEN_EXAMPLE,
+                strings::OPEN_EXAMPLE_HINT,
+                false,
+                tokens,
+            ) {
+                app.open_example_picker();
+            }
+            ui.add_space(tokens.spacing.xs);
+            if action_row(
+                ui,
+                strings::START_FROM_CAD_MESH,
+                strings::START_FROM_CAD_MESH_HINT,
+                false,
+                tokens,
+            ) {
+                app.open_start_cad_mesh_dialog();
+            }
+        });
+    if new_case && let Some(path) = app.pick_new_case_path() {
+        app.request_new_case(path);
+    }
+    if open_case && let Some(path) = app.pick_open_case_path() {
+        app.request_open_case(path);
+    }
+}
+
+fn action_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    primary: bool,
+    tokens: &theme::DesignTokens,
+) -> bool {
+    ui.horizontal(|ui| {
+        let total_width = ui.available_width();
+        let button_width = 164.0_f32.min((total_width * 0.52).max(120.0));
+        let hint_width = (total_width - button_width - tokens.spacing.sm).max(60.0);
+        let (fill, stroke, text_color) = if primary {
+            (
+                tokens.colors.accent,
+                egui::Stroke::new(tokens.border_width, tokens.colors.accent),
+                tokens.colors.on_accent,
+            )
+        } else {
+            (
+                tokens.colors.panel,
+                egui::Stroke::new(tokens.border_width, tokens.colors.border),
+                tokens.colors.text_secondary,
+            )
+        };
+        let response = ui.add_sized(
+            egui::vec2(button_width, 32.0),
+            egui::Button::new(RichText::new(label).color(text_color))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(egui::CornerRadius::same(
+                    tokens.radii.md.round().clamp(0.0, 255.0) as u8,
+                )),
+        );
+        components::paint_focus_ring(ui, &response);
+        ui.add_space(tokens.spacing.sm);
+        ui.allocate_ui_with_layout(
+            egui::vec2(hint_width, 0.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_max_width(hint_width);
+                ui.label(
+                    RichText::new(hint)
+                        .size(tokens.typography.small)
+                        .color(tokens.colors.text_secondary),
+                );
+            },
+        );
+        response.clicked()
+    })
+    .inner
 }
 
 fn recent_cases_section(app: &mut AppState, ui: &mut egui::Ui, tokens: &theme::DesignTokens) {
-    ui.horizontal(|ui| {
-        components::section_heading(ui, strings::RECENT_SECTION);
-        let has_recent = !app.recent_cases().is_empty();
-        let clear = ui
-            .add_enabled_ui(has_recent, |ui| {
-                components::secondary_button(ui, strings::CLEAR_RECENT)
-            })
-            .inner
-            .on_disabled_hover_text(strings::CLEAR_RECENT_DISABLED_HINT);
-        if clear.clicked() {
-            app.clear_recent_cases();
-        }
-    });
-    if app.recent_cases().is_empty() {
-        ui.label(RichText::new(strings::NO_RECENT_CASES).color(tokens.colors.muted));
-        return;
-    }
-    let paths: Vec<PathBuf> = app.recent_cases().to_vec();
-    for (index, path) in paths.iter().enumerate() {
-        let label = path.to_string_lossy().into_owned();
-        let response = components::secondary_button(ui, &label)
-            .on_hover_text(strings::open_recent_tooltip(&path.display().to_string()));
-        if response.clicked() {
-            app.open_recent_case_at(index);
-        }
+    egui::Frame::new()
+        .fill(tokens.colors.panel)
+        .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
+        .corner_radius(tokens.radii.lg)
+        .inner_margin(tokens.spacing.lg)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                components::section_heading(ui, strings::RECENT_SECTION);
+                let has_recent = !app.recent_cases().is_empty();
+                let clear = ui
+                    .add_enabled_ui(has_recent, |ui| {
+                        components::ghost_button(ui, strings::CLEAR_RECENT)
+                    })
+                    .inner
+                    .on_disabled_hover_text(strings::CLEAR_RECENT_DISABLED_HINT);
+                if clear.clicked() {
+                    app.clear_recent_cases();
+                }
+            });
+            ui.add_space(tokens.spacing.xs);
+            if app.recent_cases().is_empty() {
+                ui.label(RichText::new(strings::NO_RECENT_CASES).color(tokens.colors.muted));
+                return;
+            }
+            let paths: Vec<PathBuf> = app.recent_cases().to_vec();
+            for (index, path) in paths.iter().enumerate() {
+                let label = path.to_string_lossy().into_owned();
+                let short = recent_display_label(path);
+                let response = ui
+                    .add_sized(
+                        egui::vec2(ui.available_width(), 30.0),
+                        egui::Button::new(
+                            RichText::new(&short).color(tokens.colors.text_secondary),
+                        )
+                        .fill(tokens.colors.panel)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(egui::CornerRadius::same(
+                            tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+                        )),
+                    )
+                    .on_hover_text(strings::open_recent_tooltip(&path.display().to_string()));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_str())
+                });
+                components::paint_focus_ring(ui, &response);
+                if response.clicked() {
+                    app.open_recent_case_at(index);
+                }
+            }
+        });
+}
+
+fn recent_display_label(path: &std::path::Path) -> String {
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let parent = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if parent.is_empty() {
+        file
+    } else if file.is_empty() {
+        format!("…/{parent}")
+    } else {
+        format!("{parent}/{file}")
     }
 }
 
 fn gmsh_section(app: &AppState, ui: &mut egui::Ui, tokens: &theme::DesignTokens) {
-    components::section_heading(ui, strings::GMSH_SECTION);
-    let tone = match app.gmsh_status() {
-        GmshPrerequisiteStatus::Available(_) => Tone::Success,
-        GmshPrerequisiteStatus::Missing => Tone::Warning,
-    };
-    components::banner(ui, tone, "", &app.gmsh_status().label());
-    ui.label(
-        RichText::new(strings::GMSH_NON_BLOCKING_NOTE)
-            .small()
-            .color(tokens.colors.muted),
-    );
+    egui::Frame::new()
+        .fill(tokens.colors.panel)
+        .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
+        .corner_radius(tokens.radii.lg)
+        .inner_margin(tokens.spacing.lg)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::section_heading(ui, strings::GMSH_SECTION);
+            ui.add_space(tokens.spacing.xs);
+            let tone = match app.gmsh_status() {
+                GmshPrerequisiteStatus::Available(_) => Tone::Success,
+                GmshPrerequisiteStatus::Missing => Tone::Warning,
+            };
+            components::banner(ui, tone, "", &app.gmsh_status().label());
+            ui.add_space(tokens.spacing.xs);
+            ui.label(
+                RichText::new(strings::GMSH_NON_BLOCKING_NOTE)
+                    .small()
+                    .color(tokens.colors.text_secondary),
+            );
+        });
 }
 
 /// All Start Screen modals rendered from `ui::show`.

@@ -133,7 +133,7 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
         harness.state().viewport().active_preset(),
         Some(ViewPreset::Iso)
     );
-    for label in ["适配", "前视", "顶视", "右视", "等轴测"] {
+    for label in ["适配视图", "前视", "顶视", "右视", "等轴测"] {
         assert_button_accessible(&harness, label);
     }
     for label in ["X 轴视图", "Y 轴视图", "Z 轴视图"] {
@@ -157,7 +157,9 @@ fn three_d_view_controls_switch_presets_without_mutating_model() {
         );
     }
 
-    harness.get_by_role_and_label(Role::Button, "适配").click();
+    harness
+        .get_by_role_and_label(Role::Button, "适配视图")
+        .click();
     harness.run();
     assert_eq!(
         harness.state().viewport().active_preset(),
@@ -239,7 +241,7 @@ fn two_d_view_shows_xy_controls_axes_and_scale_reference() {
         harness.state().viewport().active_preset(),
         Some(ViewPreset::Xy)
     );
-    assert_button_accessible(&harness, "适配");
+    assert_button_accessible(&harness, "适配视图");
     assert_button_accessible(&harness, "XY");
     assert_button_accessible(&harness, "X 轴视图");
     assert_button_accessible(&harness, "Y 轴视图");

@@ -124,214 +124,321 @@ fn handle_shortcuts(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn top_menu(app: &mut AppState, ui: &mut egui::Ui) {
+    let tokens = theme::tokens(ui.ctx());
     egui::Panel::top("menu_bar")
         .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(tokens.colors.panel)
+                .inner_margin(egui::Margin::same(0)),
+        )
         .show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button(strings::MENU_FILE, |ui| {
-                    let editing_hint = strings::HINT_WAIT_SOLVE;
-                    if ui
-                        .add_enabled(!app.is_solving(), Button::new(strings::NEW_ANALYSIS_CASE))
-                        .on_disabled_hover_text(editing_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(path) = app.pick_new_case_path() {
-                            app.request_new_case(path);
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            !app.is_solving(),
-                            Button::new(strings::OPEN_ANALYSIS_CASE_MENU),
-                        )
-                        .on_disabled_hover_text(editing_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(path) = app.pick_open_case_path() {
-                            app.request_open_case(path);
-                        }
-                    }
-                    ui.separator();
-                    let import_hint = import_mesh_disabled_hint(app);
-                    if ui
-                        .add_enabled(
-                            app_can_start_mesh_job(app),
-                            Button::new(strings::IMPORT_MESH_MENU),
-                        )
-                        .on_disabled_hover_text(import_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(path) = pick_import_mesh_path() {
-                            app.request_import_mesh(path);
-                        }
-                    }
-                    let generate_hint = generate_mesh_disabled_hint(app);
-                    if ui
-                        .add_enabled(
-                            app_can_start_mesh_job(app),
-                            Button::new(strings::GENERATE_MESH_MENU),
-                        )
-                        .on_disabled_hover_text(generate_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        app.open_generate_dialog();
-                    }
-                    ui.separator();
-                    let save_hint = if app.is_solving() {
-                        strings::HINT_WAIT_SOLVE
-                    } else {
-                        strings::HINT_SAVE_REQUIRES
-                    };
-                    if ui
-                        .add_enabled(app.can_save(), Button::new(strings::SAVE_MENU))
-                        .on_disabled_hover_text(save_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        let _ = app.save();
-                    }
-                    if ui
-                        .add_enabled(!app.is_solving(), Button::new(strings::SAVE_AS_MENU))
-                        .on_disabled_hover_text(editing_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(path) = app.pick_save_as_path() {
-                            let _ = app.save_as(path);
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(!app.is_solving(), Button::new(strings::QUIT_MENU))
-                        .on_disabled_hover_text(editing_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        app.request_close();
-                    }
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(16, 0))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 42.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                            ui.visuals_mut().widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                            ui.visuals_mut().widgets.hovered.weak_bg_fill =
+                                tokens.colors.accent_soft;
+                            ui.visuals_mut().widgets.hovered.bg_fill = tokens.colors.accent_soft;
+                            ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                            let (mark_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                mark_rect,
+                                egui::CornerRadius::same(6),
+                                tokens.colors.accent,
+                            );
+                            ui.painter().text(
+                                mark_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "F",
+                                egui::FontId::proportional(13.0),
+                                tokens.colors.on_accent,
+                            );
+                            ui.label(
+                                RichText::new(strings::APP_BRAND)
+                                    .strong()
+                                    .size(tokens.typography.section_heading)
+                                    .color(tokens.colors.text),
+                            );
+                            ui.add_space(tokens.spacing.sm);
+
+                            ui.menu_button(
+                                RichText::new(strings::MENU_FILE)
+                                    .color(tokens.colors.text_secondary),
+                                |ui| {
+                                    let editing_hint = strings::HINT_WAIT_SOLVE;
+                                    if ui
+                                        .add_enabled(
+                                            !app.is_solving(),
+                                            Button::new(strings::NEW_ANALYSIS_CASE),
+                                        )
+                                        .on_disabled_hover_text(editing_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        if let Some(path) = app.pick_new_case_path() {
+                                            app.request_new_case(path);
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !app.is_solving(),
+                                            Button::new(strings::OPEN_ANALYSIS_CASE_MENU),
+                                        )
+                                        .on_disabled_hover_text(editing_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        if let Some(path) = app.pick_open_case_path() {
+                                            app.request_open_case(path);
+                                        }
+                                    }
+                                    ui.separator();
+                                    let import_hint = import_mesh_disabled_hint(app);
+                                    if ui
+                                        .add_enabled(
+                                            app_can_start_mesh_job(app),
+                                            Button::new(strings::IMPORT_MESH_MENU),
+                                        )
+                                        .on_disabled_hover_text(import_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        if let Some(path) = pick_import_mesh_path() {
+                                            app.request_import_mesh(path);
+                                        }
+                                    }
+                                    let generate_hint = generate_mesh_disabled_hint(app);
+                                    if ui
+                                        .add_enabled(
+                                            app_can_start_mesh_job(app),
+                                            Button::new(strings::GENERATE_MESH_MENU),
+                                        )
+                                        .on_disabled_hover_text(generate_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        app.open_generate_dialog();
+                                    }
+                                    ui.separator();
+                                    let save_hint = if app.is_solving() {
+                                        strings::HINT_WAIT_SOLVE
+                                    } else {
+                                        strings::HINT_SAVE_REQUIRES
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            app.can_save(),
+                                            Button::new(strings::SAVE_MENU),
+                                        )
+                                        .on_disabled_hover_text(save_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        let _ = app.save();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !app.is_solving(),
+                                            Button::new(strings::SAVE_AS_MENU),
+                                        )
+                                        .on_disabled_hover_text(editing_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        if let Some(path) = app.pick_save_as_path() {
+                                            let _ = app.save_as(path);
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .add_enabled(
+                                            !app.is_solving(),
+                                            Button::new(strings::QUIT_MENU),
+                                        )
+                                        .on_disabled_hover_text(editing_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        app.request_close();
+                                    }
+                                },
+                            );
+                            ui.menu_button(
+                                RichText::new(strings::MENU_ANALYSIS)
+                                    .color(tokens.colors.text_secondary),
+                                |ui| {
+                                    let hint = app
+                                        .workflow_blocker()
+                                        .unwrap_or(strings::HINT_VALIDATE_MODEL);
+                                    if ui
+                                        .add_enabled(
+                                            app.can_check_model(),
+                                            Button::new(strings::CHECK_MODEL),
+                                        )
+                                        .on_disabled_hover_text(hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        app.check_model();
+                                    }
+                                    let solve_hint = app
+                                        .workflow_blocker()
+                                        .unwrap_or(strings::HINT_VALIDATE_AND_SOLVE);
+                                    if ui
+                                        .add_enabled(app.can_solve(), Button::new(strings::SOLVE))
+                                        .on_disabled_hover_text(solve_hint)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        app.solve();
+                                    }
+                                },
+                            );
+                            ui.menu_button(
+                                RichText::new(strings::MENU_HELP)
+                                    .color(tokens.colors.text_secondary),
+                                |ui| {
+                                    ui.label(strings::ABOUT_APP);
+                                },
+                            );
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                theme_toggle(app, ui);
+                                app_bar_save(app, ui);
+                                if let Some(project) = app.project() {
+                                    let (text, tone) = if project.is_dirty() {
+                                        (strings::UNSAVED, components::Tone::Warning)
+                                    } else {
+                                        (strings::SAVED, components::Tone::Success)
+                                    };
+                                    components::badge(ui, text, tone);
+                                    let name = project
+                                        .case_path()
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| "case.json".to_string());
+                                    ui.label(
+                                        RichText::new(strings::app_identity(&name))
+                                            .size(tokens.typography.small)
+                                            .color(tokens.colors.text_secondary),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new(strings::NO_ANALYSIS_CASE)
+                                            .size(tokens.typography.small)
+                                            .color(tokens.colors.muted),
+                                    );
+                                }
+                            });
+                        },
+                    );
                 });
-                ui.menu_button(strings::MENU_ANALYSIS, |ui| {
-                    let hint = app
-                        .workflow_blocker()
-                        .unwrap_or(strings::HINT_VALIDATE_MODEL);
-                    if ui
-                        .add_enabled(app.can_check_model(), Button::new(strings::CHECK_MODEL))
-                        .on_disabled_hover_text(hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        app.check_model();
-                    }
-                    let solve_hint = app
-                        .workflow_blocker()
-                        .unwrap_or(strings::HINT_VALIDATE_AND_SOLVE);
-                    if ui
-                        .add_enabled(app.can_solve(), Button::new(strings::SOLVE))
-                        .on_disabled_hover_text(solve_hint)
-                        .clicked()
-                    {
-                        ui.close();
-                        app.solve();
-                    }
-                });
-                ui.menu_button(strings::MENU_HELP, |ui| {
-                    ui.label(strings::ABOUT_APP);
-                });
-            });
         });
 }
 
 fn app_bar(app: &mut AppState, ui: &mut egui::Ui) {
     let tokens = theme::tokens(ui.ctx());
-    egui::Panel::top("app_bar").resizable(false).show(ui, |ui| {
-        ui.add_space(tokens.spacing.xs);
-        let available = ui.available_width();
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(available * 0.27, 28.0),
-                Layout::left_to_right(Align::Center),
-                |ui| app_bar_identity(app, ui),
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(available * 0.45, 28.0),
-                Layout::left_to_right(Align::Center),
-                |ui| workflow_stepper(app, ui),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                theme_toggle(app, ui);
-                app_bar_save(app, ui);
-                app_bar_progress(app, ui);
-            });
+    egui::Panel::top("app_bar")
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(tokens.colors.panel)
+                .inner_margin(egui::Margin::same(0)),
+        )
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(16, 0))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 44.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            workflow_stepper(app, ui);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                app_bar_progress(app, ui);
+                                workflow_status_summary(app, ui);
+                            });
+                        },
+                    );
+                });
         });
-        ui.add_space(tokens.spacing.xs);
-    });
 }
 
-fn app_bar_identity(app: &AppState, ui: &mut egui::Ui) {
-    if let Some(project) = app.project() {
-        let name = project
-            .case_path()
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "case.json".to_string());
-        ui.label(RichText::new(strings::app_identity(&name)).strong());
-        let (text, tone) = if project.is_dirty() {
-            (strings::UNSAVED, components::Tone::Warning)
-        } else {
-            (strings::SAVED, components::Tone::Success)
+fn workflow_status_summary(app: &AppState, ui: &mut egui::Ui) {
+    if app.project().is_none() {
+        return;
+    }
+    let tokens = theme::tokens(ui.ctx());
+    for step in WorkflowStep::ALL.into_iter().rev() {
+        let status = app.stepper_status(step);
+        if status == StepStatus::Pending {
+            continue;
+        }
+        let status_color = match status {
+            StepStatus::Complete => tokens.colors.success,
+            StepStatus::Running | StepStatus::Active => tokens.colors.accent,
+            StepStatus::Blocked => tokens.colors.error,
+            StepStatus::Stale | StepStatus::Ready => tokens.colors.warning,
+            StepStatus::Pending => tokens.colors.muted,
         };
-        components::badge(ui, text, tone);
-    } else {
-        ui.label(RichText::new(strings::NO_ANALYSIS_CASE).weak());
+        let status_text = status.label();
+        let visible = format!("{}: {}", step.label(), status_text);
+        let response = ui.label(
+            RichText::new(visible)
+                .size(tokens.typography.small - 1.0)
+                .color(tokens.colors.text_secondary),
+        );
+        let accessible = strings::workflow_status_accessible(step.label(), status_text);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str())
+        });
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.5, status_color);
+        ui.add_space(tokens.spacing.xs);
     }
 }
 
 fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
     let tokens = theme::tokens(ui.ctx());
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
-        for (index, step) in WorkflowStep::ALL.into_iter().enumerate() {
-            if index > 0 {
-                ui.label(RichText::new("→").color(tokens.colors.muted));
-            }
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for step in WorkflowStep::ALL {
             let current = app.workflow_step() == step;
             let status = app.stepper_status(step);
             let blocker = app.step_blocker(step);
             let label = step.label();
             let accessible = strings::workflow_step_accessible(label);
             let text_color = if current {
-                tokens.colors.on_accent
+                tokens.colors.accent
             } else {
-                tokens.colors.text
+                tokens.colors.text_secondary
             };
             let fill = if current {
-                tokens.colors.accent
+                tokens.colors.accent_soft
             } else {
-                tokens.colors.surface
+                Color32::TRANSPARENT
             };
-            let stroke_color = if current {
-                tokens.colors.accent
-            } else {
-                tokens.colors.border
-            };
-            let visible_label = if current {
-                format!("▶ {label}")
-            } else {
-                label.to_string()
-            };
+            let mut text = RichText::new(label).color(text_color);
+            if current {
+                text = text.strong();
+            }
             let response = ui
                 .add(
-                    Button::new(RichText::new(visible_label).color(text_color))
+                    Button::new(text)
                         .fill(fill)
-                        .stroke(egui::Stroke::new(tokens.border_width, stroke_color))
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(egui::vec2(0.0, 32.0))
                         .corner_radius(egui::CornerRadius::same(
                             tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
-                        ))
-                        .selected(current),
+                        )),
                 )
                 .on_hover_text(strings::workflow_step_tooltip(
                     label,
@@ -345,19 +452,6 @@ fn workflow_stepper(app: &mut AppState, ui: &mut egui::Ui) {
             if response.clicked() {
                 app.select_workflow_step(step);
             }
-            let status_color = match status {
-                StepStatus::Complete => tokens.colors.success,
-                StepStatus::Running | StepStatus::Active => tokens.colors.accent,
-                StepStatus::Blocked => tokens.colors.error,
-                StepStatus::Stale | StepStatus::Ready => tokens.colors.warning,
-                StepStatus::Pending => tokens.colors.muted,
-            };
-            let status_text = status.label();
-            let status_label = strings::workflow_status_accessible(label, status_text);
-            let status_response = ui.label(RichText::new(status_text).small().color(status_color));
-            status_response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Label, true, status_label.as_str())
-            });
         }
     });
 }
@@ -450,21 +544,39 @@ fn step_action_bar(app: &mut AppState, ui: &mut egui::Ui) {
     let step = app.workflow_step();
     egui::Panel::top("step_action_bar")
         .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(tokens.colors.panel)
+                .inner_margin(egui::Margin::same(0)),
+        )
         .show(ui, |ui| {
-            ui.add_space(tokens.spacing.xs);
-            ui.horizontal(|ui| {
-                components::section_heading(ui, &strings::workflow_step_heading(step.label()));
-                ui.separator();
-                match step {
-                    WorkflowStep::Mesh => mesh_step_actions(app, ui),
-                    WorkflowStep::Setup => setup_step_actions(app, ui),
-                    WorkflowStep::Solve => solve_step_actions(app, ui),
-                    WorkflowStep::Results => {
-                        ui.label(RichText::new(strings::RESULTS_STEP_HINT).weak());
-                    }
-                }
-            });
-            ui.add_space(tokens.spacing.xs);
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(16, 0))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 40.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            components::section_heading(
+                                ui,
+                                &strings::workflow_step_heading(step.label()),
+                            );
+                            ui.add_space(tokens.spacing.xs);
+                            match step {
+                                WorkflowStep::Mesh => mesh_step_actions(app, ui),
+                                WorkflowStep::Setup => setup_step_actions(app, ui),
+                                WorkflowStep::Solve => solve_step_actions(app, ui),
+                                WorkflowStep::Results => {
+                                    ui.label(
+                                        RichText::new(strings::RESULTS_STEP_HINT)
+                                            .small()
+                                            .color(tokens.colors.text_secondary),
+                                    );
+                                }
+                            }
+                        },
+                    );
+                });
         });
 }
 
@@ -594,14 +706,15 @@ fn solve_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn left_outline(app: &mut AppState, ui: &mut egui::Ui) {
+    let tokens = theme::tokens(ui.ctx());
     if app.outline_collapsed() {
         egui::Panel::left("model_outline_rail")
             .resizable(false)
-            .exact_size(36.0)
+            .exact_size(32.0)
             .show(ui, |ui| {
-                ui.add_space(4.0);
-                let response = components::secondary_button(ui, "›")
-                    .on_hover_text(strings::EXPAND_MODEL_OUTLINE);
+                ui.add_space(8.0);
+                let response =
+                    components::ghost_button(ui, "›").on_hover_text(strings::EXPAND_MODEL_OUTLINE);
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -617,62 +730,100 @@ fn left_outline(app: &mut AppState, ui: &mut egui::Ui) {
     }
     egui::Panel::left("model_outline")
         .resizable(true)
-        .default_size(264.0)
-        .min_size(200.0)
+        .default_size(300.0)
+        .min_size(240.0)
         .max_size(420.0)
         .show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                components::section_heading(ui, strings::MODEL_OUTLINE);
-                let response = components::secondary_button(ui, "‹")
-                    .on_hover_text(strings::COLLAPSE_MODEL_OUTLINE);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        true,
-                        strings::COLLAPSE_MODEL_OUTLINE,
-                    )
-                });
-                if response.clicked() {
-                    app.set_outline_collapsed(true);
-                }
-            });
-            ui.separator();
-            let reveal_selection = app.outline_scroll_to_selection_pending();
-            let reveal_stage = step_for_selection(app.selection());
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 4))
                 .show(ui, |ui| {
-                    outline_stage(
-                        ui,
-                        "outline_stage_mesh",
-                        "Mesh",
-                        reveal_selection && reveal_stage == WorkflowStep::Mesh,
-                        |ui| mesh_outline_section(app, ui, reveal_selection),
-                    );
-                    outline_stage(
-                        ui,
-                        "outline_stage_setup",
-                        "Setup",
-                        reveal_selection && reveal_stage == WorkflowStep::Setup,
-                        |ui| setup_outline_section(app, ui),
-                    );
-                    outline_stage(
-                        ui,
-                        "outline_stage_solve",
-                        "Solve",
-                        reveal_selection && reveal_stage == WorkflowStep::Solve,
-                        |ui| solve_outline_section(app, ui),
-                    );
-                    outline_stage(
-                        ui,
-                        "outline_stage_results",
-                        "Results",
-                        reveal_selection && reveal_stage == WorkflowStep::Results,
-                        |ui| results_outline_section(app, ui),
-                    );
+                    let mesh_summary =
+                        app.project()
+                            .and_then(|project| project.mesh())
+                            .map(|mesh| {
+                                let domain = app
+                                    .mesh_metrics()
+                                    .map(|metrics| metrics.domain_element_count)
+                                    .unwrap_or(0);
+                                (mesh.nodes.len(), domain)
+                            });
+                    ui.horizontal(|ui| {
+                        components::section_heading(ui, strings::MODEL_OUTLINE);
+                        if let Some((nodes, domain)) = mesh_summary {
+                            ui.label(
+                                RichText::new(strings::outline_nodes(nodes))
+                                    .size(10.5)
+                                    .color(tokens.colors.muted),
+                            );
+                            ui.label(
+                                RichText::new(strings::outline_domain_elements(domain))
+                                    .size(10.5)
+                                    .color(tokens.colors.muted),
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let response = components::ghost_button(ui, "‹")
+                                .on_hover_text(strings::COLLAPSE_MODEL_OUTLINE);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    strings::COLLAPSE_MODEL_OUTLINE,
+                                )
+                            });
+                            if response.clicked() {
+                                app.set_outline_collapsed(true);
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    if app.project().is_none() {
+                        ui.label(
+                            RichText::new(strings::NO_ANALYSIS_CASE_OPEN)
+                                .small()
+                                .color(tokens.colors.muted),
+                        );
+                        return;
+                    }
+                    let reveal_selection = app.outline_scroll_to_selection_pending();
+                    let reveal_stage = step_for_selection(app.selection());
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.spacing_mut().button_padding = egui::vec2(8.0, 2.0);
+                            ui.spacing_mut().interact_size.y = 22.0;
+                            outline_stage(
+                                ui,
+                                "outline_stage_mesh",
+                                "Mesh",
+                                reveal_selection && reveal_stage == WorkflowStep::Mesh,
+                                |ui| mesh_outline_section(app, ui, reveal_selection),
+                            );
+                            outline_stage(
+                                ui,
+                                "outline_stage_setup",
+                                "Setup",
+                                reveal_selection && reveal_stage == WorkflowStep::Setup,
+                                |ui| setup_outline_section(app, ui),
+                            );
+                            outline_stage(
+                                ui,
+                                "outline_stage_solve",
+                                "Solve",
+                                reveal_selection && reveal_stage == WorkflowStep::Solve,
+                                |ui| solve_outline_section(app, ui),
+                            );
+                            outline_stage(
+                                ui,
+                                "outline_stage_results",
+                                "Results",
+                                reveal_selection && reveal_stage == WorkflowStep::Results,
+                                |ui| results_outline_section(app, ui),
+                            );
+                        });
+                    app.clear_outline_scroll_to_selection();
                 });
-            app.clear_outline_scroll_to_selection();
         });
 }
 
@@ -684,9 +835,14 @@ fn collapsible_with_open<R>(
     open: Option<bool>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> CollapsingResponse<R> {
-    let header = CollapsingHeader::new(title)
-        .id_salt(id_salt)
-        .default_open(default_open);
+    let tokens = theme::tokens(ui.ctx());
+    let header = CollapsingHeader::new(
+        RichText::new(title)
+            .strong()
+            .color(tokens.colors.text_secondary),
+    )
+    .id_salt(id_salt)
+    .default_open(default_open);
     let header = match open {
         Some(open) => header.open(Some(open)),
         None => header,
@@ -725,17 +881,6 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
     validation_marker(app, ui, TreeSelection::Mesh);
     let has_mesh = app.project().and_then(|project| project.mesh()).is_some();
     if has_mesh {
-        let nodes = app
-            .project()
-            .and_then(|project| project.mesh())
-            .map(|mesh| mesh.nodes.len())
-            .unwrap_or(0);
-        let domain_elements = app
-            .mesh_metrics()
-            .map(|metrics| metrics.domain_element_count)
-            .unwrap_or(0);
-        ui.label(strings::outline_nodes(nodes));
-        ui.label(strings::outline_domain_elements(domain_elements));
         let rows = app.group_descriptors().to_vec();
         let reveal_dimension = if reveal_selection {
             match app.selection {
@@ -756,19 +901,22 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
             reveal_dimension.map(|_| true),
             |ui| {
                 let mut filter = app.physical_group_filter().to_string();
-                ui.horizontal(|ui| {
-                    let label = ui.label(strings::FILTER_PHYSICAL_GROUPS);
-                    let response = ui
-                        .add(
-                            TextEdit::singleline(&mut filter)
-                                .hint_text(strings::FILTER_PHYSICAL_GROUPS_HINT)
-                                .desired_width(ui.available_width().max(64.0)),
-                        )
-                        .labelled_by(label.id);
-                    if response.changed() {
-                        app.set_physical_group_filter(filter.clone());
-                    }
-                });
+                let tokens = theme::tokens(ui.ctx());
+                let label = ui.label(
+                    RichText::new(strings::FILTER_PHYSICAL_GROUPS)
+                        .small()
+                        .color(tokens.colors.text_secondary),
+                );
+                let response = ui
+                    .add(
+                        TextEdit::singleline(&mut filter)
+                            .hint_text(strings::FILTER_PHYSICAL_GROUPS_HINT)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
+                if response.changed() {
+                    app.set_physical_group_filter(filter.clone());
+                }
                 if rows.is_empty() {
                     ui.label(strings::NO_PHYSICAL_GROUPS);
                     return;
@@ -823,7 +971,14 @@ fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection:
                                     ));
                                     validation_marker(app, ui, selection);
                                 } else {
-                                    tree_row(app, ui, selection, &row.display_label);
+                                    let visual = truncate_tree_label(&row.detail_label, 38);
+                                    tree_row_with_accessible(
+                                        app,
+                                        ui,
+                                        selection,
+                                        &visual,
+                                        &row.display_label,
+                                    );
                                     validation_marker(app, ui, selection);
                                 }
                             }
@@ -856,13 +1011,17 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
         ui.colored_label(tokens.colors.error, strings::MATERIAL_INVALID);
     }
 
-    ui.add_space(tokens.spacing.xs);
     let mesh_ready = app.mesh_dim().is_some() && !app.is_solving();
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(strings::BOUNDARY_CONDITIONS).strong());
+        ui.label(
+            RichText::new(strings::BOUNDARY_CONDITIONS)
+                .small()
+                .strong()
+                .color(tokens.colors.text_secondary),
+        );
         let add = ui
             .add_enabled_ui(mesh_ready, |ui| {
-                components::secondary_button(ui, strings::ADD_DIRICHLET)
+                components::ghost_button(ui, strings::ADD_DIRICHLET)
             })
             .inner
             .on_disabled_hover_text(strings::HINT_LOAD_MESH_BEFORE_BC);
@@ -883,12 +1042,17 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
         validation_marker(app, ui, TreeSelection::Dirichlet(index));
     }
 
-    ui.add_space(tokens.spacing.xs);
-    ui.label(RichText::new(strings::LOADS).strong());
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(strings::LOADS)
+            .small()
+            .strong()
+            .color(tokens.colors.text_secondary),
+    );
     ui.horizontal_wrapped(|ui| {
         let add_traction = ui
             .add_enabled_ui(mesh_ready, |ui| {
-                components::secondary_button(ui, strings::ADD_SURFACE_TRACTION)
+                components::ghost_button(ui, strings::ADD_SURFACE_TRACTION)
             })
             .inner
             .on_disabled_hover_text(strings::HINT_LOAD_MESH_BEFORE_LOADS);
@@ -897,7 +1061,7 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
         }
         let add_nodal = ui
             .add_enabled_ui(mesh_ready, |ui| {
-                components::secondary_button(ui, strings::ADD_NODAL_FORCE)
+                components::ghost_button(ui, strings::ADD_NODAL_FORCE)
             })
             .inner
             .on_disabled_hover_text(strings::HINT_LOAD_MESH_BEFORE_LOADS);
@@ -924,7 +1088,7 @@ fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
         validation_marker(app, ui, TreeSelection::NodalForce(index));
     }
 
-    ui.add_space(tokens.spacing.xs);
+    ui.add_space(2.0);
     tree_row(app, ui, TreeSelection::BodyForce, strings::BODY_FORCE);
     validation_marker(app, ui, TreeSelection::BodyForce);
 }
@@ -987,9 +1151,51 @@ fn results_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
+fn truncate_tree_label(label: &str, max_chars: usize) -> String {
+    if label.chars().count() <= max_chars {
+        return label.to_string();
+    }
+    let mut short: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
 fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, label: &str) {
+    tree_row_with_accessible(app, ui, selection, label, label);
+}
+
+fn tree_row_with_accessible(
+    app: &mut AppState,
+    ui: &mut egui::Ui,
+    selection: TreeSelection,
+    visual_label: &str,
+    accessible_label: &str,
+) {
+    let tokens = theme::tokens(ui.ctx());
     let selected = app.selection == selection;
-    let response = components::selectable_label(ui, selected, label);
+    let text_color = if selected {
+        tokens.colors.accent
+    } else {
+        tokens.colors.text_secondary
+    };
+    let response = ui.add_sized(
+        egui::vec2(ui.available_width(), 21.0),
+        Button::new(RichText::new(visual_label).color(text_color))
+            .fill(if selected {
+                tokens.colors.accent_soft
+            } else {
+                Color32::TRANSPARENT
+            })
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(
+                tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+            )),
+    );
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, accessible_label)
+    });
+    components::paint_focus_ring(ui, &response);
     if selected && app.take_outline_scroll_to_selection() {
         response.scroll_to_me(Some(egui::Align::Center));
     }
@@ -1006,14 +1212,26 @@ fn validation_marker(app: &AppState, ui: &mut egui::Ui, selection: TreeSelection
 }
 
 fn inspector_heading(ui: &mut egui::Ui, text: &str) {
-    let response = ui.label(RichText::new(text).heading());
+    let tokens = theme::tokens(ui.ctx());
+    let response = ui.label(
+        RichText::new(text)
+            .size(tokens.typography.page_heading - 1.0)
+            .strong()
+            .color(tokens.colors.text),
+    );
     let accessible = strings::inspector_heading_accessible(text);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str()));
 }
 
 fn inspector_title(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.label(RichText::new(text).heading())
+    let tokens = theme::tokens(ui.ctx());
+    ui.label(
+        RichText::new(text)
+            .size(tokens.typography.section_heading + 2.0)
+            .strong()
+            .color(tokens.colors.text),
+    )
 }
 
 fn inspector_section(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -1025,14 +1243,15 @@ fn inspector_section(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
+    let tokens = theme::tokens(ui.ctx());
     if app.inspector_collapsed() {
         egui::Panel::right("inspector_rail")
             .resizable(false)
-            .exact_size(36.0)
+            .exact_size(32.0)
             .show(ui, |ui| {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 let response =
-                    components::secondary_button(ui, "‹").on_hover_text(strings::EXPAND_INSPECTOR);
+                    components::ghost_button(ui, "‹").on_hover_text(strings::EXPAND_INSPECTOR);
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, strings::EXPAND_INSPECTOR)
                 });
@@ -1044,46 +1263,73 @@ fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     }
     egui::Panel::right("inspector")
         .resizable(true)
-        .default_size(340.0)
+        .default_size(320.0)
         .min_size(260.0)
-        .max_size(480.0)
+        .max_size(460.0)
         .show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.heading(strings::INSPECTOR);
-                let response = components::secondary_button(ui, "›")
-                    .on_hover_text(strings::COLLAPSE_INSPECTOR);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, strings::COLLAPSE_INSPECTOR)
-                });
-                if response.clicked() {
-                    app.set_inspector_collapsed(true);
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(14, 12))
                 .show(ui, |ui| {
-                    if app.project.is_none() {
-                        ui.label(strings::OPEN_CASE_TO_BEGIN);
-                        return;
-                    }
-                    ui.add_enabled_ui(!app.is_solving(), |ui| match app.selection {
-                        TreeSelection::Mesh => mesh_inspector(app, ui),
-                        TreeSelection::Material => material_inspector(app, ui),
-                        TreeSelection::Dirichlet(index) => dirichlet_inspector(app, ui, index),
-                        TreeSelection::SurfaceTraction(index) => {
-                            surface_traction_inspector(app, ui, index)
-                        }
-                        TreeSelection::NodalForce(index) => nodal_force_inspector(app, ui, index),
-                        TreeSelection::BodyForce => body_force_inspector(app, ui),
-                        TreeSelection::PhysicalGroup(index) => {
-                            physical_group_inspector(app, ui, index)
-                        }
-                        TreeSelection::Node(index) => node_inspector(app, ui, index),
-                        TreeSelection::Solve => solve_inspector(app, ui),
-                        TreeSelection::Results => results_inspector(app, ui),
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(strings::INSPECTOR)
+                                .size(tokens.typography.section_heading)
+                                .strong()
+                                .color(tokens.colors.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let response = components::ghost_button(ui, "›")
+                                .on_hover_text(strings::COLLAPSE_INSPECTOR);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    strings::COLLAPSE_INSPECTOR,
+                                )
+                            });
+                            if response.clicked() {
+                                app.set_inspector_collapsed(true);
+                            }
+                        });
                     });
+                    ui.add_space(tokens.spacing.xs);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if app.project.is_none() {
+                                egui::Frame::new()
+                                    .fill(tokens.colors.card)
+                                    .corner_radius(tokens.radii.lg)
+                                    .inner_margin(tokens.spacing.md)
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(strings::OPEN_CASE_TO_BEGIN)
+                                                .color(tokens.colors.text_secondary),
+                                        );
+                                    });
+                                return;
+                            }
+                            ui.add_enabled_ui(!app.is_solving(), |ui| match app.selection {
+                                TreeSelection::Mesh => mesh_inspector(app, ui),
+                                TreeSelection::Material => material_inspector(app, ui),
+                                TreeSelection::Dirichlet(index) => {
+                                    dirichlet_inspector(app, ui, index)
+                                }
+                                TreeSelection::SurfaceTraction(index) => {
+                                    surface_traction_inspector(app, ui, index)
+                                }
+                                TreeSelection::NodalForce(index) => {
+                                    nodal_force_inspector(app, ui, index)
+                                }
+                                TreeSelection::BodyForce => body_force_inspector(app, ui),
+                                TreeSelection::PhysicalGroup(index) => {
+                                    physical_group_inspector(app, ui, index)
+                                }
+                                TreeSelection::Node(index) => node_inspector(app, ui, index),
+                                TreeSelection::Solve => solve_inspector(app, ui),
+                                TreeSelection::Results => results_inspector(app, ui),
+                            });
+                        });
                 });
         });
 }
@@ -2116,6 +2362,39 @@ fn results_status_banner(
     }
 }
 
+fn dark_chip_button(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
+    let tokens = theme::tokens(ui.ctx());
+    let (fill, text_color, stroke) = if selected {
+        (
+            tokens.colors.accent,
+            tokens.colors.on_accent,
+            egui::Stroke::new(1.0, tokens.colors.accent),
+        )
+    } else {
+        (
+            VIEWPORT_SURFACE,
+            VIEWPORT_TEXT,
+            egui::Stroke::new(1.0, VIEWPORT_BORDER),
+        )
+    };
+    let response = ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .size(tokens.typography.small)
+                .color(text_color),
+        )
+        .fill(fill)
+        .stroke(stroke)
+        .min_size(egui::vec2(0.0, 24.0))
+        .corner_radius(egui::CornerRadius::same(6)),
+    );
+    let enabled = ui.is_enabled();
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
+    components::paint_focus_ring(ui, &response);
+    response
+}
+
 fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
     if !app.has_displayable_result() {
         return;
@@ -2133,21 +2412,19 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(rect.min.x + 12.0, rect.max.y - 12.0))
         .show(ui.ctx(), |ui| {
-            let tokens = theme::tokens(ui.ctx());
             let bar_width = 180.0;
             egui::Frame::new()
-                .fill(tokens.colors.elevated)
-                .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .corner_radius(egui::CornerRadius::same(
-                    tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
-                ))
+                .fill(Color32::from_rgba_unmultiplied(15, 27, 44, 235))
+                .stroke(egui::Stroke::new(1.0, VIEWPORT_BORDER))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .corner_radius(egui::CornerRadius::same(8))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(
                         RichText::new(strings::legend_title(field.label(), field.unit()))
                             .small()
-                            .strong(),
+                            .strong()
+                            .color(VIEWPORT_TEXT),
                     );
                     let (bar, _) =
                         ui.allocate_exact_size(egui::vec2(bar_width, 10.0), egui::Sense::hover());
@@ -2181,7 +2458,8 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                                     &format_result_value(range[0]),
                                     field.unit(),
                                 ))
-                                .small(),
+                                .small()
+                                .color(VIEWPORT_MUTED),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -2191,7 +2469,8 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                                             &format_result_value(range[1]),
                                             field.unit(),
                                         ))
-                                        .small(),
+                                        .small()
+                                        .color(VIEWPORT_MUTED),
                                     );
                                 },
                             );
@@ -2202,12 +2481,13 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                             RichText::new(strings::deformation_scale_legend(&format_result_value(
                                 scale,
                             )))
-                            .small(),
+                            .small()
+                            .color(VIEWPORT_MUTED),
                         );
                     }
                     if let Some((min_node, max_node)) = extrema {
                         ui.horizontal(|ui| {
-                            if components::selectable_label(
+                            if dark_chip_button(
                                 ui,
                                 probe_node == Some(min_node),
                                 &strings::min_node_label(min_node),
@@ -2216,7 +2496,7 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
                             {
                                 clicked_node = Some(min_node);
                             }
-                            if components::selectable_label(
+                            if dark_chip_button(
                                 ui,
                                 probe_node == Some(max_node),
                                 &strings::max_node_label(max_node),
@@ -2234,11 +2514,16 @@ fn draw_result_legend(app: &mut AppState, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
+const VIEWPORT_TEXT: Color32 = Color32::from_rgb(0xE6, 0xED, 0xF5);
+const VIEWPORT_MUTED: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB5);
+const VIEWPORT_SURFACE: Color32 = Color32::from_rgb(0x12, 0x1E, 0x33);
+const VIEWPORT_BORDER: Color32 = Color32::from_rgb(0x2A, 0x3B, 0x54);
+
 fn axis_color(axis: Axis) -> Color32 {
     match axis {
-        Axis::X => Color32::from_rgb(0xE0, 0x5B, 0x5B),
-        Axis::Y => Color32::from_rgb(0x38, 0xC1, 0x72),
-        Axis::Z => Color32::from_rgb(0x4D, 0xA3, 0xFF),
+        Axis::X => Color32::from_rgb(0xF8, 0x71, 0x71),
+        Axis::Y => Color32::from_rgb(0x34, 0xD3, 0x99),
+        Axis::Z => Color32::from_rgb(0x60, 0xA5, 0xFA),
     }
 }
 
@@ -2260,12 +2545,12 @@ fn preset_hover_text(preset: ViewPreset) -> &'static str {
 /// by a clicked axis, if any.
 fn view_axis_gizmo(ui: &mut egui::Ui, chrome: &ViewChrome) -> Option<ViewPreset> {
     let tokens = theme::tokens(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(144.0, 112.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(132.0, 104.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let center = rect.center();
     let radius = (rect.width().min(rect.height()) * 0.5 - 14.0).max(10.0);
     let mut triggered = None;
-    painter.circle_filled(center, 2.5, tokens.colors.muted);
+    painter.circle_filled(center, 2.5, VIEWPORT_MUTED);
     for indicator in chrome.visible_axes() {
         let screen = indicator.screen;
         let length = (screen[0] * screen[0] + screen[1] * screen[1]).sqrt();
@@ -2291,8 +2576,8 @@ fn view_axis_gizmo(ui: &mut egui::Ui, chrome: &ViewChrome) -> Option<ViewPreset>
             endpoint,
             egui::Align2::CENTER_CENTER,
             indicator.axis.label(),
-            egui::FontId::proportional(11.0),
-            Color32::from_rgb(0x10, 0x16, 0x1D),
+            egui::FontId::proportional(10.0),
+            Color32::from_rgb(0x0A, 0x12, 0x20),
         );
         let hit_rect = egui::Rect::from_center_size(endpoint, egui::vec2(24.0, 24.0));
         let response = ui.interact(
@@ -2325,16 +2610,15 @@ fn view_axis_gizmo(ui: &mut egui::Ui, chrome: &ViewChrome) -> Option<ViewPreset>
     triggered
 }
 
-fn view_scale_reference(ui: &mut egui::Ui, scale: &ScaleReference) {
+fn view_scale_reference(ui: &mut egui::Ui, scale: &ScaleReference, color: Color32) {
     let tokens = theme::tokens(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
-        ui.label(strings::SCALE_LABEL);
+        ui.label(RichText::new(strings::SCALE_LABEL).small().color(color));
         let pixel_length = (scale.pixel_length as f32).clamp(8.0, 140.0);
         let (bar, _) = ui.allocate_exact_size(egui::vec2(pixel_length, 14.0), egui::Sense::hover());
         let painter = ui.painter();
         let y = bar.center().y;
-        let color = tokens.colors.text;
         let stroke = egui::Stroke::new(1.5, color);
         painter.line_segment([egui::pos2(bar.min.x, y), egui::pos2(bar.max.x, y)], stroke);
         painter.line_segment(
@@ -2351,12 +2635,65 @@ fn view_scale_reference(ui: &mut egui::Ui, scale: &ScaleReference) {
             ],
             stroke,
         );
-        ui.label(&scale.label);
+        ui.label(RichText::new(&scale.label).small().color(color));
     });
 }
 
-/// Top-right viewport navigation overlay: Fit, view presets, orientation
-/// indicator and 2D scale reference. All actions are pure camera state.
+/// White toolbar above the dark viewport with Fit, view presets and a hint.
+/// Returns `true` when Fit was clicked; the caller resolves the actual rect.
+fn viewport_toolbar(app: &mut AppState, ui: &mut egui::Ui) -> bool {
+    let tokens = theme::tokens(ui.ctx());
+    let size_hint = [
+        ui.available_width().max(1.0) as f64,
+        ui.available_height().max(1.0) as f64,
+    ];
+    let Some(chrome) = app.viewport().view_chrome(size_hint) else {
+        return false;
+    };
+    let mut fit_clicked = false;
+    let mut preset_clicked = None;
+    egui::Frame::new()
+        .fill(tokens.colors.panel)
+        .inner_margin(egui::Margin::symmetric(12, 0))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 40.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    if components::secondary_button(ui, strings::FIT_VIEW)
+                        .on_hover_text(strings::FIT_VIEW_HOVER)
+                        .clicked()
+                    {
+                        fit_clicked = true;
+                    }
+                    ui.add_space(tokens.spacing.xs);
+                    for preset in chrome.presets {
+                        let active = chrome.active_preset == Some(*preset);
+                        if components::selectable_label(ui, active, preset.label())
+                            .on_hover_text(preset_hover_text(*preset))
+                            .clicked()
+                        {
+                            preset_clicked = Some(*preset);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(strings::VIEWPORT_CONTROLS_SHORT)
+                                .small()
+                                .color(tokens.colors.muted),
+                        );
+                    });
+                },
+            );
+        });
+    if let Some(preset) = preset_clicked {
+        app.viewport_mut().apply_preset(preset);
+    }
+    fit_clicked
+}
+
+/// Top-right orientation gizmo and bottom-right 2D scale reference inside the
+/// dark viewport. All actions are pure camera state.
 fn draw_view_navigation(
     app: &mut AppState,
     ui: &mut egui::Ui,
@@ -2366,8 +2703,6 @@ fn draw_view_navigation(
     let Some(chrome) = app.viewport().view_chrome(viewport_size) else {
         return;
     };
-    let tokens = theme::tokens(ui.ctx());
-    let mut fit_clicked = false;
     let mut preset_clicked = None;
     egui::Area::new(egui::Id::unique("viewport_navigation_overlay"))
         .order(egui::Order::Foreground)
@@ -2375,40 +2710,31 @@ fn draw_view_navigation(
         .fixed_pos(rect.right_top() + egui::vec2(-12.0, 12.0))
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
-                .fill(tokens.colors.elevated)
-                .stroke(egui::Stroke::new(tokens.border_width, tokens.colors.border))
-                .inner_margin(tokens.spacing.sm)
-                .corner_radius(tokens.radii.md)
+                .fill(Color32::from_rgba_unmultiplied(15, 27, 44, 210))
+                .stroke(egui::Stroke::new(1.0, VIEWPORT_BORDER))
+                .inner_margin(egui::Margin::same(4))
+                .corner_radius(10)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = tokens.spacing.xs;
-                        if components::secondary_button(ui, strings::FIT_BUTTON_SHORT)
-                            .on_hover_text(strings::FIT_VIEW_HOVER)
-                            .clicked()
-                        {
-                            fit_clicked = true;
-                        }
-                        for preset in chrome.presets {
-                            let active = chrome.active_preset == Some(*preset);
-                            if components::selectable_label(ui, active, preset.label())
-                                .on_hover_text(preset_hover_text(*preset))
-                                .clicked()
-                            {
-                                preset_clicked = Some(*preset);
-                            }
-                        }
-                    });
-                    ui.add_space(tokens.spacing.xs);
                     if let Some(preset) = view_axis_gizmo(ui, &chrome) {
                         preset_clicked = Some(preset);
                     }
-                    if let Some(scale) = &chrome.scale {
-                        view_scale_reference(ui, scale);
-                    }
                 });
         });
-    if fit_clicked {
-        app.viewport_mut().fit_view(viewport_size);
+    if let Some(scale) = &chrome.scale {
+        egui::Area::new(egui::Id::unique("viewport_scale_overlay"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(rect.right_bottom() + egui::vec2(-12.0, -12.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(15, 27, 44, 210))
+                    .stroke(egui::Stroke::new(1.0, VIEWPORT_BORDER))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .corner_radius(6)
+                    .show(ui, |ui| {
+                        view_scale_reference(ui, scale, VIEWPORT_TEXT);
+                    });
+            });
     }
     if let Some(preset) = preset_clicked {
         app.viewport_mut().apply_preset(preset);
@@ -2439,7 +2765,7 @@ fn context_banner(app: &mut AppState, ui: &mut egui::Ui) {
     let Some(blocker) = app.context_blocker() else {
         return;
     };
-    let tone = if blocker.kind.is_running() {
+    let tone = if matches!(blocker.kind, StepBlockerKind::NoProject) || blocker.kind.is_running() {
         components::Tone::Info
     } else if matches!(
         blocker.kind,
@@ -2486,157 +2812,264 @@ fn context_banner(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
-    egui::CentralPanel::default().show(ui, |ui| {
-        context_banner(app, ui);
-        if app.project().is_none() {
-            start_screen::show(app, ui);
-            return;
-        }
-        let Some(mesh_dim) = app.mesh_dim() else {
-            ui.centered_and_justified(|ui| {
-                ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                    ui.add_space(24.0);
-                    ui.heading(strings::VIEWPORT_3D_TITLE);
-                    ui.label(strings::VIEWPORT_EMPTY_HINT);
-                });
-            });
-            return;
-        };
-
-        let mut fit_clicked = false;
-        ui.horizontal(|ui| {
-            ui.heading(strings::VIEWPORT_3D_TITLE);
-            ui.label(strings::mesh_dimension_badge(mesh_dim));
-            let fit = ui
-                .button(strings::FIT_VIEW)
-                .on_hover_text(strings::FIT_VIEW_HOVER);
-            components::paint_focus_ring(ui, &fit);
-            if fit.clicked() {
-                fit_clicked = true;
-            }
-            ui.label(strings::selection_summary_line(&selection_summary(app)));
-        });
-        ui.label(strings::VIEWPORT_CONTROLS_HINT);
-
-        if let Some(pick) = app.target_pick() {
-            let target_label = match pick.target {
-                TargetPickTarget::Dirichlet(index) => strings::dirichlet_selection_summary(index),
-                TargetPickTarget::SurfaceTraction(index) => {
-                    strings::surface_traction_selection_summary(index)
+    let tokens = theme::tokens(ui.ctx());
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(tokens.colors.background))
+        .show(ui, |ui| {
+            if app.project().is_none() {
+                if app.context_blocker().is_some() {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            context_banner(app, ui);
+                        });
                 }
+                start_screen::show(app, ui);
+                return;
+            }
+            if app.context_blocker().is_some() {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        context_banner(app, ui);
+                    });
+            }
+            let Some(mesh_dim) = app.mesh_dim() else {
+                let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                paint_viewport_background(ui, rect, &tokens);
+                draw_empty_viewport_overlay(ui, rect);
+                return;
             };
-            let mut cancel = false;
-            components::banner_with(ui, components::Tone::Info, |ui| {
-                let tokens = theme::tokens(ui.ctx());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(strings::target_pick_banner(&target_label, pick.dimension))
-                            .strong()
-                            .color(tokens.colors.text),
-                    );
-                    if components::secondary_button(ui, strings::CANCEL_PICK).clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-            if cancel {
-                app.cancel_target_pick();
-            }
-        }
 
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::Role::Canvas,
-                true,
-                strings::VIEWPORT_CANVAS_ACCESSIBLE,
-            )
-        });
-        components::paint_focus_ring(ui, &response);
-        let viewport_size = [rect.width() as f64, rect.height() as f64];
-        let fit_requested = fit_clicked || app.take_fit_view_request();
-        {
-            let viewport = app.viewport_mut();
-            if fit_requested || viewport.take_fit_request() {
-                viewport.fit_view(viewport_size);
-            }
-            if response.dragged_by(egui::PointerButton::Primary) {
-                let delta = response.drag_delta();
-                viewport.orbit(delta.x as f64, delta.y as f64);
-            }
-            if response.dragged_by(egui::PointerButton::Secondary)
-                || response.dragged_by(egui::PointerButton::Middle)
-            {
-                let delta = response.drag_delta();
-                viewport.pan(delta.x as f64, delta.y as f64, viewport_size);
-            }
-            if response.hovered() {
-                let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-                if scroll.abs() > f32::EPSILON {
-                    viewport.zoom(scroll as f64);
+            let fit_clicked = viewport_toolbar(app, ui);
+            if let Some(pick) = app.target_pick() {
+                let target_label = match pick.target {
+                    TargetPickTarget::Dirichlet(index) => {
+                        strings::dirichlet_selection_summary(index)
+                    }
+                    TargetPickTarget::SurfaceTraction(index) => {
+                        strings::surface_traction_selection_summary(index)
+                    }
+                };
+                let mut cancel = false;
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        components::banner_with(ui, components::Tone::Info, |ui| {
+                            let tokens = theme::tokens(ui.ctx());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(strings::target_pick_banner(
+                                        &target_label,
+                                        pick.dimension,
+                                    ))
+                                    .strong()
+                                    .color(tokens.colors.text),
+                                );
+                                if components::secondary_button(ui, strings::CANCEL_PICK).clicked()
+                                {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    });
+                if cancel {
+                    app.cancel_target_pick();
                 }
             }
-        }
-        if app.is_picking_target() {
-            if response.hovered()
-                && !response.dragged()
-                && let Some(pointer) = response.hover_pos()
+
+            let (rect, response) =
+                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Canvas,
+                    true,
+                    strings::VIEWPORT_CANVAS_ACCESSIBLE,
+                )
+            });
+            components::paint_focus_ring(ui, &response);
+            let viewport_size = [rect.width() as f64, rect.height() as f64];
+            let fit_requested = fit_clicked || app.take_fit_view_request();
+            {
+                let viewport = app.viewport_mut();
+                if fit_requested || viewport.take_fit_request() {
+                    viewport.fit_view(viewport_size);
+                }
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    let delta = response.drag_delta();
+                    viewport.orbit(delta.x as f64, delta.y as f64);
+                }
+                if response.dragged_by(egui::PointerButton::Secondary)
+                    || response.dragged_by(egui::PointerButton::Middle)
+                {
+                    let delta = response.drag_delta();
+                    viewport.pan(delta.x as f64, delta.y as f64, viewport_size);
+                }
+                if response.hovered() {
+                    let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+                    if scroll.abs() > f32::EPSILON {
+                        viewport.zoom(scroll as f64);
+                    }
+                }
+            }
+            if app.is_picking_target() {
+                if response.hovered()
+                    && !response.dragged()
+                    && let Some(pointer) = response.hover_pos()
+                {
+                    let local = [
+                        (pointer.x - rect.min.x) as f64,
+                        (pointer.y - rect.min.y) as f64,
+                    ];
+                    app.hover_target_pick(local, viewport_size);
+                } else if !response.hovered() {
+                    app.clear_target_pick_hover();
+                }
+            }
+            if response.clicked()
+                && let Some(pointer) = response.interact_pointer_pos()
             {
                 let local = [
                     (pointer.x - rect.min.x) as f64,
                     (pointer.y - rect.min.y) as f64,
                 ];
-                app.hover_target_pick(local, viewport_size);
-            } else if !response.hovered() {
-                app.clear_target_pick_hover();
+                if app.selection() == TreeSelection::Results {
+                    app.pick_results_viewport(local, viewport_size);
+                } else {
+                    app.pick_viewport(local, viewport_size);
+                }
             }
-        }
-        if response.clicked()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let local = [
-                (pointer.x - rect.min.x) as f64,
-                (pointer.y - rect.min.y) as f64,
-            ];
-            if app.selection() == TreeSelection::Results {
-                app.pick_results_viewport(local, viewport_size);
-            } else {
-                app.pick_viewport(local, viewport_size);
-            }
-        }
 
-        let background = theme::tokens(ui.ctx()).colors.background;
-        ui.painter().rect_filled(rect, 0.0, background);
-        let highlight = app.viewport_highlight();
-        app.viewport().paint(ui, rect, highlight);
-        draw_result_legend(app, ui, rect);
-        draw_view_navigation(app, ui, rect, viewport_size);
+            paint_viewport_background(ui, rect, &tokens);
+            let highlight = app.viewport_highlight();
+            app.viewport().paint(ui, rect, highlight);
+            draw_viewport_status_chip(app, ui, rect, mesh_dim);
+            draw_result_legend(app, ui, rect);
+            draw_view_navigation(app, ui, rect, viewport_size);
 
-        if let Some(index) = app.highlighted_node() {
-            let screen = if app.selection() == TreeSelection::Results {
-                app.viewport().project_result_node(index, viewport_size)
-            } else {
-                app.viewport().project_node(index, viewport_size)
-            };
-            if let Some(screen) = screen {
-                let position = rect.min + egui::vec2(screen[0] as f32, screen[1] as f32);
-                let painter = ui.painter_at(rect);
-                painter.circle_stroke(
-                    position,
-                    7.0,
-                    egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 40)),
-                );
-                painter.text(
-                    position + egui::vec2(10.0, -10.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    strings::node_overlay_label(index),
-                    egui::FontId::monospace(12.0),
-                    Color32::from_rgb(255, 190, 120),
-                );
+            if let Some(index) = app.highlighted_node() {
+                let screen = if app.selection() == TreeSelection::Results {
+                    app.viewport().project_result_node(index, viewport_size)
+                } else {
+                    app.viewport().project_node(index, viewport_size)
+                };
+                if let Some(screen) = screen {
+                    let position = rect.min + egui::vec2(screen[0] as f32, screen[1] as f32);
+                    let painter = ui.painter_at(rect);
+                    painter.circle_stroke(
+                        position,
+                        7.0,
+                        egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 40)),
+                    );
+                    painter.text(
+                        position + egui::vec2(10.0, -10.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        strings::node_overlay_label(index),
+                        egui::FontId::monospace(12.0),
+                        Color32::from_rgb(255, 190, 120),
+                    );
+                }
             }
-        }
-    });
+        });
+}
+
+fn paint_viewport_background(ui: &egui::Ui, rect: egui::Rect, tokens: &theme::DesignTokens) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), tokens.colors.viewport_top);
+    mesh.colored_vertex(rect.right_top(), tokens.colors.viewport_top);
+    mesh.colored_vertex(rect.left_bottom(), tokens.colors.viewport_bottom);
+    mesh.colored_vertex(rect.right_bottom(), tokens.colors.viewport_bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    let painter = ui.painter_at(rect);
+    painter.add(egui::Shape::mesh(mesh));
+    let grid = Color32::from_rgba_unmultiplied(120, 150, 190, 14);
+    let step = 56.0;
+    let mut x = rect.left() + step;
+    while x < rect.right() {
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0, grid),
+        );
+        x += step;
+    }
+    let mut y = rect.top() + step;
+    while y < rect.bottom() {
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            egui::Stroke::new(1.0, grid),
+        );
+        y += step;
+    }
+}
+
+fn draw_empty_viewport_overlay(ui: &mut egui::Ui, rect: egui::Rect) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    egui::Area::new(egui::Id::unique("viewport_empty"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(rect.center())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(15, 27, 44, 225))
+                .stroke(egui::Stroke::new(1.0, VIEWPORT_BORDER))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(18, 14))
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(strings::VIEWPORT_3D_TITLE)
+                                .strong()
+                                .color(VIEWPORT_TEXT),
+                        );
+                        ui.label(RichText::new(strings::VIEWPORT_EMPTY_HINT).color(VIEWPORT_MUTED));
+                    });
+                });
+        });
+}
+
+fn draw_viewport_status_chip(app: &AppState, ui: &mut egui::Ui, rect: egui::Rect, mesh_dim: usize) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let text = format!(
+        "{} · {} · {}",
+        strings::VIEWPORT_3D_TITLE,
+        strings::mesh_dimension_badge(mesh_dim),
+        strings::selection_summary_line(&selection_summary(app))
+    );
+    egui::Area::new(egui::Id::unique("viewport_status_chip"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_TOP)
+        .fixed_pos(rect.left_top() + egui::vec2(12.0, 12.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(15, 27, 44, 225))
+                .stroke(egui::Stroke::new(1.0, VIEWPORT_BORDER))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                        ui.painter().circle_filled(
+                            dot.center(),
+                            3.5,
+                            Color32::from_rgb(0xFB, 0xBF, 0x24),
+                        );
+                        ui.label(
+                            RichText::new(&text)
+                                .size(12.0)
+                                .color(Color32::from_rgb(0xD6, 0xE4, 0xF7)),
+                        );
+                    });
+                });
+        });
 }
 
 fn app_can_start_mesh_job(app: &AppState) -> bool {

@@ -8,6 +8,7 @@
 //! `Analysis Report`, `Node Probe`, etc.) are preserved verbatim.
 //! No runtime i18n framework is used in Phase 5.
 
+pub const APP_BRAND: &str = "rust-fem Pre-Post";
 pub const CANCEL: &str = "取消";
 pub const SAVE: &str = "保存";
 pub const DISCARD: &str = "放弃";
@@ -54,6 +55,7 @@ pub const HINT_WAIT_MESH_OPERATION: &str = "请等待当前 Mesh 操作完成";
 
 // Start Screen and Start Screen modals.
 pub const START_SCREEN_TITLE: &str = "Start Screen";
+pub const START_ACTIONS_SECTION: &str = "快速开始";
 pub const START_SCREEN_SUBTITLE: &str =
     "新建或打开 Analysis Case，或从内置示例、CAD / Mesh 输入开始。";
 pub const NEW_ANALYSIS_CASE_HINT: &str = "创建新的 Analysis Case 草稿";
@@ -338,7 +340,7 @@ pub const YOUNGS_MODULUS_HINT: &str = "例如 200000000000";
 pub const POISSON_RATIO_LABEL: &str = "泊松比";
 pub const POISSON_RATIO_HINT: &str = "例如 0.3";
 pub const ELASTICITY_SECTION: &str = "弹性类型";
-pub const ELASTICITY_KIND_LABEL: &str = "弹性类型";
+pub const ELASTICITY_KIND_LABEL: &str = "弹性模型";
 pub const ELASTICITY_LOAD_MESH_FIRST: &str = "弹性类型: 请先加载 Mesh";
 
 // Body Force inspector.
@@ -541,6 +543,7 @@ pub fn selection_summary_line(summary: &str) -> String {
 }
 pub const VIEWPORT_CONTROLS_HINT: &str =
     "拖动: 旋转 · 右键/中键拖动: 平移 · 滚轮: 缩放 · F / 适配视图: 适配";
+pub const VIEWPORT_CONTROLS_SHORT: &str = "拖动旋转 · 滚轮缩放 · F 适配";
 pub const CANCEL_PICK: &str = "取消拾取 (Esc)";
 pub fn target_pick_banner(target_label: &str, dimension: usize) -> String {
     format!(

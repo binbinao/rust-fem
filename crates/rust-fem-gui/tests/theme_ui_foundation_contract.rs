@@ -79,9 +79,9 @@ fn theme_preferences_cycle_and_resolve_to_design_tokens() {
     assert_eq!(dark.spacing.md, 12.0);
     assert_eq!(dark.spacing.lg, 16.0);
     assert_eq!(dark.spacing.xl, 24.0);
-    assert_eq!(dark.radii.sm, 4.0);
-    assert_eq!(dark.radii.md, 6.0);
-    assert_eq!(dark.radii.lg, 8.0);
+    assert_eq!(dark.radii.sm, 6.0);
+    assert_eq!(dark.radii.md, 8.0);
+    assert_eq!(dark.radii.lg, 12.0);
     assert_eq!(dark.border_width, 1.0);
     assert_eq!(dark.typography.body, 13.0);
     assert_eq!(dark.typography.small, 12.0);
@@ -90,29 +90,63 @@ fn theme_preferences_cycle_and_resolve_to_design_tokens() {
     assert_eq!(dark.typography.monospace, 12.0);
     assert!((dark.typography.line_height - 1.35).abs() < 1e-6);
 
-    assert_eq!(dark.colors.background, Color32::from_rgb(0x10, 0x16, 0x1D));
-    assert_eq!(dark.colors.panel, Color32::from_rgb(0x15, 0x1D, 0x27));
-    assert_eq!(dark.colors.surface, Color32::from_rgb(0x1C, 0x27, 0x33));
-    assert_eq!(dark.colors.elevated, Color32::from_rgb(0x22, 0x30, 0x3F));
-    assert_eq!(dark.colors.border, Color32::from_rgb(0x2E, 0x3D, 0x4D));
-    assert_eq!(dark.colors.text, Color32::from_rgb(0xE7, 0xED, 0xF3));
-    assert_eq!(dark.colors.muted, Color32::from_rgb(0x9A, 0xA9, 0xB8));
-    assert_eq!(dark.colors.accent, Color32::from_rgb(0x4D, 0xA3, 0xFF));
-    assert_eq!(dark.colors.success, Color32::from_rgb(0x38, 0xC1, 0x72));
-    assert_eq!(dark.colors.warning, Color32::from_rgb(0xF0, 0xAD, 0x4E));
-    assert_eq!(dark.colors.error, Color32::from_rgb(0xE0, 0x5B, 0x5B));
+    assert_eq!(dark.colors.background, Color32::from_rgb(0x0B, 0x11, 0x19));
+    assert_eq!(dark.colors.panel, Color32::from_rgb(0x11, 0x18, 0x22));
+    assert_eq!(dark.colors.surface, Color32::from_rgb(0x17, 0x20, 0x2C));
+    assert_eq!(dark.colors.elevated, Color32::from_rgb(0x1D, 0x27, 0x35));
+    assert_eq!(dark.colors.card, Color32::from_rgb(0x15, 0x1E, 0x2A));
+    assert_eq!(dark.colors.border, Color32::from_rgb(0x2A, 0x36, 0x46));
+    assert_eq!(dark.colors.text, Color32::from_rgb(0xE6, 0xED, 0xF5));
+    assert_eq!(
+        dark.colors.text_secondary,
+        Color32::from_rgb(0xB0, 0xBC, 0xCA)
+    );
+    assert_eq!(dark.colors.muted, Color32::from_rgb(0x94, 0xA3, 0xB5));
+    assert_eq!(dark.colors.accent, Color32::from_rgb(0x4C, 0x9A, 0xFF));
+    assert_eq!(dark.colors.accent_soft, Color32::from_rgb(0x1B, 0x32, 0x52));
+    assert_eq!(dark.colors.success, Color32::from_rgb(0x4A, 0xDE, 0x80));
+    assert_eq!(dark.colors.warning, Color32::from_rgb(0xFB, 0xBF, 0x24));
+    assert_eq!(dark.colors.error, Color32::from_rgb(0xF8, 0x71, 0x71));
+    assert_eq!(dark.colors.focus_ring, Color32::from_rgb(0x60, 0xA5, 0xFA));
+    assert_eq!(
+        dark.colors.viewport_top,
+        Color32::from_rgb(0x0A, 0x12, 0x20)
+    );
+    assert_eq!(
+        dark.colors.viewport_bottom,
+        Color32::from_rgb(0x12, 0x1E, 0x33)
+    );
 
     let light = DesignTokens::light();
-    assert_eq!(light.colors.background, Color32::from_rgb(0xF4, 0xF7, 0xFA));
+    assert_eq!(light.colors.background, Color32::from_rgb(0xF1, 0xF4, 0xF9));
     assert_eq!(light.colors.panel, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-    assert_eq!(light.colors.surface, Color32::from_rgb(0xEE, 0xF3, 0xF8));
-    assert_eq!(light.colors.border, Color32::from_rgb(0xCB, 0xD5, 0xE1));
-    assert_eq!(light.colors.text, Color32::from_rgb(0x17, 0x21, 0x2B));
+    assert_eq!(light.colors.surface, Color32::from_rgb(0xF4, 0xF7, 0xFB));
+    assert_eq!(light.colors.elevated, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+    assert_eq!(light.colors.card, Color32::from_rgb(0xF8, 0xFA, 0xFD));
+    assert_eq!(light.colors.border, Color32::from_rgb(0xE2, 0xE8, 0xF0));
+    assert_eq!(light.colors.text, Color32::from_rgb(0x0F, 0x17, 0x2A));
+    assert_eq!(
+        light.colors.text_secondary,
+        Color32::from_rgb(0x47, 0x55, 0x69)
+    );
     assert_eq!(light.colors.muted, Color32::from_rgb(0x5F, 0x6F, 0x80));
-    assert_eq!(light.colors.accent, Color32::from_rgb(0x1F, 0x6F, 0xEB));
-    assert_eq!(light.colors.success, Color32::from_rgb(0x1B, 0x8A, 0x4B));
-    assert_eq!(light.colors.warning, Color32::from_rgb(0xB7, 0x79, 0x1F));
-    assert_eq!(light.colors.error, Color32::from_rgb(0xC5, 0x3B, 0x3B));
+    assert_eq!(light.colors.accent, Color32::from_rgb(0x25, 0x63, 0xEB));
+    assert_eq!(
+        light.colors.accent_soft,
+        Color32::from_rgb(0xE8, 0xF0, 0xFE)
+    );
+    assert_eq!(light.colors.success, Color32::from_rgb(0x04, 0x78, 0x57));
+    assert_eq!(light.colors.warning, Color32::from_rgb(0xB4, 0x53, 0x09));
+    assert_eq!(light.colors.error, Color32::from_rgb(0xDC, 0x26, 0x26));
+    assert_eq!(light.colors.focus_ring, Color32::from_rgb(0x25, 0x63, 0xEB));
+    assert_eq!(
+        light.colors.viewport_top,
+        Color32::from_rgb(0x12, 0x1C, 0x2E)
+    );
+    assert_eq!(
+        light.colors.viewport_bottom,
+        Color32::from_rgb(0x1C, 0x2B, 0x45)
+    );
 
     assert_eq!(ResolvedTheme::Light.tokens(), light);
     assert_eq!(DesignTokens::for_theme(ResolvedTheme::Dark), dark);
@@ -400,7 +434,7 @@ fn app_ui_applies_selected_theme_and_still_renders_existing_shell() {
     for label in [
         "Model Outline",
         "分析",
-        "Results",
+        "流程步骤 Results",
         "Inspector",
         "Diagnostics Drawer",
     ] {

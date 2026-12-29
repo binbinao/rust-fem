@@ -428,7 +428,7 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
         "Material",
         "删除 Boundary Condition",
         "从视口拾取",
-        "适配",
+        "适配视图",
         "X 轴视图",
         "Diagnostics Drawer",
     ] {
@@ -441,7 +441,12 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     assert!(harness.query_by_label("Model Outline").is_some());
 
     // Focusable controls accept keyboard focus and report it.
-    for label in ["流程步骤 Results", "筛选 Physical Groups", "值 (m)", "适配"] {
+    for label in [
+        "流程步骤 Results",
+        "筛选 Physical Groups",
+        "值 (m)",
+        "适配视图",
+    ] {
         let node = harness.get_by_label(label);
         node.focus();
         harness.run();
@@ -503,7 +508,7 @@ fn workbench_controls_expose_accessible_names_and_focus_metadata() {
     }
     assert!(
         harness
-            .query_by_role_and_label(Role::Button, "适配")
+            .query_by_role_and_label(Role::Button, "适配视图")
             .is_some()
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -603,12 +608,12 @@ fn tab_focus_order_traverses_top_chrome_outline_inspector_and_viewport() {
         "文件",
         "分析",
         "帮助",
+        "主题: 深色",
+        "保存",
         "流程步骤 Mesh",
         "流程步骤 Setup",
         "流程步骤 Solve",
         "流程步骤 Results",
-        "主题: 深色",
-        "保存",
         "Check Model",
         "Diagnostics Drawer",
         "折叠 Model Outline",
@@ -635,9 +640,8 @@ fn tab_focus_order_traverses_top_chrome_outline_inspector_and_viewport() {
         "删除 Boundary Condition",
         "前往 Solve",
         "适配视图",
-        "3D 视口画布",
-        "适配",
         "XY",
+        "3D 视口画布",
         "X 轴视图",
         "Y 轴视图",
     ];

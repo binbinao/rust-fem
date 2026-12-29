@@ -295,7 +295,7 @@ fn chinese_first_workflow_start_screen_to_results_probe_has_accessible_names() {
     assert!(max_node.starts_with("Max 节点:"));
 
     // Viewport Chinese controls and accessible names.
-    assert_button(&harness, "适配");
+    assert_button(&harness, "适配视图");
     assert_button(&harness, "XY");
     assert_button(&harness, "X 轴视图");
     assert_button(&harness, "Y 轴视图");

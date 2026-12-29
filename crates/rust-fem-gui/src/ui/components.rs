@@ -100,8 +100,11 @@ pub fn labeled_field<R>(
     add_control: impl FnOnce(&mut Ui, egui::Id) -> R,
 ) -> R {
     let tokens = theme::tokens(ui.ctx());
-    let label_response =
-        ui.label(RichText::new(field_label(label, unit)).color(tokens.colors.text));
+    let label_response = ui.label(
+        RichText::new(field_label(label, unit))
+            .size(tokens.typography.small + 0.5)
+            .color(tokens.colors.text_secondary),
+    );
     let result = add_control(ui, label_response.id);
     if let Some(error) = error.filter(|message| !message.trim().is_empty()) {
         error_text(ui, error);
@@ -140,6 +143,7 @@ fn styled_button(
         Button::new(RichText::new(label).color(text_color))
             .fill(fill)
             .stroke(stroke)
+            .min_size(egui::vec2(0.0, 30.0))
             .corner_radius(CornerRadius::same(
                 tokens.radii.md.round().clamp(0.0, 255.0) as u8,
             )),
@@ -153,12 +157,29 @@ fn styled_button(
 /// The accessible name stays exactly `label`, so existing label-based queries
 /// and assistive technology see the canonical control name.
 pub fn selectable_label(ui: &mut Ui, selected: bool, label: &str) -> Response {
-    let text = if selected {
-        format!("✓ {label}")
+    let tokens = theme::tokens(ui.ctx());
+    let (fill, text_color, stroke) = if selected {
+        (
+            tokens.colors.accent_soft,
+            tokens.colors.accent,
+            Stroke::NONE,
+        )
     } else {
-        label.to_string()
+        (
+            Color32::TRANSPARENT,
+            tokens.colors.text_secondary,
+            Stroke::NONE,
+        )
     };
-    let response = ui.selectable_label(selected, text);
+    let response = ui.add(
+        Button::new(RichText::new(label).color(text_color))
+            .fill(fill)
+            .stroke(stroke)
+            .min_size(egui::vec2(0.0, 26.0))
+            .corner_radius(CornerRadius::same(
+                tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+            )),
+    );
     let enabled = ui.is_enabled();
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
@@ -183,7 +204,29 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
 pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
     let tokens = theme::tokens(ui.ctx());
     let stroke = Stroke::new(tokens.border_width, tokens.colors.border);
-    styled_button(ui, label, tokens.colors.surface, stroke, tokens.colors.text)
+    styled_button(
+        ui,
+        label,
+        tokens.colors.panel,
+        stroke,
+        tokens.colors.text_secondary,
+    )
+}
+
+/// Flat ghost button for toolbar and status-bar controls.
+pub fn ghost_button(ui: &mut Ui, label: &str) -> Response {
+    let tokens = theme::tokens(ui.ctx());
+    let response = ui.add(
+        Button::new(RichText::new(label).color(tokens.colors.text_secondary))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(0.0, 24.0))
+            .corner_radius(CornerRadius::same(
+                tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
+            )),
+    );
+    paint_focus_ring(ui, &response);
+    response
 }
 
 /// Outlined danger button for destructive actions.
@@ -197,15 +240,20 @@ pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
 pub fn badge(ui: &mut Ui, text: &str, tone: Tone) -> Response {
     let tokens = theme::tokens(ui.ctx());
     let color = tone.color(&tokens);
+    let fill = if tone == Tone::Info {
+        tokens.colors.accent_soft
+    } else {
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28)
+    };
     Frame::new()
-        .fill(tokens.colors.surface)
-        .stroke(Stroke::new(tokens.border_width, color))
+        .fill(fill)
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(
             tokens.radii.sm.round().clamp(0.0, 255.0) as u8,
         ))
-        .inner_margin(Margin::symmetric(6, 2))
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(tokens.colors.text));
+            ui.label(RichText::new(text).small().strong().color(color));
         })
         .response
 }
@@ -218,15 +266,15 @@ pub fn banner_with<R>(
 ) -> InnerResponse<R> {
     let tokens = theme::tokens(ui.ctx());
     let color = tone.color(&tokens);
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 16);
+    let border = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 96);
     Frame::new()
-        .fill(tokens.colors.surface)
-        .stroke(Stroke::new(tokens.border_width, color))
+        .fill(fill)
+        .stroke(Stroke::new(tokens.border_width, border))
         .corner_radius(CornerRadius::same(
             tokens.radii.md.round().clamp(0.0, 255.0) as u8,
         ))
-        .inner_margin(Margin::same(
-            tokens.spacing.md.round().clamp(0.0, 127.0) as i8
-        ))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, add_contents)
 }
 
@@ -239,14 +287,14 @@ pub fn banner(ui: &mut Ui, tone: Tone, title: &str, message: &str) -> Response {
                 RichText::new(format!("[{}]", tone.label()))
                     .small()
                     .strong()
-                    .color(tokens.colors.text),
+                    .color(tone.color(&tokens)),
             );
             if !title.is_empty() {
                 ui.label(RichText::new(title).strong().color(tokens.colors.text));
             }
         });
         if !message.is_empty() {
-            ui.label(RichText::new(message).color(tokens.colors.text));
+            ui.label(RichText::new(message).color(tokens.colors.text_secondary));
         }
     })
     .response
@@ -260,10 +308,15 @@ pub fn collapsible_section<R>(
     default_open: bool,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> CollapsingResponse<R> {
-    let response = CollapsingHeader::new(title)
-        .id_salt(id_salt)
-        .default_open(default_open)
-        .show(ui, add_contents);
+    let tokens = theme::tokens(ui.ctx());
+    let response = CollapsingHeader::new(
+        RichText::new(title)
+            .strong()
+            .color(tokens.colors.text_secondary),
+    )
+    .id_salt(id_salt)
+    .default_open(default_open)
+    .show(ui, add_contents);
     let accessible = title.to_string();
     response.header_response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, accessible.as_str())
@@ -287,9 +340,13 @@ pub fn key_value_rows(
         .spacing([tokens.spacing.md, tokens.spacing.xs])
         .show(ui, |ui| {
             for (key, value) in rows {
-                ui.label(RichText::new(key).color(tokens.colors.muted));
+                ui.label(RichText::new(key).color(tokens.colors.text_secondary));
                 let accessible = format!("{key}: {value}");
-                let response = ui.label(RichText::new(value).color(tokens.colors.text));
+                let response = ui.label(
+                    RichText::new(value)
+                        .size(tokens.typography.small + 0.5)
+                        .color(tokens.colors.text),
+                );
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str())
                 });
