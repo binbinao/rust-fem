@@ -10,6 +10,7 @@ use rust_fem::mesh::PhysicalGroup;
 use rust_fem::validation::{ValidationCode, ValidationIssue, ValidationTarget, validate_bc_loads};
 
 use crate::app::{AppState, TreeSelection};
+use crate::geometry_descriptor;
 use crate::viewport::Highlight;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub struct PhysicalGroupChoice {
     pub dimension: usize,
     pub tag: i32,
     pub name: Option<String>,
+    pub descriptor: String,
     pub key: String,
     pub label: String,
 }
@@ -42,9 +44,12 @@ pub fn physical_group_key(group: &PhysicalGroup, all_groups: &[PhysicalGroup]) -
     format!("dim {}:tag {}", group.dimension, group.tag)
 }
 
-pub fn physical_group_label(group: &PhysicalGroup) -> String {
-    let name = group.name.as_deref().unwrap_or("(unnamed)").to_string();
-    format!("dim {} · tag {} · {}", group.dimension, group.tag, name)
+pub fn physical_group_label(group: &PhysicalGroup, descriptor: &str) -> String {
+    let name = group.name.as_deref().unwrap_or("(unnamed)");
+    format!(
+        "{name} · {descriptor} (dim {}, tag {})",
+        group.dimension, group.tag
+    )
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -373,6 +378,7 @@ impl AppState {
             return Vec::new();
         };
         let max_dim = mesh.dim.saturating_sub(1);
+        let cached_descriptors = self.group_descriptors();
         let mut choices: Vec<PhysicalGroupChoice> = mesh
             .physical_groups
             .iter()
@@ -384,13 +390,24 @@ impl AppState {
                     group.dimension < mesh.dim
                 }
             })
-            .map(|(index, group)| PhysicalGroupChoice {
-                index,
-                dimension: group.dimension,
-                tag: group.tag,
-                name: group.name.clone(),
-                key: physical_group_key(group, &mesh.physical_groups),
-                label: physical_group_label(group),
+            .map(|(index, group)| {
+                let (descriptor, label) = cached_descriptors.get(index).map_or_else(
+                    || {
+                        let descriptor = geometry_descriptor::geometry_descriptor(mesh, index);
+                        let label = physical_group_label(group, &descriptor);
+                        (descriptor, label)
+                    },
+                    |info| (info.descriptor.clone(), info.display_label.clone()),
+                );
+                PhysicalGroupChoice {
+                    index,
+                    dimension: group.dimension,
+                    tag: group.tag,
+                    name: group.name.clone(),
+                    key: physical_group_key(group, &mesh.physical_groups),
+                    label,
+                    descriptor,
+                }
             })
             .collect();
         choices.sort_by_key(|choice| {
@@ -561,6 +578,9 @@ impl AppState {
     pub fn set_dirichlet_use_node(&mut self, index: usize, use_node: bool) {
         if self.is_solving() {
             return;
+        }
+        if use_node && self.is_picking_target() {
+            self.cancel_target_pick();
         }
         let default_group = self
             .dirichlet_group_choices()
@@ -1421,6 +1441,7 @@ mod tests {
             config,
             mesh: Some(mesh),
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: false,
             analysis_result: None,
             result_stale: false,
@@ -1464,6 +1485,7 @@ mod tests {
             config,
             mesh: Some(mesh),
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: false,
             analysis_result: Some(dummy_result()),
             result_stale: false,
@@ -1512,6 +1534,7 @@ mod tests {
             config,
             mesh: Some(mesh),
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: false,
             analysis_result: Some(dummy_result()),
             result_stale: false,

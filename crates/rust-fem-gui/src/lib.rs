@@ -5,6 +5,7 @@ pub mod bc_loads;
 pub(crate) mod diagnostics;
 pub mod examples;
 pub mod fonts;
+pub mod geometry_descriptor;
 pub mod gmsh;
 pub(crate) mod gpu_budget;
 pub mod jobs;

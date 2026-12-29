@@ -45,6 +45,7 @@ pub(crate) struct Scene {
     pub vertices: Vec<[f64; 3]>,
     pub triangles: Vec<SurfaceTriangle>,
     pub boundary_edges: Vec<BoundaryEdge>,
+    group_dimensions: Vec<usize>,
     pickable_nodes: Vec<usize>,
     trimesh: Option<TriMesh>,
     pub render: Arc<RenderScene>,
@@ -194,6 +195,11 @@ impl Scene {
             vertices,
             triangles,
             boundary_edges,
+            group_dimensions: mesh
+                .physical_groups
+                .iter()
+                .map(|group| group.dimension)
+                .collect(),
             pickable_nodes,
             trimesh,
             render: Arc::new(RenderScene {
@@ -247,13 +253,50 @@ impl Scene {
         viewport_size: [f64; 2],
         edge_tolerance_px: f64,
     ) -> Option<usize> {
+        if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 {
+            return None;
+        }
         if self.dim == 2
             && let Some(group) =
-                self.pick_2d_boundary_edge(camera, screen, viewport_size, edge_tolerance_px)
+                self.pick_2d_boundary_edge(camera, screen, viewport_size, edge_tolerance_px, None)
         {
             return Some(group);
         }
-        self.raycast_group(camera, screen, viewport_size)
+        self.raycast_group(camera, screen, viewport_size, None)
+    }
+
+    /// Pick only a Physical Group whose dimension matches `dimension`.
+    ///
+    /// Used by Viewport Target Pick to restrict selection to compatible
+    /// boundary groups without changing normal node/group picking.
+    pub fn pick_group_in_dimension(
+        &self,
+        camera: &Camera,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+        edge_tolerance_px: f64,
+        dimension: usize,
+    ) -> Option<usize> {
+        if viewport_size[0] <= 0.0 || viewport_size[1] <= 0.0 {
+            return None;
+        }
+        if self.dim == 2
+            && let Some(group) = self.pick_2d_boundary_edge(
+                camera,
+                screen,
+                viewport_size,
+                edge_tolerance_px,
+                Some(dimension),
+            )
+        {
+            return Some(group);
+        }
+        self.raycast_group(camera, screen, viewport_size, Some(dimension))
+    }
+
+    fn group_matches_dimension(&self, group: usize, required: Option<usize>) -> bool {
+        required
+            .is_none_or(|dimension| self.group_dimensions.get(group).copied() == Some(dimension))
     }
 
     fn pick_2d_boundary_edge(
@@ -262,12 +305,16 @@ impl Scene {
         screen: [f64; 2],
         viewport_size: [f64; 2],
         tolerance_px: f64,
+        required_dimension: Option<usize>,
     ) -> Option<usize> {
         let mut best: Option<(f64, usize)> = None;
         for edge in &self.boundary_edges {
             let Some(group) = edge.group_index else {
                 continue;
             };
+            if !self.group_matches_dimension(group, required_dimension) {
+                continue;
+            }
             let Some(&start) = self.vertices.get(edge.nodes[0]) else {
                 continue;
             };
@@ -298,6 +345,7 @@ impl Scene {
         camera: &Camera,
         screen: [f64; 2],
         viewport_size: [f64; 2],
+        required_dimension: Option<usize>,
     ) -> Option<usize> {
         let trimesh = self.trimesh.as_ref()?;
         let ray = camera.ray_from_screen(screen, viewport_size)?;
@@ -310,9 +358,12 @@ impl Scene {
             f64::MAX,
             false,
         )?;
-        self.triangles
+        let group = self
+            .triangles
             .get(triangle_id as usize)
-            .and_then(|triangle| triangle.group_index)
+            .and_then(|triangle| triangle.group_index)?;
+        self.group_matches_dimension(group, required_dimension)
+            .then_some(group)
     }
 
     pub(crate) fn pickable_nodes(&self) -> &[usize] {

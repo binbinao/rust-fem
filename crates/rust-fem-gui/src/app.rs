@@ -18,6 +18,7 @@ use rust_fem::validation::{ValidationDetail, ValidationIssue, ValidationTarget, 
 use crate::bc_loads::BcFormDraft;
 use crate::diagnostics;
 use crate::examples::{self, BUNDLED_EXAMPLES, BundledExample, BundledExamples};
+use crate::geometry_descriptor::{self, GroupDescriptor};
 use crate::gmsh::{self, GmshConfig, GmshError};
 use crate::jobs::{JobEvent, JobOutput, JobProgress, JobRunner, Jobs, ThreadJobRunner};
 use crate::mesh_generate;
@@ -47,6 +48,22 @@ pub enum TreeSelection {
     Results,
     PhysicalGroup(usize),
     Node(usize),
+}
+
+/// Inspector form a Viewport Target Pick assigns into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetPickTarget {
+    Dirichlet(usize),
+    SurfaceTraction(usize),
+}
+
+/// Viewport Target Pick mode: target form, required boundary dimension
+/// (`mesh.dim - 1`) and the currently hovered compatible group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetPickState {
+    pub target: TargetPickTarget,
+    pub dimension: usize,
+    pub hovered_group: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +343,7 @@ pub struct ProjectState {
     pub(crate) config: CaseConfig,
     pub(crate) mesh: Option<Mesh>,
     pub(crate) metrics: Option<MeshMetrics>,
+    pub(crate) group_descriptors: Vec<GroupDescriptor>,
     pub(crate) dirty: bool,
     pub(crate) analysis_result: Option<AnalysisResult>,
     pub(crate) result_stale: bool,
@@ -350,6 +368,11 @@ impl ProjectState {
 
     pub(crate) fn mesh_metrics(&self) -> Option<MeshMetrics> {
         self.metrics
+    }
+
+    /// Cached read-only Geometry Descriptors for this Mesh snapshot's groups.
+    pub fn group_descriptors(&self) -> &[GroupDescriptor] {
+        &self.group_descriptors
     }
 
     pub fn analysis_result(&self) -> Option<&AnalysisResult> {
@@ -481,6 +504,8 @@ pub struct AppState {
     inspector_collapsed: bool,
     outline_scroll_to_selection: bool,
     pending_delete: Option<TreeSelection>,
+    physical_group_filter: String,
+    target_pick: Option<TargetPickState>,
     preferences_store: Option<PreferencesStore>,
     pub(crate) dirty_prompt: Option<PendingAction>,
     pub(crate) last_validation: Option<Vec<ValidationIssue>>,
@@ -585,6 +610,8 @@ impl AppState {
             inspector_collapsed: preferences.inspector_collapsed,
             outline_scroll_to_selection: false,
             pending_delete: None,
+            physical_group_filter: String::new(),
+            target_pick: None,
             preferences_store,
             dirty_prompt: None,
             last_validation: None,
@@ -698,6 +725,100 @@ impl AppState {
     /// Clear an unconsumed reveal request (for selections without an outline row).
     pub(crate) fn clear_outline_scroll_to_selection(&mut self) {
         self.outline_scroll_to_selection = false;
+    }
+
+    /// Current Model Outline Physical Group filter query.
+    pub fn physical_group_filter(&self) -> &str {
+        &self.physical_group_filter
+    }
+
+    /// Update the Physical Group filter query (name / descriptor / dim / tag).
+    pub fn set_physical_group_filter(&mut self, query: impl Into<String>) {
+        self.physical_group_filter = query.into();
+    }
+
+    /// Active Viewport Target Pick state, if any.
+    pub fn target_pick(&self) -> Option<TargetPickState> {
+        self.target_pick
+    }
+
+    pub fn is_picking_target(&self) -> bool {
+        self.target_pick.is_some()
+    }
+
+    /// Required group dimension while Viewport Target Pick is active.
+    pub fn target_pick_dimension(&self) -> Option<usize> {
+        self.target_pick.map(|pick| pick.dimension)
+    }
+
+    /// Enter Viewport Target Pick for the selected Dirichlet or Surface
+    /// Traction form. Only boundary groups with dimension `mesh.dim - 1` are
+    /// selectable while active.
+    pub fn start_target_pick(&mut self) -> bool {
+        if self.is_solving() {
+            return false;
+        }
+        let Some(mesh_dim) = self.mesh_dim() else {
+            return false;
+        };
+        if mesh_dim == 0 {
+            return false;
+        }
+        let target = match self.selection {
+            TreeSelection::Dirichlet(index) if !self.dirichlet_use_node(index) => {
+                TargetPickTarget::Dirichlet(index)
+            }
+            TreeSelection::SurfaceTraction(index) => TargetPickTarget::SurfaceTraction(index),
+            _ => return false,
+        };
+        let dimension = mesh_dim - 1;
+        let has_compatible = self
+            .project
+            .as_ref()
+            .and_then(|project| project.mesh.as_ref())
+            .is_some_and(|mesh| {
+                mesh.physical_groups
+                    .iter()
+                    .any(|group| group.dimension == dimension)
+            });
+        if !has_compatible {
+            return false;
+        }
+        self.target_pick = Some(TargetPickState {
+            target,
+            dimension,
+            hovered_group: None,
+        });
+        true
+    }
+
+    /// Cancel Viewport Target Pick without changing the target group.
+    pub fn cancel_target_pick(&mut self) {
+        self.target_pick = None;
+    }
+
+    /// Update the hovered compatible boundary group during Viewport Target
+    /// Pick and return its group index.
+    pub fn hover_target_pick(
+        &mut self,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+    ) -> Option<usize> {
+        let pick = self.target_pick?;
+        let hit = self
+            .viewport
+            .pick_group_filtered(screen, viewport_size, pick.dimension);
+        if let Some(state) = &mut self.target_pick {
+            state.hovered_group = hit;
+        }
+        hit
+    }
+
+    /// Clear the hover highlight while the pointer leaves the viewport.
+    pub fn clear_target_pick_hover(&mut self) {
+        if let Some(pick) = &mut self.target_pick {
+            pick.hovered_group = None;
+        }
     }
 
     /// Selection awaiting delete confirmation, if any.
@@ -1146,6 +1267,7 @@ impl AppState {
     fn select_with_scroll(&mut self, selection: TreeSelection, scroll_into_view: bool) {
         if self.selection != selection {
             self.bc_draft = None;
+            self.target_pick = None;
         }
         self.pending_delete = None;
         if selection != TreeSelection::Results {
@@ -2101,6 +2223,11 @@ impl AppState {
     }
 
     pub fn viewport_highlight(&self) -> Highlight {
+        if let Some(pick) = self.target_pick
+            && let Some(group) = pick.hovered_group
+        {
+            return Highlight::PhysicalGroup(group);
+        }
         match self.selection {
             TreeSelection::PhysicalGroup(index) => Highlight::PhysicalGroup(index),
             TreeSelection::Node(index) => Highlight::Node(index),
@@ -2128,9 +2255,62 @@ impl AppState {
             self.pick_results_viewport(screen, viewport_size);
             return None;
         }
+        if let Some(pick) = self.target_pick {
+            return self.pick_target_group(screen, viewport_size, pick);
+        }
         let event = self.viewport.pick(screen, viewport_size)?;
         self.apply_viewport_event(event);
         Some(event)
+    }
+
+    fn pick_target_group(
+        &mut self,
+        screen: [f64; 2],
+        viewport_size: [f64; 2],
+        pick: TargetPickState,
+    ) -> Option<ViewportEvent> {
+        let index = self
+            .viewport
+            .pick_group_filtered(screen, viewport_size, pick.dimension)?;
+        let (dimension, key) = {
+            let mesh = self.project.as_ref()?.mesh.as_ref()?;
+            let group = mesh.physical_groups.get(index)?;
+            (
+                group.dimension,
+                crate::bc_loads::physical_group_key(group, &mesh.physical_groups),
+            )
+        };
+        if dimension != pick.dimension {
+            return None;
+        }
+        match pick.target {
+            TargetPickTarget::Dirichlet(item) => {
+                if self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.config.dirichlet.get(item))
+                    .is_none()
+                {
+                    self.target_pick = None;
+                    return None;
+                }
+                self.set_dirichlet_group(item, Some(key));
+            }
+            TargetPickTarget::SurfaceTraction(item) => {
+                if self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.config.surface_tractions.get(item))
+                    .is_none()
+                {
+                    self.target_pick = None;
+                    return None;
+                }
+                self.set_surface_traction_group(item, Some(key));
+            }
+        }
+        self.target_pick = None;
+        Some(ViewportEvent::SelectPhysicalGroup(index))
     }
 
     /// Apply a viewport selection event; invalid indices are ignored.
@@ -2194,6 +2374,13 @@ impl AppState {
             .as_ref()
             .and_then(|project| project.mesh.as_ref())
             .map(|mesh| mesh.dim)
+    }
+
+    /// Cached read-only Geometry Descriptors for the current Mesh groups.
+    pub fn group_descriptors(&self) -> &[GroupDescriptor] {
+        self.project
+            .as_ref()
+            .map_or(&[], |project| project.group_descriptors())
     }
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -2727,6 +2914,7 @@ impl AppState {
         self.open_cancelling = false;
         self.open_mesh_stage = None;
         self.last_validation = None;
+        self.target_pick = None;
         self.result_display = ResultDisplayState::new(2);
         self.clear_result_view();
         self.viewport.clear_mesh();
@@ -2755,6 +2943,7 @@ impl AppState {
             },
             mesh: None,
             metrics: None,
+            group_descriptors: Vec::new(),
             dirty: true,
             analysis_result: None,
             result_stale: false,
@@ -2807,6 +2996,7 @@ impl AppState {
         self.open_mesh_stage = None;
         self.generate_dialog_open = false;
         self.generate_max_size_text.clear();
+        self.target_pick = None;
         let input = config.mesh_path.clone();
         let gmsh_config = self.gmsh_config.clone();
         let job_id = self.jobs.submit_custom(move |control, emit| {
@@ -2991,11 +3181,13 @@ impl AppState {
         self.result_display = ResultDisplayState::new(mesh_dim);
         self.clear_result_view();
         self.viewport.set_prepared_mesh(mesh_dim, scene);
+        let group_descriptors = geometry_descriptor::describe_mesh_groups(&mesh);
         self.project = Some(ProjectState {
             case_path: pending.case_path.clone(),
             config,
             mesh: Some(mesh),
             metrics,
+            group_descriptors,
             dirty: false,
             analysis_result: None,
             result_stale: false,
@@ -3116,6 +3308,7 @@ impl AppState {
             self.material_editor.kind = kind;
         }
         project.config.mesh_path = pending.target.clone();
+        project.group_descriptors = geometry_descriptor::describe_mesh_groups(&mesh);
         project.mesh = Some(mesh);
         project.metrics = metrics;
         self.result_display.reset_for_dim(mesh_dim);
