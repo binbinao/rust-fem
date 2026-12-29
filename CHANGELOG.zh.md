@@ -2,6 +2,18 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.7.2 - 2026-12-30
+
+### 新功能
+- 新增 `examples/shallow_arch_buckling_3d/`：可在 GUI 打开的 3D 线性弹性浅拱屈曲模态演示，包含两端全固定边界、向下体力、Gmsh 2.2 Tet4 网格（1,872 节点 / 6,930 单元）、CLI 预期结果与中英文操作指南。
+- 在示例索引中增加该 3D 浅拱案例条目。
+
+### 说明
+- **macOS 要求：** Apple Silicon (arm64)、macOS 11.0 或更高版本，以及外部 Gmsh CLI >= 4.0 用于 MSH 转换、CAD/`.geo`/STP 生成与示例网格重建（`brew install gmsh` 或设置 `RUST_FEM_GMSH`）。
+- **临时签名：** v0.7.2 未做 Developer ID 签名与公证。首次启动请右键应用选择 **打开**，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"` 清除隔离属性。
+- **本次构建：** `CFBundleVersion = 20261229.233307`；`rust-fem-prepost_0.7.2_aarch64.dmg` SHA-256 `e31b0c24885ae90bc40c86b19a6fcdf1fe1c21fa3e4a647b5bf8636de8fc9382`。
+- 发布归档附带 SHA-256 校验文件，可使用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.7.1 - 2026-12-29
 
 ### 新功能

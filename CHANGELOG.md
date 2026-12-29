@@ -2,6 +2,18 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.7.2 - 2026-12-30
+
+### Features
+- Added `examples/shallow_arch_buckling_3d/`: a GUI-openable 3D linear-elastic shallow arch buckling-mode demonstration with fixed end supports, downward body force, Gmsh 2.2 Tet4 mesh (1,872 nodes / 6,930 elements), expected CLI results, and bilingual run guides.
+- Added an examples index entry for the new 3D shallow arch case.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo`/STP generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.7.2 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261229.233307`; `rust-fem-prepost_0.7.2_aarch64.dmg` SHA-256 `e31b0c24885ae90bc40c86b19a6fcdf1fe1c21fa3e4a647b5bf8636de8fc9382`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.7.1 - 2026-12-29
 
 ### Features
