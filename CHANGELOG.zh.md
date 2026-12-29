@@ -2,6 +2,23 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.7.0 - 2026-12-29
+
+### 新功能
+- **Pre/Post GUI 视觉重构：** 依据 Ardot 参考设计重建工作台视觉系统：白色标题/菜单栏与扁平菜单、紧凑模块页签与彩色运行状态摘要、300px Model Outline 与模型摘要、320px Inspector、白色视口工具栏、深海军蓝渐变视口、紧凑方向指示器与 2D 比例尺，以及状态栏式 Diagnostics Drawer。
+- 重做 Start Screen 为双栏卡片布局（快速开始、Recent Cases、Gmsh 状态）；较长的 Recent Case 与 Physical Group 标签仅在视觉上截断，保留完整可访问名称。
+- 更新 Dark/Light Design Tokens（浅色工作区 `#F1F4F9`、白色面板、`#E2E8F0` 分隔线、`#0F172A`/`#475569` 文本层级、`#2563EB` 强调色与海军蓝视口渐变），统一按钮、徽标、横幅、可选控件样式与紧凑的 Outline 密度。
+- 将视口 Fit 控件统一为视口工具栏中的 `适配视图`，与 Front/Top/Right/Iso 预设并列；方向指示器保留为紧凑深色浮层，2D 比例尺移至右下角。核心求解器、CLI、`case.json`、VTU/JSON 契约均未改动。
+
+### 测试
+- 更新 `egui_kittest` 契约测试以适配新主题色板/焦点环、合并后的 Fit 文案、Start Screen 标签、外壳文案与键盘 Tab 顺序；499 项 workspace 测试全部通过。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo`/STP 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.7.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新构建**：`CFBundleVersion = 20261229.133812`；`rust-fem-prepost_0.7.0_aarch64.dmg` SHA-256 为 `779b6d9df1627d857eb72c8b19b5c10d7ad995fffc23ab0553ae0b6d1e064039`。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.6.0 - 2026-12-29
 
 ### 新功能

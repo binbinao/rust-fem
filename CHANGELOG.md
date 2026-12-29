@@ -2,6 +2,23 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.7.0 - 2026-12-29
+
+### Features
+- **Pre/Post GUI visual redesign:** rebuilt the workbench around a light, airy CAE visual system derived from the Ardot reference design: white title/menu bar with flat menus, compact module tabs with colored status summary, 300px Model Outline with summary metrics, 320px Inspector, white viewport toolbar, deep-navy gradient viewport with compact orientation gizmo and 2D scale reference, and a status-bar Diagnostics Drawer.
+- Restyled the Start Screen with two-column cards, quick actions, Recent Cases and Gmsh status; long Recent-Case and Physical-Group labels are shortened visually while retaining full accessible names.
+- Refreshed Dark/Light theme tokens (light workspace `#F1F4F9`, white panels, `#E2E8F0` borders, `#0F172A`/`#475569` text hierarchy, `#2563EB` accent, navy viewport gradient) plus shared buttons, badges, banners, selectable controls and compact outline density.
+- Consolidated the viewport Fit control as `适配视图` in the viewport toolbar alongside Front/Top/Right/Iso presets; the orientation gizmo remains a compact dark overlay and the 2D scale reference moves to bottom-right. Core solver, CLI, `case.json`, VTU/JSON contracts are unchanged.
+
+### Tests
+- Updated `egui_kittest` contracts for the new theme palette/focus ring, consolidated Fit label, Start Screen labels, shell text and keyboard tab order; all 499 workspace tests pass.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo`/STP generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.7.0 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261229.133812`; `rust-fem-prepost_0.7.0_aarch64.dmg` SHA-256 `779b6d9df1627d857eb72c8b19b5c10d7ad995fffc23ab0553ae0b6d1e064039`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.6.0 - 2026-12-29
 
 ### Features
