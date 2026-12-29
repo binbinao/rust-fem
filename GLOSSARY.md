@@ -211,3 +211,59 @@ _Avoid_: Overlap、Interference（除非明确指几何建模过盈）
 **Contact Summary（接触摘要）**：
 Phase 4C 接触分析结果中的 `contact` 摘要对象，包含 `n_contact_pairs`、最终 `n_active_contacts`、`max_penetration` 以及按 **Load Step** 对齐的 `load_steps`（每步 `n_active_contacts` 与 `max_penetration`）；在 CLI stdout 与 `output_json` 中与既有非线性报告字段并存，无 `contact` 时不序列化。
 _Avoid_: Contact Report、Contact Log
+
+**Primary Workflow（主工作流）**：
+**Pre/Post Processor** 的默认分析路径：新建或打开 **Analysis Case** → 从几何生成/导入 **Mesh** → 设置 **Material**、**Boundary Conditions** 与 **Loads** → **Check Model** → **Solve** → 查看 **Analysis Result** / 节点探针 → 保存。Phase 5 的界面结构以该路径为主轴，其他能力为辅助入口。
+_Avoid_: 向导流程（暗示不可自由切换）、Onboarding Flow
+
+**Workflow Step（流程步骤）**：
+顶部流程步骤条中的高层阶段，Phase 5 固定为 `Mesh`、`Setup`、`Solve`、`Results` 四步；每步可点击跳转并显示阻塞原因，不复用 **Load Step** 这一求解术语。
+_Avoid_: Load Step（求解载荷步）、Wizard Page
+
+**Model Outline（模型大纲）**：
+左侧按 **Workflow Step** 分组的可折叠导航树，组织 **Mesh** 与 **Physical Group**、**Material**、**Boundary Conditions**、**Loads**、**Results**；选中项驱动右侧 **Inspector**。
+_Avoid_: Model Tree（未区分阶段时）、Project Explorer
+
+**Inspector（检查器）**：
+右侧上下文属性面板，显示当前 **Model Outline** 选中对象的编辑控件、单位、校验错误与对象级操作。
+_Avoid_: Property Grid（仅表格时）、Details Panel
+
+**Start Screen（起始页）**：
+未打开 **Analysis Case** 时的起始界面，提供 `New Analysis Case`、`Open Analysis Case`、`Open Example`、`Generate Mesh from STP` 与最近案例入口。
+_Avoid_: Home Page、Landing Page
+
+**Diagnostics Drawer（诊断抽屉）**：
+可折叠的底部诊断区域，默认不占用主视口高度；显示按严重级别区分的诊断与可操作的目标跳转，与上下文横幅共同承担阻塞原因提示。
+_Avoid_: Log Panel（暗示仅原始日志）、Console
+
+**Design Token（设计令牌）**：
+Phase 5 统一界面视觉与状态的命名参数集合，包括 spacing、typography、color、focus/disabled/hover 等；主题支持 Dark、Light、System，结果色带保留领域结果语义。
+_Avoid_: Theme Variable（仅颜色时）
+
+**Step Blocker（步骤阻塞）**：
+**Workflow Step** 尚不满足推进条件时的可操作原因（例如缺少 Mesh、Material 无效、必需 BC 未设置或 Check Model 未通过）；显示在步骤状态、上下文横幅与 Diagnostics Drawer 中，并链接到对应 **Model Outline** / **Inspector** 目标。
+_Avoid_: Error Log、Disabled Hint
+
+**Geometry Descriptor（几何描述）**：
+由 **Physical Group** 的边界单元坐标与 **Mesh** 包围盒派生的只读几何标签（例如 `Left edge (x≈0)`、`Bottom face (z≈0)`），与原始 Physical Group 名称共同显示；不修改网格，也不作为 `case.json` 的持久化引用 key。
+_Avoid_: Group Alias（暗示持久重命名）、Boundary Name
+
+**Viewport Target Pick（视口目标拾取）**：
+编辑 **Boundary Conditions** 或 **Loads** 的目标 Physical Group 时，进入仅允许选择维度兼容边界的视口拾取模式；在视口中点击高亮边界并填入当前目标，不再要求用户从名称列表猜测 `curve_*` / `surface_*`。
+_Avoid_: Mesh Picking（泛指节点/单元拾取时）、Entity Selector
+
+**Bundled Example（内置示例）**：
+随桌面应用资源打包的只读示例集合，在 **Start Screen** 提供 `Open Example` 入口；打开时复制到用户工作目录后再载入 **Analysis Case**，不修改 `.app` 内部资源。
+_Avoid_: Sample Project、Demo Case
+
+**Recent Case（最近案例）**：
+**Start Screen** 中列出的最近打开的 **Analysis Case** 路径集合（最多 8 项），保存在 `~/Library/Application Support/rust-fem Pre-Post/recent.json`；启动时过滤不存在路径并支持用户清空。
+_Avoid_: History、Project List
+
+**Start from CAD/Mesh（从 CAD/网格开始）**：
+**Start Screen** 的统一建案入口：先选择新 `case.json` 保存位置，再选择 STEP/STP/BREP/`.geo` 或 `.msh`；CAD 输入可设置 `MeshSizeMax` 并走生成流程，`.msh` 输入走导入流程，成功后打开新工程并进入对应 **Workflow Step**。
+_Avoid_: Import Wizard（泛指已有工程导入时）、Quick Project
+
+**Orientation Gizmo（方向指示器）**：
+视口右上角的只读方向与视图预设控件，显示 XYZ 方向并提供 Front/Top/Right/Iso 预设视图与 Fit；不改变 **Mesh** 或 **Analysis Case** 数据。
+_Avoid_: View Cube（仅立方体样式时）、Coordinate Picker
