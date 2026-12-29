@@ -104,7 +104,7 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
         "Analysis",
         "Results",
         "Inspector",
-        "3D Viewport",
+        "Start Screen",
     ] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),

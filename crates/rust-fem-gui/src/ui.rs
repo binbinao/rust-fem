@@ -1,6 +1,8 @@
 //! egui rendering for the Classic CAE four-zone desktop shell.
 
 pub mod components;
+pub mod start_screen;
+pub mod strings;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -43,6 +45,7 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     dirty_modal(app, ui);
     mesh_overwrite_modal(app, ui);
     generate_mesh_modal(app, ui);
+    start_screen::modals(app, ui);
 
     if app.take_close_command() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2181,6 +2184,10 @@ fn context_banner(app: &mut AppState, ui: &mut egui::Ui) {
 fn central_viewport(app: &mut AppState, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
         context_banner(app, ui);
+        if app.project().is_none() {
+            start_screen::show(app, ui);
+            return;
+        }
         let Some(mesh_dim) = app.mesh_dim() else {
             ui.centered_and_justified(|ui| {
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
@@ -2429,14 +2436,14 @@ fn dirty_modal(app: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
-fn pick_new_case_path() -> Option<PathBuf> {
+pub(super) fn pick_new_case_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter("Analysis Case", &["json"])
         .set_file_name("case.json")
         .save_file()
 }
 
-fn pick_open_case_path() -> Option<PathBuf> {
+pub(super) fn pick_open_case_path() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter("Analysis Case", &["json"])
         .pick_file()
