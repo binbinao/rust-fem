@@ -210,6 +210,7 @@ fn preferences_round_trip_through_injected_path() {
 
     let saved = Preferences {
         theme: ThemePreference::Light,
+        ..Preferences::default()
     };
     store.save(&saved).unwrap();
     assert!(file.exists());
@@ -397,7 +398,7 @@ fn app_ui_applies_selected_theme_and_still_renders_existing_shell() {
     harness.run();
     assert_eq!(harness.state().theme_preference(), ThemePreference::Light);
     for label in [
-        "Model",
+        "Model Outline",
         "Analysis",
         "Results",
         "Inspector",

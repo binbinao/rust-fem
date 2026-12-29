@@ -227,14 +227,14 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
             .is_some()
     );
     assert!(harness.query_by_label("Group").is_some());
-    assert!(harness.query_by_label("Value").is_some());
+    assert!(harness.query_by_label("Value (m)").is_some());
     assert!(harness.query_by_label("x").is_some());
     assert!(harness.query_by_label("y").is_some());
     assert!(harness.query_by_label("z").is_none());
     assert_eq!(harness.state().dirichlet_value_text(added), "0");
 
     // Unparseable value is a form error and blocks Save.
-    let value_field = harness.get_by_label("Value");
+    let value_field = harness.get_by_label("Value (m)");
     value_field.click();
     value_field.set_text_value_accesskit("abc");
     harness.run();
@@ -255,7 +255,7 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
     );
     assert!(!harness.state().can_save());
 
-    let value_field = harness.get_by_label("Value");
+    let value_field = harness.get_by_label("Value (m)");
     value_field.click();
     value_field.set_text_value_accesskit("0.5");
     harness.run();
@@ -345,6 +345,13 @@ fn dirichlet_add_edit_delete_ui_and_dimension_features() {
     );
 
     harness.get_by_label("Delete Boundary Condition").click();
+    harness.run();
+    assert_eq!(
+        harness.state().project().unwrap().config().dirichlet.len(),
+        added + 1
+    );
+    assert!(harness.query_by_label("Confirm Delete").is_some());
+    harness.get_by_label("Confirm Delete").click();
     harness.run();
     assert_eq!(
         harness.state().project().unwrap().config().dirichlet.len(),

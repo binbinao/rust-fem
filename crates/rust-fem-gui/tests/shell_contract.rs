@@ -99,7 +99,13 @@ fn startup_layout_uses_classic_cae_four_zone_shell() {
     let mut harness = ui_harness(new_state());
     harness.run();
 
-    for label in ["Model", "Analysis", "Results", "Inspector", "3D Viewport"] {
+    for label in [
+        "Model Outline",
+        "Analysis",
+        "Results",
+        "Inspector",
+        "3D Viewport",
+    ] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "expected accessible label '{label}'"

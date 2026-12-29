@@ -5,12 +5,9 @@ pub mod components;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{Align, Button, Color32, ComboBox, DragValue, Layout, RichText, TextEdit};
-use rust_fem::mesh::PhysicalGroup;
-
 use crate::app::{
-    AppState, DirtyDecision, MaterialEditor, MaterialErrors, PendingAction, TreeSelection,
-    allowed_material_kinds,
+    AppState, DirtyDecision, MaterialErrors, PendingAction, TreeSelection, allowed_material_kinds,
+    step_for_selection,
 };
 use crate::bc_loads::PhysicalGroupChoice;
 use crate::diagnostics;
@@ -19,33 +16,16 @@ use crate::results::{RangeMode, ResultField, ScaleMode, contour_color, format_re
 use crate::theme;
 use crate::viewport::{Axis, ScaleReference, ViewChrome, ViewPreset};
 use crate::workflow::{BlockerAction, StepBlockerKind, StepStatus, WorkflowStep};
+use egui::collapsing_header::CollapsingResponse;
+use egui::{
+    Align, Button, CollapsingHeader, Color32, ComboBox, DragValue, Layout, RichText, TextEdit,
+};
+use rust_fem::mesh::PhysicalGroup;
 
-enum MaterialTextField {
-    YoungsModulus,
-    PoissonRatio,
-}
-
-fn material_text_field(
-    editor: &mut MaterialEditor,
-    ui: &mut egui::Ui,
-    field: MaterialTextField,
-    label_text: &str,
-    hint: &str,
-) -> bool {
-    let label = ui.label(label_text);
-    let text = match field {
-        MaterialTextField::YoungsModulus => &mut editor.youngs_modulus_text,
-        MaterialTextField::PoissonRatio => &mut editor.poisson_ratio_text,
-    };
-    let changed = ui
-        .add(TextEdit::singleline(text).hint_text(hint))
-        .labelled_by(label.id)
-        .changed();
-    if changed {
-        editor.defined = true;
-    }
-    changed
-}
+/// Default desktop window size baseline (width, height).
+pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1280.0, 800.0];
+/// Minimum desktop window size baseline (width, height).
+pub const MIN_WINDOW_SIZE: [f32; 2] = [1024.0, 700.0];
 
 pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     theme::apply(ui.ctx(), app.theme_preference());
@@ -57,7 +37,7 @@ pub fn show(app: &mut AppState, ui: &mut egui::Ui) {
     app_bar(app, ui);
     step_action_bar(app, ui);
     bottom_diagnostics(app, ui);
-    left_tree(app, ui);
+    left_outline(app, ui);
     right_inspector(app, ui);
     central_viewport(app, ui);
     dirty_modal(app, ui);
@@ -541,211 +521,367 @@ fn solve_step_actions(app: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
-fn left_tree(app: &mut AppState, ui: &mut egui::Ui) {
-    egui::Panel::left("model_tree")
+fn left_outline(app: &mut AppState, ui: &mut egui::Ui) {
+    if app.outline_collapsed() {
+        egui::Panel::left("model_outline_rail")
+            .resizable(false)
+            .exact_size(36.0)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                let response =
+                    components::secondary_button(ui, "›").on_hover_text("Expand Model Outline");
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Expand Model Outline")
+                });
+                if response.clicked() {
+                    app.set_outline_collapsed(false);
+                }
+            });
+        return;
+    }
+    egui::Panel::left("model_outline")
         .resizable(true)
-        .default_size(250.0)
+        .default_size(264.0)
+        .min_size(200.0)
+        .max_size(420.0)
         .show(ui, |ui| {
             ui.add_space(4.0);
-            components::section_heading(ui, "Model");
-            if app.project.is_some() {
-                tree_row(app, ui, TreeSelection::Mesh, "Mesh");
-                validation_marker(app, ui, TreeSelection::Mesh);
-                let has_mesh = app
-                    .project
-                    .as_ref()
-                    .and_then(|project| project.mesh.as_ref())
-                    .is_some();
-                if has_mesh {
-                    let physical_groups = app
-                        .project
-                        .as_ref()
-                        .and_then(|project| project.mesh.as_ref())
-                        .map(|mesh| mesh.physical_groups.clone())
-                        .unwrap_or_default();
-                    ui.indent("physical_group_list", |ui| {
-                        for (index, group) in physical_groups.iter().enumerate() {
-                            let name = group_display_name(group);
-                            let label =
-                                format!("{name} (dim {}, tag {})", group.dimension, group.tag);
-                            let selected = app.selection == TreeSelection::PhysicalGroup(index);
-                            if ui.selectable_label(selected, label).clicked() {
-                                app.select(TreeSelection::PhysicalGroup(index));
-                            }
-                            validation_marker(app, ui, TreeSelection::PhysicalGroup(index));
-                        }
-                        if physical_groups.is_empty() {
-                            ui.label("No Physical Groups");
-                        }
-                    });
-                } else if app.is_loading_mesh() {
-                    ui.label("Loading Mesh…");
-                    if let Some(stage) = app.open_mesh_stage() {
-                        ui.label(stage);
-                    }
-                }
-                tree_row(app, ui, TreeSelection::Material, "Material");
-                validation_marker(app, ui, TreeSelection::Material);
-                let tokens = theme::tokens(ui.ctx());
-                let material_warning = if !app.material_editor.defined() {
-                    Some(("Material undefined", tokens.colors.warning))
-                } else if !app.material_errors().is_empty() {
-                    Some(("Material invalid", tokens.colors.error))
-                } else {
-                    None
-                };
-                if let Some((message, color)) = material_warning {
-                    ui.colored_label(color, message);
-                }
-                if let Some(project) = app.project() {
-                    ui.label(format!(
-                        "Mesh: {}",
-                        project
-                            .mesh()
-                            .map(|mesh| format!("{}D", mesh.dim))
-                            .unwrap_or_else(|| "not loaded".into())
-                    ));
-                }
-                let mesh_ready = app.mesh_dim().is_some() && !app.is_solving();
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Boundary Conditions").strong());
-                    if ui
-                        .add_enabled(mesh_ready, Button::new("+ Dirichlet"))
-                        .on_disabled_hover_text("Load a Mesh before editing Boundary Conditions")
-                        .clicked()
-                    {
-                        app.add_dirichlet();
-                    }
+            ui.horizontal(|ui| {
+                components::section_heading(ui, "Model Outline");
+                let response =
+                    components::secondary_button(ui, "‹").on_hover_text("Collapse Model Outline");
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse Model Outline")
                 });
-                let dirichlet_count = app
-                    .project()
-                    .map(|project| project.config().dirichlet.len())
-                    .unwrap_or(0);
-                if dirichlet_count == 0 {
-                    ui.label(RichText::new("No Boundary Conditions").weak());
+                if response.clicked() {
+                    app.set_outline_collapsed(true);
                 }
-                for index in 0..dirichlet_count {
-                    let summary = app.dirichlet_summary(index);
-                    tree_row(app, ui, TreeSelection::Dirichlet(index), &summary);
-                    validation_marker(app, ui, TreeSelection::Dirichlet(index));
-                }
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Loads").strong());
-                    if ui
-                        .add_enabled(mesh_ready, Button::new("+ Surface Traction"))
-                        .on_disabled_hover_text("Load a Mesh before editing Loads")
-                        .clicked()
-                    {
-                        app.add_surface_traction();
-                    }
-                    if ui
-                        .add_enabled(mesh_ready, Button::new("+ Nodal Force"))
-                        .on_disabled_hover_text("Load a Mesh before editing Loads")
-                        .clicked()
-                    {
-                        app.add_nodal_force();
-                    }
+            });
+            ui.separator();
+            let reveal_selection = app.outline_scroll_to_selection_pending();
+            let reveal_stage = step_for_selection(app.selection());
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    outline_stage(
+                        ui,
+                        "outline_stage_mesh",
+                        "Mesh",
+                        reveal_selection && reveal_stage == WorkflowStep::Mesh,
+                        |ui| mesh_outline_section(app, ui, reveal_selection),
+                    );
+                    outline_stage(
+                        ui,
+                        "outline_stage_setup",
+                        "Setup",
+                        reveal_selection && reveal_stage == WorkflowStep::Setup,
+                        |ui| setup_outline_section(app, ui),
+                    );
+                    outline_stage(
+                        ui,
+                        "outline_stage_solve",
+                        "Solve",
+                        reveal_selection && reveal_stage == WorkflowStep::Solve,
+                        |ui| solve_outline_section(app, ui),
+                    );
+                    outline_stage(
+                        ui,
+                        "outline_stage_results",
+                        "Results",
+                        reveal_selection && reveal_stage == WorkflowStep::Results,
+                        |ui| results_outline_section(app, ui),
+                    );
                 });
-                let traction_count = app
-                    .project()
-                    .map(|project| project.config().surface_tractions.len())
-                    .unwrap_or(0);
-                for index in 0..traction_count {
-                    let summary = app.surface_traction_summary(index);
-                    tree_row(app, ui, TreeSelection::SurfaceTraction(index), &summary);
-                    validation_marker(app, ui, TreeSelection::SurfaceTraction(index));
-                }
-                let nodal_force_count = app
-                    .project()
-                    .map(|project| project.config().nodal_forces.len())
-                    .unwrap_or(0);
-                for index in 0..nodal_force_count {
-                    let summary = app.nodal_force_summary(index);
-                    tree_row(app, ui, TreeSelection::NodalForce(index), &summary);
-                    validation_marker(app, ui, TreeSelection::NodalForce(index));
-                }
-                tree_row(app, ui, TreeSelection::BodyForce, "Body Force");
-                validation_marker(app, ui, TreeSelection::BodyForce);
-            } else {
-                ui.label("No Analysis Case open");
-            }
-
-            ui.separator();
-            components::section_heading(ui, "Analysis");
-            if let Some(project) = app.project() {
-                if app.is_loading_mesh() {
-                    ui.label("Loading Mesh…");
-                    if let Some(stage) = app.open_mesh_stage() {
-                        ui.label(stage);
-                    }
-                } else if app.is_solving() {
-                    ui.label("Solving…");
-                    if let Some(stage) = app.solve_stage() {
-                        ui.label(stage);
-                    }
-                } else if !app.material_editor.defined() {
-                    ui.label("Material undefined — Check Model / Solve blocked");
-                } else if !app.material_errors().is_empty() {
-                    ui.label("Material invalid — Check Model / Solve blocked");
-                } else if let Some(issues) = app.validation_report() {
-                    if issues.is_empty() {
-                        ui.label("Check passed");
-                    } else {
-                        ui.label(format!("Validation: {} issue(s)", issues.len()));
-                    }
-                } else {
-                    ui.label("Ready for analysis workflow");
-                }
-                if let Some(mesh) = project.mesh() {
-                    ui.label(format!("Nodes: {}", mesh.nodes.len()));
-                    let domain_elements = project
-                        .mesh_metrics()
-                        .map(|metrics| metrics.domain_element_count)
-                        .unwrap_or(0);
-                    ui.label(format!("Domain elements: {domain_elements}"));
-                }
-            } else {
-                ui.label("No Analysis Case");
-            }
-
-            ui.separator();
-            if ui
-                .selectable_label(
-                    app.selection == TreeSelection::Results,
-                    RichText::new("Results").heading(),
-                )
-                .clicked()
-            {
-                app.select(TreeSelection::Results);
-            }
-            if let Some(project) = app.project() {
-                if app.is_solving() {
-                    ui.label("Solving…");
-                    if let Some(stage) = app.solve_stage() {
-                        ui.label(stage);
-                    }
-                } else if project.analysis_result().is_some() {
-                    ui.label("Analysis Result ready");
-                } else if project.result_stale() {
-                    ui.label("No Analysis Result");
-                    ui.label("Model changed — re-run Solve");
-                } else {
-                    ui.label("No Analysis Result");
-                    ui.label("Run Check Model / Solve");
-                }
-            } else {
-                ui.label("No Analysis Case");
-                ui.label("No Analysis Result");
-            }
+            app.clear_outline_scroll_to_selection();
         });
+}
+
+fn collapsible_with_open<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+    open: Option<bool>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> CollapsingResponse<R> {
+    let header = CollapsingHeader::new(title)
+        .id_salt(id_salt)
+        .default_open(default_open);
+    let header = match open {
+        Some(open) => header.open(Some(open)),
+        None => header,
+    };
+    header.show(ui, add_contents)
+}
+
+fn outline_stage<R>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    open: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> CollapsingResponse<R> {
+    let response =
+        collapsible_with_open(ui, id_salt, title, true, open.then_some(true), add_contents);
+    let accessible = format!("{title} stage");
+    response.header_response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, accessible.as_str())
+    });
+    response
+}
+
+fn physical_dimension_title(dimension: usize) -> String {
+    let name = match dimension {
+        0 => "Points",
+        1 => "Curves",
+        2 => "Surfaces",
+        3 => "Volumes",
+        _ => "Groups",
+    };
+    format!("{name} (dim {dimension})")
+}
+
+fn mesh_outline_section(app: &mut AppState, ui: &mut egui::Ui, reveal_selection: bool) {
+    if app.project().is_none() {
+        ui.label("No Analysis Case open");
+        return;
+    }
+    tree_row(app, ui, TreeSelection::Mesh, "Mesh");
+    validation_marker(app, ui, TreeSelection::Mesh);
+    let has_mesh = app.project().and_then(|project| project.mesh()).is_some();
+    if has_mesh {
+        let nodes = app
+            .project()
+            .and_then(|project| project.mesh())
+            .map(|mesh| mesh.nodes.len())
+            .unwrap_or(0);
+        let domain_elements = app
+            .mesh_metrics()
+            .map(|metrics| metrics.domain_element_count)
+            .unwrap_or(0);
+        ui.label(format!("Nodes: {nodes}"));
+        ui.label(format!("Domain elements: {domain_elements}"));
+        let physical_groups = app
+            .project()
+            .and_then(|project| project.mesh())
+            .map(|mesh| mesh.physical_groups.clone())
+            .unwrap_or_default();
+        let reveal_dimension = if reveal_selection {
+            match app.selection {
+                TreeSelection::PhysicalGroup(index) => {
+                    physical_groups.get(index).map(|group| group.dimension)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        collapsible_with_open(
+            ui,
+            "outline_physical_groups",
+            "Physical Groups",
+            true,
+            reveal_dimension.map(|_| true),
+            |ui| {
+                if physical_groups.is_empty() {
+                    ui.label("No Physical Groups");
+                }
+                let mut dimensions: Vec<usize> = physical_groups
+                    .iter()
+                    .map(|group| group.dimension)
+                    .collect();
+                dimensions.sort_unstable();
+                dimensions.dedup();
+                for dimension in dimensions {
+                    let title = physical_dimension_title(dimension);
+                    let groups: Vec<(usize, PhysicalGroup)> = physical_groups
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .filter(|(_, group)| group.dimension == dimension)
+                        .collect();
+                    collapsible_with_open(
+                        ui,
+                        ("outline_physical_dimension", dimension),
+                        &title,
+                        true,
+                        (reveal_dimension == Some(dimension)).then_some(true),
+                        |ui| {
+                            for (index, group) in &groups {
+                                let name = group_display_name(group);
+                                let label =
+                                    format!("{name} (dim {}, tag {})", group.dimension, group.tag);
+                                tree_row(app, ui, TreeSelection::PhysicalGroup(*index), &label);
+                                validation_marker(app, ui, TreeSelection::PhysicalGroup(*index));
+                            }
+                        },
+                    );
+                }
+            },
+        );
+    } else if app.is_loading_mesh() {
+        ui.label("Loading Mesh…");
+        if let Some(stage) = app.open_mesh_stage() {
+            ui.label(stage);
+        }
+    } else {
+        ui.label("No Mesh loaded");
+    }
+}
+
+fn setup_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
+    if app.project().is_none() {
+        ui.label("No Analysis Case open");
+        return;
+    }
+    let tokens = theme::tokens(ui.ctx());
+    tree_row(app, ui, TreeSelection::Material, "Material");
+    validation_marker(app, ui, TreeSelection::Material);
+    if !app.material_editor.defined() {
+        ui.colored_label(tokens.colors.warning, "Material undefined");
+    } else if !app.material_errors().is_empty() {
+        ui.colored_label(tokens.colors.error, "Material invalid");
+    }
+
+    ui.add_space(tokens.spacing.xs);
+    let mesh_ready = app.mesh_dim().is_some() && !app.is_solving();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Boundary Conditions").strong());
+        let add = ui
+            .add_enabled_ui(mesh_ready, |ui| {
+                components::secondary_button(ui, "+ Dirichlet")
+            })
+            .inner
+            .on_disabled_hover_text("Load a Mesh before editing Boundary Conditions");
+        if add.clicked() {
+            app.add_dirichlet();
+        }
+    });
+    let dirichlet_count = app
+        .project()
+        .map(|project| project.config().dirichlet.len())
+        .unwrap_or(0);
+    if dirichlet_count == 0 {
+        ui.label(RichText::new("No Boundary Conditions").weak());
+    }
+    for index in 0..dirichlet_count {
+        let summary = app.dirichlet_summary(index);
+        tree_row(app, ui, TreeSelection::Dirichlet(index), &summary);
+        validation_marker(app, ui, TreeSelection::Dirichlet(index));
+    }
+
+    ui.add_space(tokens.spacing.xs);
+    ui.label(RichText::new("Loads").strong());
+    ui.horizontal_wrapped(|ui| {
+        let add_traction = ui
+            .add_enabled_ui(mesh_ready, |ui| {
+                components::secondary_button(ui, "+ Surface Traction")
+            })
+            .inner
+            .on_disabled_hover_text("Load a Mesh before editing Loads");
+        if add_traction.clicked() {
+            app.add_surface_traction();
+        }
+        let add_nodal = ui
+            .add_enabled_ui(mesh_ready, |ui| {
+                components::secondary_button(ui, "+ Nodal Force")
+            })
+            .inner
+            .on_disabled_hover_text("Load a Mesh before editing Loads");
+        if add_nodal.clicked() {
+            app.add_nodal_force();
+        }
+    });
+    let traction_count = app
+        .project()
+        .map(|project| project.config().surface_tractions.len())
+        .unwrap_or(0);
+    for index in 0..traction_count {
+        let summary = app.surface_traction_summary(index);
+        tree_row(app, ui, TreeSelection::SurfaceTraction(index), &summary);
+        validation_marker(app, ui, TreeSelection::SurfaceTraction(index));
+    }
+    let nodal_force_count = app
+        .project()
+        .map(|project| project.config().nodal_forces.len())
+        .unwrap_or(0);
+    for index in 0..nodal_force_count {
+        let summary = app.nodal_force_summary(index);
+        tree_row(app, ui, TreeSelection::NodalForce(index), &summary);
+        validation_marker(app, ui, TreeSelection::NodalForce(index));
+    }
+
+    ui.add_space(tokens.spacing.xs);
+    tree_row(app, ui, TreeSelection::BodyForce, "Body Force");
+    validation_marker(app, ui, TreeSelection::BodyForce);
+}
+
+fn solve_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
+    tree_row(app, ui, TreeSelection::Solve, "Validation Summary");
+    if app.project().is_none() {
+        ui.label("No Analysis Case");
+        return;
+    }
+    if app.is_loading_mesh() {
+        ui.label("Loading Mesh…");
+        if let Some(stage) = app.open_mesh_stage() {
+            ui.label(stage);
+        }
+        return;
+    }
+    if app.is_solving() {
+        ui.label("Solving…");
+        if let Some(stage) = app.solve_stage() {
+            ui.label(stage);
+        }
+        return;
+    }
+    if !app.material_editor.defined() {
+        ui.label("Material undefined — Check Model / Solve blocked");
+    } else if !app.material_errors().is_empty() {
+        ui.label("Material invalid — Check Model / Solve blocked");
+    } else if let Some(issues) = app.validation_report() {
+        if issues.is_empty() {
+            ui.label("Check passed");
+        } else {
+            ui.label(format!("Validation: {} issue(s)", issues.len()));
+        }
+    } else {
+        ui.label("Ready for analysis workflow");
+    }
+}
+
+fn results_outline_section(app: &mut AppState, ui: &mut egui::Ui) {
+    tree_row(app, ui, TreeSelection::Results, "Results");
+    let Some(project) = app.project() else {
+        ui.label("No Analysis Case");
+        ui.label("No Analysis Result");
+        return;
+    };
+    if app.is_solving() {
+        ui.label("Solving…");
+        if let Some(stage) = app.solve_stage() {
+            ui.label(stage);
+        }
+    } else if project.analysis_result().is_some() {
+        ui.label("Analysis Result ready");
+    } else if project.result_stale() {
+        ui.label("No Analysis Result");
+        ui.label("Model changed — re-run Solve");
+    } else {
+        ui.label("No Analysis Result");
+        ui.label("Run Check Model / Solve");
+    }
 }
 
 fn tree_row(app: &mut AppState, ui: &mut egui::Ui, selection: TreeSelection, label: &str) {
     let selected = app.selection == selection;
-    if ui.selectable_label(selected, label).clicked() {
-        app.select(selection);
+    let response = ui.selectable_label(selected, label);
+    if selected && app.take_outline_scroll_to_selection() {
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
+    if response.clicked() {
+        app.select_from_outline(selection);
     }
 }
 
@@ -763,29 +899,79 @@ fn inspector_heading(ui: &mut egui::Ui, text: &str) {
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.as_str()));
 }
 
+fn inspector_title(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.label(RichText::new(text).heading())
+}
+
+fn inspector_section(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let response = components::section_heading(ui, text);
+    let accessible = format!("{text} section");
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, accessible.as_str()));
+    response
+}
+
 fn right_inspector(app: &mut AppState, ui: &mut egui::Ui) {
+    if app.inspector_collapsed() {
+        egui::Panel::right("inspector_rail")
+            .resizable(false)
+            .exact_size(36.0)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                let response =
+                    components::secondary_button(ui, "‹").on_hover_text("Expand Inspector");
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Expand Inspector")
+                });
+                if response.clicked() {
+                    app.set_inspector_collapsed(false);
+                }
+            });
+        return;
+    }
     egui::Panel::right("inspector")
         .resizable(true)
-        .default_size(320.0)
+        .default_size(340.0)
+        .min_size(260.0)
+        .max_size(480.0)
         .show(ui, |ui| {
             ui.add_space(4.0);
-            ui.heading("Inspector");
-            ui.separator();
-            if app.project.is_none() {
-                ui.label("Open or create an Analysis Case to begin.");
-                return;
-            }
-            ui.add_enabled_ui(!app.is_solving(), |ui| match app.selection {
-                TreeSelection::Mesh => mesh_inspector(app, ui),
-                TreeSelection::Material => material_inspector(app, ui),
-                TreeSelection::Dirichlet(index) => dirichlet_inspector(app, ui, index),
-                TreeSelection::SurfaceTraction(index) => surface_traction_inspector(app, ui, index),
-                TreeSelection::NodalForce(index) => nodal_force_inspector(app, ui, index),
-                TreeSelection::BodyForce => body_force_inspector(app, ui),
-                TreeSelection::PhysicalGroup(index) => physical_group_inspector(app, ui, index),
-                TreeSelection::Node(index) => node_inspector(app, ui, index),
-                TreeSelection::Results => results_inspector(app, ui),
+            ui.horizontal(|ui| {
+                ui.heading("Inspector");
+                let response =
+                    components::secondary_button(ui, "›").on_hover_text("Collapse Inspector");
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse Inspector")
+                });
+                if response.clicked() {
+                    app.set_inspector_collapsed(true);
+                }
             });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if app.project.is_none() {
+                        ui.label("Open or create an Analysis Case to begin.");
+                        return;
+                    }
+                    ui.add_enabled_ui(!app.is_solving(), |ui| match app.selection {
+                        TreeSelection::Mesh => mesh_inspector(app, ui),
+                        TreeSelection::Material => material_inspector(app, ui),
+                        TreeSelection::Dirichlet(index) => dirichlet_inspector(app, ui, index),
+                        TreeSelection::SurfaceTraction(index) => {
+                            surface_traction_inspector(app, ui, index)
+                        }
+                        TreeSelection::NodalForce(index) => nodal_force_inspector(app, ui, index),
+                        TreeSelection::BodyForce => body_force_inspector(app, ui),
+                        TreeSelection::PhysicalGroup(index) => {
+                            physical_group_inspector(app, ui, index)
+                        }
+                        TreeSelection::Node(index) => node_inspector(app, ui, index),
+                        TreeSelection::Solve => solve_inspector(app, ui),
+                        TreeSelection::Results => results_inspector(app, ui),
+                    });
+                });
         });
 }
 
@@ -794,6 +980,7 @@ fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
     let Some(project) = app.project() else {
         return;
     };
+    inspector_section(ui, "Summary");
     ui.label(format!("Case path: {}", project.case_path().display()));
     let Some(mesh) = project.mesh() else {
         ui.label("No Mesh loaded");
@@ -828,6 +1015,7 @@ fn mesh_inspector(app: &AppState, ui: &mut egui::Ui) {
                 .weak(),
         );
     }
+    inspector_section(ui, "Physical Groups");
     ui.label(format!("Physical Groups: {}", mesh.physical_groups.len()));
     for group in &mesh.physical_groups {
         ui.label(format!(
@@ -896,54 +1084,65 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     let errors: MaterialErrors = app.material_errors();
     let mut changed = false;
 
+    inspector_section(ui, "Material properties");
     {
         let editor = &mut app.material_editor;
-        changed |= material_text_field(
-            editor,
+        let mut edited = false;
+        edited |= components::labeled_text_field(
             ui,
-            MaterialTextField::YoungsModulus,
-            "Young's modulus (Pa)",
+            "Young's modulus",
+            Some("Pa"),
+            errors.youngs_modulus.as_deref(),
+            &mut editor.youngs_modulus_text,
             "e.g. 200000000000",
-        );
-    }
-    if let Some(error) = &errors.youngs_modulus {
-        components::error_text(ui, error);
-    }
-
-    {
-        let editor = &mut app.material_editor;
-        changed |= material_text_field(
-            editor,
+        )
+        .changed();
+        edited |= components::labeled_text_field(
             ui,
-            MaterialTextField::PoissonRatio,
             "Poisson's ratio",
+            None,
+            errors.poisson_ratio.as_deref(),
+            &mut editor.poisson_ratio_text,
             "e.g. 0.3",
-        );
-    }
-    if let Some(error) = &errors.poisson_ratio {
-        components::error_text(ui, error);
-    }
-
-    let allowed = mesh_dim.map(allowed_material_kinds).unwrap_or(&[]);
-    if allowed.is_empty() {
-        ui.label("Elasticity kind: load a Mesh first");
-    } else {
-        let editor = &mut app.material_editor;
-        let before = editor.kind;
-        ComboBox::from_label("Elasticity kind")
-            .selected_text(format!("{:?}", editor.kind))
-            .show_ui(ui, |ui| {
-                for &kind in allowed {
-                    ui.selectable_value(&mut editor.kind, kind, format!("{kind:?}"));
-                }
-            });
-        if editor.kind != before {
+        )
+        .changed();
+        if edited {
             editor.defined = true;
             changed = true;
         }
     }
-    if let Some(error) = &errors.kind {
-        components::error_text(ui, error);
+
+    inspector_section(ui, "Elasticity");
+    let allowed = mesh_dim.map(allowed_material_kinds).unwrap_or(&[]);
+    if allowed.is_empty() {
+        ui.label("Elasticity kind: load a Mesh first");
+        if let Some(error) = &errors.kind {
+            components::error_text(ui, error);
+        }
+    } else {
+        let editor = &mut app.material_editor;
+        let before = editor.kind;
+        components::labeled_field(
+            ui,
+            "Elasticity kind",
+            None,
+            errors.kind.as_deref(),
+            |ui, label_id| {
+                ComboBox::from_id_salt("material_elasticity_kind")
+                    .selected_text(format!("{:?}", editor.kind))
+                    .show_ui(ui, |ui| {
+                        for &kind in allowed {
+                            ui.selectable_value(&mut editor.kind, kind, format!("{kind:?}"));
+                        }
+                    })
+                    .response
+                    .labelled_by(label_id)
+            },
+        );
+        if editor.kind != before {
+            editor.defined = true;
+            changed = true;
+        }
     }
 
     if changed {
@@ -953,7 +1152,7 @@ fn material_inspector(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
-    ui.label(RichText::new("Body Force").heading());
+    inspector_heading(ui, "Body Force");
     let Some(mesh_dim) = app.mesh_dim() else {
         ui.label("Load a Mesh before editing Body Force");
         return;
@@ -961,6 +1160,7 @@ fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
     let Some(force) = app.body_force() else {
         return;
     };
+    inspector_section(ui, "Body Force");
     ui.label("Body force components in global coordinates (N/m³).");
     if mesh_dim == 2 {
         ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
@@ -971,11 +1171,13 @@ fn body_force_inspector(app: &mut AppState, ui: &mut egui::Ui) {
             continue;
         }
         let mut value = force[component];
-        let label = ui.label(format!("Body force {axis} (N/m³)"));
-        let response = ui
-            .add(DragValue::new(&mut value).speed(1.0))
-            .labelled_by(label.id);
-        if response.changed() {
+        let label = format!("Body force {axis}");
+        let edited = components::labeled_field(ui, &label, Some("N/m³"), None, |ui, label_id| {
+            ui.add(DragValue::new(&mut value).speed(1.0))
+                .labelled_by(label_id)
+                .changed()
+        });
+        if edited {
             app.set_body_force_component(component, value);
             changed = true;
         }
@@ -1017,8 +1219,36 @@ fn selected_group_label(choices: &[PhysicalGroupChoice], reference: Option<&str>
         .unwrap_or_else(|| format!("Missing: {reference}"))
 }
 
+fn delete_controls(
+    app: &mut AppState,
+    ui: &mut egui::Ui,
+    selection: TreeSelection,
+    object_name: &str,
+    delete_label: &str,
+) {
+    ui.separator();
+    if app.pending_delete() == Some(selection) {
+        components::banner(
+            ui,
+            components::Tone::Warning,
+            "Confirm delete",
+            &format!("Delete this {object_name}? This cannot be undone."),
+        );
+        ui.horizontal(|ui| {
+            if components::danger_button(ui, "Confirm Delete").clicked() {
+                app.confirm_delete();
+            }
+            if components::secondary_button(ui, "Cancel").clicked() {
+                app.cancel_delete();
+            }
+        });
+    } else if components::danger_button(ui, delete_label).clicked() {
+        app.request_delete(selection);
+    }
+}
+
 fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
-    ui.label(RichText::new("Boundary Condition (Dirichlet)").heading());
+    inspector_title(ui, "Boundary Condition (Dirichlet)");
     let Some(spec) = app
         .project()
         .and_then(|project| project.config().dirichlet.get(index))
@@ -1029,6 +1259,8 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     };
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let use_node = app.dirichlet_use_node(index);
+
+    inspector_section(ui, "Target");
     let mut mode = use_node;
     ui.horizontal(|ui| {
         ui.label("Target:");
@@ -1047,45 +1279,54 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     let errors = app.dirichlet_errors(index);
     if !mode {
         let selected = selected_group_label(&choices, spec.group.as_deref());
-        let label = ui.label("Group");
-        ComboBox::from_id_salt(("dirichlet_group", index))
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(spec.group.is_none(), "Select…")
-                    .clicked()
-                {
-                    app.set_dirichlet_group(index, None);
-                }
-                for choice in &choices {
-                    if ui
-                        .selectable_label(
-                            spec.group.as_deref() == Some(choice.key.as_str()),
-                            &choice.label,
-                        )
-                        .clicked()
-                    {
-                        app.set_dirichlet_group(index, Some(choice.key.clone()));
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
+        components::labeled_field(
+            ui,
+            "Group",
+            None,
+            errors.reference.as_deref(),
+            |ui, label_id| {
+                ComboBox::from_id_salt(("dirichlet_group", index))
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(spec.group.is_none(), "Select…")
+                            .clicked()
+                        {
+                            app.set_dirichlet_group(index, None);
+                        }
+                        for choice in &choices {
+                            if ui
+                                .selectable_label(
+                                    spec.group.as_deref() == Some(choice.key.as_str()),
+                                    &choice.label,
+                                )
+                                .clicked()
+                            {
+                                app.set_dirichlet_group(index, Some(choice.key.clone()));
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label_id)
+            },
+        );
     } else {
         let mut node_text = app.dirichlet_node_text(index);
-        let label = ui.label("Node (0-based)");
-        let response = ui
-            .add(TextEdit::singleline(&mut node_text).hint_text("e.g. 0"))
-            .labelled_by(label.id);
+        let response = components::labeled_text_field(
+            ui,
+            "Node (0-based)",
+            None,
+            errors.node.as_deref(),
+            &mut node_text,
+            "e.g. 0",
+        );
         if response.changed() {
             app.set_dirichlet_node_text(index, node_text);
             ui.ctx().request_repaint();
         }
     }
-    form_error(ui, &errors.reference);
-    form_error(ui, &errors.node);
 
-    ui.label("Components");
+    inspector_section(ui, "Components");
     ui.horizontal(|ui| {
         for component in 0..mesh_dim {
             let mut checked = spec.components.contains(&component);
@@ -1096,28 +1337,35 @@ fn dirichlet_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     });
     form_error(ui, &errors.components);
 
+    inspector_section(ui, "Value");
     let mut value_text = app.dirichlet_value_text(index);
-    let label = ui.label("Value");
-    let response = ui
-        .add(TextEdit::singleline(&mut value_text).hint_text("0"))
-        .labelled_by(label.id);
+    let response = components::labeled_text_field(
+        ui,
+        "Value",
+        Some("m"),
+        errors.value.as_deref(),
+        &mut value_text,
+        "0",
+    );
     if response.changed() {
         app.set_dirichlet_value_text(index, value_text);
         ui.ctx().request_repaint();
     }
-    form_error(ui, &errors.value);
     for error in &errors.other {
         components::error_text(ui, error);
     }
 
-    ui.separator();
-    if ui.button("Delete Boundary Condition").clicked() {
-        app.delete_dirichlet(index);
-    }
+    delete_controls(
+        app,
+        ui,
+        TreeSelection::Dirichlet(index),
+        "Boundary Condition",
+        "Delete Boundary Condition",
+    );
 }
 
 fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
-    ui.label(RichText::new("Surface Traction").heading());
+    inspector_title(ui, "Surface Traction");
     let Some(spec) = app
         .project()
         .and_then(|project| project.config().surface_tractions.get(index))
@@ -1129,49 +1377,62 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let choices = app.surface_traction_group_choices();
     let errors = app.surface_traction_errors(index);
+
+    inspector_section(ui, "Target");
     let selected = if spec.group.is_empty() {
         "Select a physical group".into()
     } else {
         selected_group_label(&choices, Some(spec.group.as_str()))
     };
-    let label = ui.label("Group");
-    ComboBox::from_id_salt(("surface_traction_group", index))
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(spec.group.is_empty(), "Select…")
-                .clicked()
-            {
-                app.set_surface_traction_group(index, None);
-            }
-            for choice in &choices {
-                if ui
-                    .selectable_label(spec.group == choice.key, &choice.label)
-                    .clicked()
-                {
-                    app.set_surface_traction_group(index, Some(choice.key.clone()));
-                }
-            }
-        })
-        .response
-        .labelled_by(label.id);
-    form_error(ui, &errors.group);
+    components::labeled_field(
+        ui,
+        "Group",
+        None,
+        errors.group.as_deref(),
+        |ui, label_id| {
+            ComboBox::from_id_salt(("surface_traction_group", index))
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(spec.group.is_empty(), "Select…")
+                        .clicked()
+                    {
+                        app.set_surface_traction_group(index, None);
+                    }
+                    for choice in &choices {
+                        if ui
+                            .selectable_label(spec.group == choice.key, &choice.label)
+                            .clicked()
+                        {
+                            app.set_surface_traction_group(index, Some(choice.key.clone()));
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label_id)
+        },
+    );
 
+    inspector_section(ui, "Traction");
     ui.label("Traction in global coordinates (N/m²)");
     for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         if mesh_dim == 2 && component == 2 {
             continue;
         }
         let mut text = app.surface_traction_component_text(index, component);
-        let label = ui.label(format!("Traction {axis} (N/m²)"));
-        let response = ui
-            .add(TextEdit::singleline(&mut text).hint_text("0"))
-            .labelled_by(label.id);
+        let label = format!("Traction {axis}");
+        let response = components::labeled_text_field(
+            ui,
+            &label,
+            Some("N/m²"),
+            errors.components[component].as_deref(),
+            &mut text,
+            "0",
+        );
         if response.changed() {
             app.set_surface_traction_component_text(index, component, text);
             ui.ctx().request_repaint();
         }
-        form_error(ui, &errors.components[component]);
     }
     if mesh_dim == 2 {
         ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
@@ -1181,14 +1442,17 @@ fn surface_traction_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usiz
         components::error_text(ui, error);
     }
 
-    ui.separator();
-    if ui.button("Delete Surface Traction").clicked() {
-        app.delete_surface_traction(index);
-    }
+    delete_controls(
+        app,
+        ui,
+        TreeSelection::SurfaceTraction(index),
+        "Surface Traction",
+        "Delete Surface Traction",
+    );
 }
 
 fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
-    ui.label(RichText::new("Nodal Force").heading());
+    inspector_title(ui, "Nodal Force");
     let Some(_spec) = app
         .project()
         .and_then(|project| project.config().nodal_forces.get(index))
@@ -1199,32 +1463,41 @@ fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
     let mesh_dim = app.mesh_dim().unwrap_or(2);
     let errors = app.nodal_force_errors(index);
 
+    inspector_section(ui, "Target");
     let mut node_text = app.nodal_force_node_text(index);
-    let label = ui.label("Node (0-based)");
-    let response = ui
-        .add(TextEdit::singleline(&mut node_text).hint_text("e.g. 0"))
-        .labelled_by(label.id);
+    let response = components::labeled_text_field(
+        ui,
+        "Node (0-based)",
+        None,
+        errors.node.as_deref(),
+        &mut node_text,
+        "e.g. 0",
+    );
     if response.changed() {
         app.set_nodal_force_node_text(index, node_text);
         ui.ctx().request_repaint();
     }
-    form_error(ui, &errors.node);
 
+    inspector_section(ui, "Force");
     ui.label("Force in global coordinates (N)");
     for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         if mesh_dim == 2 && component == 2 {
             continue;
         }
         let mut text = app.nodal_force_component_text(index, component);
-        let label = ui.label(format!("Force {axis} (N)"));
-        let response = ui
-            .add(TextEdit::singleline(&mut text).hint_text("0"))
-            .labelled_by(label.id);
+        let label = format!("Force {axis}");
+        let response = components::labeled_text_field(
+            ui,
+            &label,
+            Some("N"),
+            errors.components[component].as_deref(),
+            &mut text,
+            "0",
+        );
         if response.changed() {
             app.set_nodal_force_component_text(index, component, text);
             ui.ctx().request_repaint();
         }
-        form_error(ui, &errors.components[component]);
     }
     if mesh_dim == 2 {
         ui.label("2D Mesh: out-of-plane z component hidden and forced to 0.");
@@ -1234,9 +1507,43 @@ fn nodal_force_inspector(app: &mut AppState, ui: &mut egui::Ui, index: usize) {
         components::error_text(ui, error);
     }
 
-    ui.separator();
-    if ui.button("Delete Nodal Force").clicked() {
-        app.delete_nodal_force(index);
+    delete_controls(
+        app,
+        ui,
+        TreeSelection::NodalForce(index),
+        "Nodal Force",
+        "Delete Nodal Force",
+    );
+}
+
+fn solve_inspector(app: &AppState, ui: &mut egui::Ui) {
+    inspector_heading(ui, "Solve Status");
+    let Some(_project) = app.project() else {
+        ui.label("No Analysis Case");
+        return;
+    };
+    inspector_section(ui, "Check Model");
+    if app.is_solving() {
+        ui.label("Solving…");
+        if let Some(stage) = app.solve_stage() {
+            ui.label(stage);
+        }
+    } else if let Some(issues) = app.validation_report() {
+        if issues.is_empty() {
+            ui.label("Check Model: passed");
+        } else {
+            ui.label(format!("Check Model: {} issue(s)", issues.len()));
+        }
+    } else {
+        ui.label("Check Model: not run");
+    }
+    inspector_section(ui, "Workflow Steps");
+    for step in WorkflowStep::ALL {
+        ui.label(format!(
+            "{} step: {}",
+            step.label(),
+            app.step_status(step).label()
+        ));
     }
 }
 
@@ -1816,6 +2123,7 @@ fn selection_summary(app: &AppState) -> String {
         TreeSelection::SurfaceTraction(index) => format!("Surface Traction ({index})"),
         TreeSelection::NodalForce(index) => format!("Nodal Force ({index})"),
         TreeSelection::BodyForce => "Body Force".to_string(),
+        TreeSelection::Solve => "Solve Status".to_string(),
         TreeSelection::Results => "Results".to_string(),
     }
 }

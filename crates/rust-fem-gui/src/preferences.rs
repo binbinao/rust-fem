@@ -19,6 +19,8 @@ pub const PREFERENCES_FILE_NAME: &str = "preferences.json";
 #[serde(default)]
 pub struct Preferences {
     pub theme: ThemePreference,
+    pub outline_collapsed: bool,
+    pub inspector_collapsed: bool,
 }
 
 /// `~/Library/Application Support/rust-fem Pre-Post/preferences.json` for a given home directory.
