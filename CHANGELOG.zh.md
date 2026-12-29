@@ -2,6 +2,30 @@
 
 `rust-fem` 的主要变更记录在此文件中。
 
+## 0.6.0 - 2026-12-29
+
+### 新功能
+- **Phase 5 GUI 工作台重构：** 以中文优先的 Pre/Post 工作台外壳替代原扁平工具栏：新增 Start Screen（新建/打开/示例/最近工程/从 CAD/Mesh 开始）、工程名称与保存状态、非阻塞 `Mesh → Setup → Solve → Results` Workflow Stepper、按步骤区分的主操作以及上下文 Step Blocker 横幅。
+- 新增按阶段分组的可折叠 Model Outline、分区的 Inspector 表单（内联校验与删除确认）、可折叠 Diagnostics Drawer（按严重级别筛选、Clear 与目标跳转），以及重组为 `显示` / `探针` / `Analysis Report` 的 Results 区域、紧凑图例与 Min/Max 节点导航。
+- 新增边界 Physical Group 的 Geometry Descriptor 标签、按名称/描述/维度/标签筛选，以及 Dirichlet 与 Surface Traction 的 `从视口拾取` Viewport Target Pick。
+- 新增视口导航控件：Fit、Front/Top/Right/Iso 预设、XYZ 方向指示器，以及 2D XY 坐标轴与尺度参考，同时保留轨道/平移/缩放与 `F` 适配。
+- 新增中文优先界面文案（保留 canonical English domain terms）、集中化 UI 字符串、全局快捷键（`Mod+N/O/S/Shift+S`、`Mod+1..4`、`F`、`Esc`）、焦点环与可访问名称。
+- 新增 Dark/Light/System Design Tokens、主题/面板/诊断状态持久化、原子 JSON 写入、最近工程记录、随应用打包的 Noto Sans SC CJK 回退字体及 OFL 署名，以及随打包资源附带的三个内置示例。
+- 保持核心求解器、CLI、`case.json`、VTU/JSON 契约不变，并保留 GUI 对非线性/相场/壳/接触案例的既有拒绝提示。
+
+### 文档
+- 更新 README、`GLOSSARY.md`、示例索引及中文操作说明，补充 Start Screen、工作流步骤条、主题、Physical Group 描述/拾取、结果工作区与快捷键说明。
+
+### 测试
+- 新增并迁移 `egui_kittest` 行为契约测试，覆盖工作流外壳/阻塞、Start Screen/示例/最近工程、Outline/Inspector 布局、Physical Group 描述/拾取、Diagnostics Drawer、Results 工作区、视口导航、键盘/可访问性、中文本地化、主题/字体基础与打包资源。
+- 新增 opt-in 真实 Gmsh STP 全流程回归测试，默认测试仍不依赖 GPU 或 Gmsh。
+
+### 说明
+- **macOS 环境要求**：Apple Silicon（arm64）、macOS 11.0 及以上；MSH 转换、CAD/`.geo`/STP 网格生成与重新生成示例网格需外部 Gmsh CLI >= 4.0（`brew install gmsh`，或设置 `RUST_FEM_GMSH`）。
+- **ad-hoc 签名**：v0.6.0 未做 Developer ID 签名与公证。首次打开请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`。
+- **更新构建**：`CFBundleVersion = 20261229.122328`；`rust-fem-prepost_0.6.0_aarch64.dmg` SHA-256 为 `169cface0850d791d916bc8a0022326ae8070fe6f292a195ab7d12e26ee2b36c`。
+- 发布包附带 SHA-256 校验文件，可用 `shasum -a 256 -c <file>.sha256` 校验。
+
 ## 0.5.2 - 2026-12-29
 
 ### 文档

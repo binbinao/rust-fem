@@ -2,6 +2,30 @@
 
 All notable changes to `rust-fem` are documented in this file.
 
+## 0.6.0 - 2026-12-29
+
+### Features
+- **Phase 5 GUI workbench redesign:** replaced the flat toolbar with a Chinese-first Pre/Post workbench shell: Start Screen (New/Open/example/recent cases/Start from CAD/Mesh), project identity and save state, non-blocking `Mesh → Setup → Solve → Results` Workflow Stepper, step-specific primary actions and a contextual Step Blocker banner.
+- Added a stage-grouped collapsible Model Outline, sectioned Inspector forms with inline validation and delete confirmation, a collapsible Diagnostics Drawer with severity filters/Clear/target jumps, and reorganized Results (`Display` / `Probe` / `Analysis Report`) with a compact legend and Min/Max node navigation.
+- Added Geometry Descriptor labels for boundary Physical Groups, name/descriptor/dimension/tag filtering, and `从视口拾取` Viewport Target Pick for Dirichlet and Surface Traction groups.
+- Added viewport navigation controls: Fit, Front/Top/Right/Iso presets, XYZ Orientation Gizmo, and 2D XY axes/scale reference while preserving orbit/pan/zoom and `F` fit.
+- Added Chinese-first UI copy with canonical English domain terms, centralized UI strings, global keyboard shortcuts (`Mod+N/O/S/Shift+S`, `Mod+1..4`, `F`, `Esc`), focus rings and accessible names.
+- Added Dark/Light/System Design Tokens, persisted theme/panel/diagnostics preferences, atomic JSON persistence, recent-case history, bundled Noto Sans SC CJK font fallback with OFL attribution, and three bundled examples in packaged resources.
+- Preserved core solver, CLI, `case.json`, VTU/JSON contracts and existing rejection of nonlinear/phase-field/shell/contact cases in the GUI.
+
+### Documentation
+- Updated README, `GLOSSARY.md`, example indexes and Chinese operation guides for the new Start Screen, workflow stepper, themes, Physical Group descriptors/picking, results workspace and shortcuts.
+
+### Tests
+- Added and migrated `egui_kittest` behavior contracts for workflow shell/blockers, Start Screen/examples/recents, outline/inspector layout, Physical Group descriptors/picking, Diagnostics Drawer, Results workspace, viewport navigation, keyboard/accessibility, Chinese localization, theme/font foundation and packaging resources.
+- Added an opt-in real-Gmsh STP full-flow regression test and kept default tests GPU- and Gmsh-free.
+
+### Notes
+- **macOS requirements:** Apple Silicon (arm64), macOS 11.0 or later, and an external Gmsh CLI >= 4.0 for MSH conversion, CAD/`.geo`/STP generation, and regenerating example meshes (`brew install gmsh`, or set `RUST_FEM_GMSH`).
+- **Ad-hoc signing:** v0.6.0 is not Developer ID signed or notarized. On first launch right-click the app and choose **Open**, or clear quarantine with `xattr -dr com.apple.quarantine "/Applications/rust-fem Pre-Post.app"`.
+- **Updated build:** `CFBundleVersion = 20261229.122328`; `rust-fem-prepost_0.6.0_aarch64.dmg` SHA-256 `169cface0850d791d916bc8a0022326ae8070fe6f292a195ab7d12e26ee2b36c`.
+- Release archives are published with a SHA-256 checksum file; verify with `shasum -a 256 -c <file>.sha256`.
+
 ## 0.5.2 - 2026-12-29
 
 ### Documentation
